@@ -1,0 +1,76 @@
+package com.pppp.argusgate.core.config.nacos;
+
+import java.net.URI;
+import java.time.Clock;
+import java.util.List;
+import java.util.Set;
+
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.Route;
+import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+
+class NacosGatewayRuntimeTest {
+
+    @Test
+    void startWiresInitialAndUpdatedSnapshotServicesToSubscriptions() {
+        NacosConfigSource source = mock(NacosConfigSource.class);
+        ServiceSubscriptionCoordinator subscriptions = mock(ServiceSubscriptionCoordinator.class);
+        GatewayConfigStore store = new GatewayConfigStore(
+                candidate("first", "lb://demo-provider"), Clock.systemUTC(), true, null);
+        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions);
+        try {
+            runtime.start();
+            runtime.start();
+
+            InOrder startup = inOrder(subscriptions, source);
+            startup.verify(subscriptions).reconcile(1, Set.of("demo-provider"));
+            startup.verify(source, times(1)).activate();
+
+            store.update(candidate("second", "lb://other-service"));
+            verify(subscriptions).reconcile(2, Set.of("other-service"));
+            assertThat(runtime.isRunning()).isTrue();
+        } finally {
+            runtime.close();
+        }
+        assertThat(runtime.isRunning()).isFalse();
+        verify(source).close();
+        verify(subscriptions).close();
+    }
+
+    @Test
+    void statusCheckFailureDoesNotPreventTheOtherCheckOrStopTheMonitorLoop() {
+        NacosConfigSource source = mock(NacosConfigSource.class);
+        ServiceSubscriptionCoordinator subscriptions = mock(ServiceSubscriptionCoordinator.class);
+        GatewayConfigStore store = new GatewayConfigStore(
+                candidate("first", "lb://demo-provider"), Clock.systemUTC(), true, null);
+        doThrow(new IllegalStateException("test-only-monitor-failure")).when(source).checkConnection();
+        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions);
+        try {
+            runtime.checkConnectionsOnce();
+            runtime.checkConnectionsOnce();
+
+            verify(source, times(2)).checkConnection();
+            verify(subscriptions, times(2)).checkConnection();
+        } finally {
+            runtime.close();
+        }
+        verify(source).close();
+        verify(subscriptions).close();
+    }
+
+    private static GatewayConfigCandidate candidate(String id, String upstream) {
+        return new GatewayConfigCandidate(List.of(new Route(id, "/api/**", Set.of("GET"),
+                URI.create(upstream), 0, AuthPolicy.NONE)), List.of());
+    }
+}

@@ -1,0 +1,403 @@
+package com.pppp.argusgate.core.config;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
+import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.Route;
+
+/**
+ * Strict JSON to candidate conversion. Whole-configuration conflicts and references stay in
+ * {@link GatewayConfigCompiler}; this class only checks text shape and single-item domain rules.
+ */
+public final class GatewayConfigJsonParser {
+
+    public static final int MAX_CONTENT_BYTES = 1024 * 1024;
+    private static final JsonFactory FACTORY = new JsonFactory();
+    private final int maxContentBytes;
+
+    public GatewayConfigJsonParser() {
+        this(MAX_CONTENT_BYTES);
+    }
+
+    public GatewayConfigJsonParser(int maxContentBytes) {
+        if (maxContentBytes < 1) {
+            throw new IllegalArgumentException("configuration size limit must be positive");
+        }
+        this.maxContentBytes = maxContentBytes;
+    }
+
+    public GatewayConfigCandidate parse(String content) {
+        if (content != null && content.getBytes(StandardCharsets.UTF_8).length > maxContentBytes) {
+            throw new IllegalArgumentException("configuration exceeds size limit at $");
+        }
+        if (content == null || content.isBlank()) {
+            throw new IllegalArgumentException("configuration content must not be blank at $");
+        }
+        try (JsonParser parser = FACTORY.createParser(content)) {
+            JsonToken token = token(parser, "$");
+            if (token != JsonToken.START_OBJECT) {
+                throw invalid("$", parser);
+            }
+            List<Route> routes = null;
+            List<ApiKey> keys = null;
+            boolean schema = false;
+            Set<String> fields = new HashSet<>();
+            while (true) {
+                JsonToken next = token(parser, "$");
+                if (next == JsonToken.END_OBJECT) {
+                    break;
+                }
+                if (next != JsonToken.FIELD_NAME) {
+                    throw invalid("$", parser);
+                }
+                String name = parser.currentName();
+                String path = "$." + name;
+                if ("schemaVersion".equals(name)) {
+                    duplicate(fields, name, path, parser);
+                    requireSchema(parser);
+                    schema = true;
+                } else if ("routes".equals(name)) {
+                    duplicate(fields, name, path, parser);
+                    routes = parseRoutes(parser);
+                } else if ("api-keys".equals(name)) {
+                    duplicate(fields, name, path, parser);
+                    keys = parseKeys(parser);
+                } else {
+                    throw invalid("$", parser);
+                }
+            }
+            if (!schema) { throw missing("$.schemaVersion", parser); }
+            if (routes == null) { throw missing("$.routes", parser); }
+            if (keys == null) { throw missing("$.api-keys", parser); }
+            if (token(parser, "$") != null) {
+                throw invalid("$", parser);
+            }
+            return new GatewayConfigCandidate(routes, keys);
+        } catch (com.fasterxml.jackson.core.JsonParseException exception) {
+            throw invalid("$", exception.getLocation());
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("configuration could not be read at $");
+        }
+    }
+
+    private static void duplicate(Set<String> fields, String name, String path, JsonParser parser) {
+        if (!fields.add(name)) {
+            throw new IllegalArgumentException("duplicate configuration field " + path + location(parser.currentLocation()));
+        }
+    }
+
+    private static void requireSchema(JsonParser parser) throws IOException {
+        String path = "$.schemaVersion";
+        JsonToken token = token(parser, path);
+        if (token != JsonToken.VALUE_NUMBER_INT) {
+            throw invalid(path, parser);
+        }
+        String value = parser.getText();
+        if (!"1".equals(value)) {
+            throw new IllegalArgumentException("unsupported configuration schemaVersion at " + path
+                    + location(parser.currentLocation()));
+        }
+    }
+
+    private static List<Route> parseRoutes(JsonParser parser) throws IOException {
+        JsonToken token = token(parser, "$.routes");
+        if (token != JsonToken.START_ARRAY) {
+            throw invalid("$.routes", parser);
+        }
+        List<Route> routes = new ArrayList<>();
+        int index = 0;
+        while (true) {
+            JsonToken item = token(parser, "$.routes[" + index + "]");
+            if (item == JsonToken.END_ARRAY) {
+                break;
+            }
+            if (item != JsonToken.START_OBJECT) {
+                throw invalid("$.routes[" + index + "]", parser);
+            }
+            routes.add(parseRoute(parser, index));
+            index++;
+        }
+        return routes;
+    }
+
+    private static Route parseRoute(JsonParser parser, int index) throws IOException {
+        String path = "$.routes[" + index + "]";
+        String routeId = null;
+        String pattern = null;
+        List<String> methods = null;
+        String upstream = null;
+        Integer strip = null;
+        String policy = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "route-id", "path-pattern", "auth-policy" -> {
+                    duplicate(fields, name, field, parser);
+                    String value = readString(parser, field);
+                    if ("route-id".equals(name)) { routeId = value; }
+                    else if ("path-pattern".equals(name)) { pattern = value; }
+                    else { policy = value; }
+                }
+                case "upstream-uri" -> {
+                    duplicate(fields, name, field, parser);
+                    upstream = readString(parser, field);
+                }
+                case "methods" -> {
+                    duplicate(fields, name, field, parser);
+                    methods = readStringArray(parser, field, false);
+                }
+                case "strip-prefix" -> {
+                    duplicate(fields, name, field, parser);
+                    strip = readInt(parser, field);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (routeId == null) { throw missing(path + ".route-id", parser); }
+        if (pattern == null) { throw missing(path + ".path-pattern", parser); }
+        if (methods == null) { throw missing(path + ".methods", parser); }
+        if (upstream == null) { throw missing(path + ".upstream-uri", parser); }
+        if (policy == null) { throw missing(path + ".auth-policy", parser); }
+        AuthPolicy authPolicy;
+        try {
+            authPolicy = AuthPolicy.valueOf(policy);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("invalid auth-policy at " + path + ".auth-policy"
+                    + location(parser.currentLocation()));
+        }
+        URI uri;
+        try {
+            uri = URI.create(upstream);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("invalid upstream-uri at " + path + ".upstream-uri"
+                    + location(parser.currentLocation()));
+        }
+        try {
+            return new Route(routeId, pattern, new LinkedHashSet<>(methods), uri,
+                    strip == null ? 0 : strip, authPolicy);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
+                    + routeField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static String routeField(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("wildcard") || lower.contains("absolute path") || lower.contains("uri path")) {
+            return "path-pattern";
+        }
+        if (lower.contains("method")) {
+            return "methods";
+        }
+        if (lower.contains("upstream-uri") || lower.contains("upstream")) {
+            return "upstream-uri";
+        }
+        if (lower.contains("strip-prefix")) {
+            return "strip-prefix";
+        }
+        if (lower.contains("route-id")) {
+            return "route-id";
+        }
+        if (lower.contains("auth-policy")) {
+            return "auth-policy";
+        }
+        return "upstream-uri";
+    }
+
+    private static List<ApiKey> parseKeys(JsonParser parser) throws IOException {
+        JsonToken token = token(parser, "$.api-keys");
+        if (token != JsonToken.START_ARRAY) {
+            throw invalid("$.api-keys", parser);
+        }
+        List<ApiKey> keys = new ArrayList<>();
+        int index = 0;
+        while (true) {
+            JsonToken item = token(parser, "$.api-keys[" + index + "]");
+            if (item == JsonToken.END_ARRAY) {
+                break;
+            }
+            if (item != JsonToken.START_OBJECT) {
+                throw invalid("$.api-keys[" + index + "]", parser);
+            }
+            keys.add(parseKey(parser, index));
+            index++;
+        }
+        return keys;
+    }
+
+    private static ApiKey parseKey(JsonParser parser, int index) throws IOException {
+        String path = "$.api-keys[" + index + "]";
+        String keyId = null;
+        String owner = null;
+        String hash = null;
+        String status = null;
+        String expiry = null;
+        List<String> allowed = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "key-id", "owner", "key-hash", "status" -> {
+                    duplicate(fields, name, field, parser);
+                    String value = readString(parser, field);
+                    switch (name) {
+                        case "key-id" -> keyId = value;
+                        case "owner" -> owner = value;
+                        case "key-hash" -> hash = value;
+                        default -> status = value;
+                    }
+                }
+                case "expires-at" -> {
+                    duplicate(fields, name, field, parser);
+                    expiry = readString(parser, field);
+                }
+                case "allowed-routes" -> {
+                    duplicate(fields, name, field, parser);
+                    allowed = readStringArray(parser, field, true);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (keyId == null) { throw missing(path + ".key-id", parser); }
+        if (owner == null) { throw missing(path + ".owner", parser); }
+        if (hash == null) { throw missing(path + ".key-hash", parser); }
+        if (status == null) { throw missing(path + ".status", parser); }
+        if (allowed == null) { throw missing(path + ".allowed-routes", parser); }
+        if (allowed.isEmpty()) {
+            throw new IllegalArgumentException("allowed-routes must not be empty at " + path
+                    + ".allowed-routes" + location(parser.currentLocation()));
+        }
+        ApiKey.Status parsedStatus;
+        try {
+            parsedStatus = ApiKey.Status.valueOf(status);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("invalid status at " + path + ".status"
+                    + location(parser.currentLocation()));
+        }
+        Instant expiresAt = null;
+        if (expiry != null) {
+            try {
+                expiresAt = Instant.parse(expiry);
+            } catch (DateTimeParseException exception) {
+                throw new IllegalArgumentException("expires-at must be an ISO-8601 instant at " + path
+                        + ".expires-at" + location(parser.currentLocation()));
+            }
+        }
+        try {
+            return new ApiKey(keyId, owner, hash, parsedStatus, expiresAt, new LinkedHashSet<>(allowed));
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path
+                    + location(parser.currentLocation()));
+        }
+    }
+
+    private static List<String> readStringArray(JsonParser parser, String path, boolean rejectDuplicates)
+            throws IOException {
+        if (token(parser, path) != JsonToken.START_ARRAY) {
+            throw invalid(path, parser);
+        }
+        List<String> values = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int index = 0;
+        while (true) {
+            JsonToken token = token(parser, path + "[" + index + "]");
+            if (token == JsonToken.END_ARRAY) {
+                break;
+            }
+            if (token != JsonToken.VALUE_STRING) {
+                throw invalid(path + "[" + index + "]", parser);
+            }
+            String value = parser.getText();
+            if (rejectDuplicates && !seen.add(value)) {
+                throw new IllegalArgumentException("duplicate allowed route at " + path + "[" + index + "]"
+                        + location(parser.currentLocation()));
+            }
+            values.add(value);
+            index++;
+        }
+        return values;
+    }
+
+    private static String readString(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.VALUE_STRING) {
+            throw invalid(path, parser);
+        }
+        return parser.getText();
+    }
+
+    private static Integer readInt(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.VALUE_NUMBER_INT) {
+            throw invalid(path, parser);
+        }
+        String text = parser.getText();
+        if (!text.matches("-?[0-9]{1,10}")) {
+            throw invalid(path, parser);
+        }
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException exception) {
+            throw invalid(path, parser);
+        }
+    }
+
+    private static JsonToken token(JsonParser parser, String path) throws IOException {
+        try {
+            return parser.nextToken();
+        } catch (com.fasterxml.jackson.core.JsonParseException exception) {
+            String name = parser.currentName();
+            String suffix = name != null && name.matches("[A-Za-z0-9_-]{1,32}") && !path.endsWith("." + name)
+                    ? "." + name : "";
+            throw invalid(path + suffix, exception.getLocation());
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("configuration could not be read at " + path);
+        }
+    }
+
+    private static IllegalArgumentException invalid(String path, JsonParser parser) {
+        return invalid(path, parser.currentLocation());
+    }
+
+    private static IllegalArgumentException invalid(String path, JsonLocation location) {
+        return new IllegalArgumentException("invalid configuration field " + path + location(location));
+    }
+
+    private static IllegalArgumentException missing(String path, JsonParser parser) {
+        return new IllegalArgumentException("missing configuration field " + path + location(parser.currentLocation()));
+    }
+
+    private static String location(JsonLocation location) {
+        return " at line " + location.getLineNr() + ", column " + location.getColumnNr();
+    }
+}

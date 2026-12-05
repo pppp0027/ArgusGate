@@ -60,6 +60,20 @@ class GatewayConfigCompilerTest {
     }
 
     @Test
+    void rejectsServiceTargetWhenDiscoveryDisabledAndCollectsItWhenEnabled() {
+        Route route = new Route("demo", "/api/**", Set.of("GET"),
+                URI.create("lb://demo-provider/base"), 0, AuthPolicy.NONE);
+        GatewayConfigCandidate candidate = new GatewayConfigCandidate(List.of(route), List.of());
+
+        assertThatIllegalArgumentException().isThrownBy(() -> compiler.compile(candidate, 1))
+                .withMessage("argusgate.routes[0].upstream-uri requires service discovery "
+                        + "routeId=demo service=demo-provider");
+        GatewayConfigSnapshot enabled = new GatewayConfigCompiler(Clock.fixed(NOW, ZoneOffset.UTC), true)
+                .compile(candidate, 1);
+        assertThat(enabled.referencedServices()).containsExactly("demo-provider");
+    }
+
+    @Test
     void rejectsDuplicateIdsAndOverlappingMethodsAfterNormalization() {
         Route first = route("demo", "/api/**", "GET", AuthPolicy.NONE);
         assertThatIllegalArgumentException().isThrownBy(() -> compiler.compile(new GatewayConfigCandidate(

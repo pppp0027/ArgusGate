@@ -6,7 +6,16 @@ import java.util.Locale;
 import java.util.Set;
 
 public record Route(String routeId, String pathPattern, Set<String> methods,
-                    URI upstreamUri, int stripPrefix, AuthPolicy authPolicy) {
+                    UpstreamTarget target, int stripPrefix, AuthPolicy authPolicy) {
+
+    public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
+                 int stripPrefix, AuthPolicy authPolicy) {
+        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy);
+    }
+
+    public URI upstreamUri() {
+        return target.uri();
+    }
 
     public Route {
         if (routeId == null || routeId.isBlank()) {
@@ -36,14 +45,8 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
             normalized.add(method.toUpperCase(Locale.ROOT));
         }
         methods = Set.copyOf(normalized);
-        if (upstreamUri == null || upstreamUri.getScheme() == null
-                || !(upstreamUri.getScheme().equalsIgnoreCase("http")
-                || upstreamUri.getScheme().equalsIgnoreCase("https"))
-                || upstreamUri.getHost() == null || upstreamUri.getPort() < -1
-                || upstreamUri.getPort() == 0 || upstreamUri.getPort() > 65535
-                || upstreamUri.getUserInfo() != null || upstreamUri.getRawQuery() != null
-                || upstreamUri.getRawFragment() != null) {
-            throw new IllegalArgumentException("upstream-uri must be an HTTP(S) origin or base path without credentials, query or fragment");
+        if (target == null) {
+            throw new IllegalArgumentException("upstream-uri target must not be null");
         }
         if (stripPrefix < 0) {
             throw new IllegalArgumentException("strip-prefix must not be negative");

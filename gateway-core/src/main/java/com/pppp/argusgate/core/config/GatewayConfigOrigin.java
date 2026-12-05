@@ -1,0 +1,73 @@
+package com.pppp.argusgate.core.config;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+
+/** A content identity, independent of the process-local publication version. */
+public record GatewayConfigOrigin(String source, String revision) {
+
+    public GatewayConfigOrigin {
+        if (!("STATIC".equals(source) || "NACOS".equals(source))
+                || revision == null || !revision.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("config origin must contain a supported source and SHA-256 revision");
+        }
+    }
+
+    public static GatewayConfigOrigin nacos(String content) {
+        return new GatewayConfigOrigin("NACOS", digest(content));
+    }
+
+    public static String digest(String content) {
+        return HexFormat.of().formatHex(sha256().digest(content.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    public static GatewayConfigOrigin staticConfig(GatewayConfigCandidate candidate) {
+        MessageDigest digest = sha256();
+        field(digest, "argusgate-static-v1");
+        field(digest, Integer.toString(candidate.routes().size()));
+        for (var route : candidate.routes()) {
+            field(digest, route.routeId());
+            field(digest, route.pathPattern());
+            field(digest, Integer.toString(route.methods().size()));
+            route.methods().stream().sorted().forEach(value -> field(digest, value));
+            field(digest, route.upstreamUri().toASCIIString());
+            field(digest, Integer.toString(route.stripPrefix()));
+            field(digest, route.authPolicy().name());
+        }
+        field(digest, Integer.toString(candidate.apiKeys().size()));
+        for (var key : candidate.apiKeys()) {
+            field(digest, key.keyId());
+            field(digest, key.owner());
+            field(digest, key.keyHash());
+            field(digest, key.status().name());
+            field(digest, key.expiresAt() == null ? "" : key.expiresAt().toString());
+            field(digest, Integer.toString(key.allowedRoutes().size()));
+            key.allowedRoutes().stream().sorted().forEach(value -> field(digest, value));
+        }
+        return new GatewayConfigOrigin("STATIC", HexFormat.of().formatHex(digest.digest()));
+    }
+
+    private static void field(MessageDigest digest, String value) {
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(bytes.length).array());
+        digest.update(bytes);
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is required by Java 17");
+        }
+    }
+
+    @Override
+    public String toString() {
+        return source + ":" + revision.substring(0, 12);
+    }
+}

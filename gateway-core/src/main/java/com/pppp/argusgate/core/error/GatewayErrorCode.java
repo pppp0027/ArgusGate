@@ -9,7 +9,8 @@ public enum GatewayErrorCode {
     PAYLOAD_TOO_LARGE(413, "payload too large"),
     BAD_GATEWAY(502, "bad gateway"),
     GATEWAY_TIMEOUT(504, "gateway timeout"),
-    INTERNAL_ERROR(500, "internal server error");
+    INTERNAL_ERROR(500, "internal server error"),
+    SERVICE_UNAVAILABLE(503, "service unavailable");
 
     private final int status;
     private final String message;
