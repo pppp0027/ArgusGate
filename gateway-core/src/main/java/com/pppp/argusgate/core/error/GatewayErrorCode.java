@@ -1,0 +1,22 @@
+package com.pppp.argusgate.core.error;
+
+public enum GatewayErrorCode {
+    BAD_REQUEST(400, "bad request"),
+    ROUTE_NOT_FOUND(404, "route not found"),
+    METHOD_NOT_ALLOWED(405, "method not allowed"),
+    PAYLOAD_TOO_LARGE(413, "payload too large"),
+    BAD_GATEWAY(502, "bad gateway"),
+    GATEWAY_TIMEOUT(504, "gateway timeout"),
+    INTERNAL_ERROR(500, "internal server error");
+
+    private final int status;
+    private final String message;
+
+    GatewayErrorCode(int status, String message) {
+        this.status = status;
+        this.message = message;
+    }
+
+    public int status() { return status; }
+    public String message() { return message; }
+}

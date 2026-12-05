@@ -7,3 +7,13 @@ spring:
 argusgate:
   server:
     port: 8080
+    max-request-size: 1MB
+  upstream:
+    connect-timeout: 2s
+    response-timeout: 3s
+  routes:
+    - route-id: demo-http
+      path-pattern: /api/demo/**
+      methods: [GET, POST]
+      upstream-uri: http://localhost:8082
+      strip-prefix: 2

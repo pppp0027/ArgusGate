@@ -7,7 +7,7 @@ import org.springframework.context.ApplicationContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "argusgate.server.port=0")
 class ArgusGateCoreApplicationTest {
 
     @Autowired
