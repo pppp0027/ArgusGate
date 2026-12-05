@@ -8,6 +8,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Clock;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,7 +22,13 @@ import java.util.concurrent.Executors;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayProperties;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
+import com.pppp.argusgate.core.auth.ApiKeyFilter;
+import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.route.RouteFilter;
+import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.route.RouteTable;
@@ -34,6 +45,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HttpForwardingIntegrationTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final String TEST_KEY = "test-only-demo-key";
+    private static final AtomicInteger UPSTREAM_REQUESTS = new AtomicInteger();
     private static ExecutorService upstreamExecutor;
     private static HttpServer upstream;
     private static NettyHttpServer gateway;
@@ -41,7 +54,7 @@ class HttpForwardingIntegrationTest {
     private static int gatewayPort;
 
     @BeforeAll
-    static void startStack() throws IOException {
+    static void startStack() throws Exception {
         upstreamExecutor = Executors.newCachedThreadPool();
         upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.setExecutor(upstreamExecutor);
@@ -56,6 +69,9 @@ class HttpForwardingIntegrationTest {
         properties.getUpstream().setResponseTimeout(Duration.ofMillis(300));
         properties.getRoutes().add(route("demo", "/api/demo/**", List.of("GET", "POST"),
                 "http://127.0.0.1:" + upstreamPort, 2));
+        properties.getRoutes().get(0).setAuthPolicy("API_KEY");
+        properties.getRoutes().add(route("public", "/api/public/**", List.of("GET"),
+                "http://127.0.0.1:" + upstreamPort, 2));
         properties.getRoutes().add(route("slow", "/api/slow/**", List.of("GET"),
                 "http://127.0.0.1:" + upstreamPort, 1));
         properties.getRoutes().add(route("down", "/api/down/**", List.of("GET"),
@@ -66,8 +82,15 @@ class HttpForwardingIntegrationTest {
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER).build(),
                 properties.getUpstream().getResponseTimeout(), new HttpHeaderPolicy());
-        gateway = new NettyHttpServer(properties,
-                new HttpForwardingService(new RouteTable(properties.validatedRoutes()), invoker, MAPPER));
+        ApiKeyAuthenticator authenticator = new ApiKeyAuthenticator(List.of(
+                key("test-demo", TEST_KEY, ApiKey.Status.ACTIVE, null, "demo"),
+                key("test-limited", "test-only-limited-key", ApiKey.Status.ACTIVE, null, "public"),
+                key("test-disabled", "test-only-disabled-key", ApiKey.Status.DISABLED, null, "demo"),
+                key("test-expired", "test-only-expired-key", ApiKey.Status.ACTIVE,
+                        java.time.Instant.EPOCH, "demo")), Clock.systemUTC());
+        gateway = new NettyHttpServer(properties, new GatewayRequestProcessor(
+                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(properties.validatedRoutes())),
+                        new ApiKeyFilter(authenticator)), invoker, new GatewayErrors(MAPPER)));
         gateway.start();
         gatewayPort = gateway.port();
         client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
@@ -195,8 +218,111 @@ class HttpForwardingIntegrationTest {
         }
     }
 
+    @Test
+    void missingKeyReturns401WithoutCallingUpstream() throws Exception {
+        int before = UPSTREAM_REQUESTS.get();
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/api/demo/echo"))
+                .header("X-Trace-Id", "auth-missing").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.headers().firstValue("WWW-Authenticate")).contains("ApiKey realm=\"ArgusGate\"");
+        assertThat(MAPPER.readTree(response.body()).get("code").asText()).isEqualTo("UNAUTHORIZED");
+        assertThat(MAPPER.readTree(response.body()).get("traceId").asText()).isEqualTo("auth-missing");
+        assertThat(UPSTREAM_REQUESTS.get()).isEqualTo(before);
+    }
+
+    @Test
+    void invalidDisabledAndExpiredKeysReturnSame401WithoutCallingUpstream() throws Exception {
+        int before = UPSTREAM_REQUESTS.get();
+        String expectedBody = null;
+        for (String key : List.of("test-only-wrong-key", "test-only-disabled-key", "test-only-expired-key")) {
+            HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/api/demo/echo"))
+                    .header("X-API-Key", key).header("X-Trace-Id", "auth-rejected").GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(401);
+            assertThat(response.headers().firstValue("WWW-Authenticate")).contains("ApiKey realm=\"ArgusGate\"");
+            if (expectedBody == null) {
+                expectedBody = response.body();
+            }
+            assertThat(response.body()).isEqualTo(expectedBody).doesNotContain(key, "disabled", "expired");
+        }
+        assertThat(UPSTREAM_REQUESTS.get()).isEqualTo(before);
+    }
+
+    @Test
+    void validKeyWithoutRoutePermissionReturns403WithoutCallingUpstream() throws Exception {
+        int before = UPSTREAM_REQUESTS.get();
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/api/demo/echo"))
+                .header("X-API-Key", "test-only-limited-key").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(403);
+        JsonNode forbidden = MAPPER.readTree(response.body());
+        assertThat(forbidden.get("code").asText()).isEqualTo("FORBIDDEN");
+        assertThat(forbidden.get("traceId").asText())
+                .isEqualTo(response.headers().firstValue("X-Trace-Id").orElseThrow());
+        assertThat(response.headers().firstValue("WWW-Authenticate")).isEmpty();
+        assertThat(UPSTREAM_REQUESTS.get()).isEqualTo(before);
+    }
+
+    @Test
+    void identityHeadersAreTrustedAndOriginalKeyIsNotForwarded() throws Exception {
+        int before = UPSTREAM_REQUESTS.get();
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/demo/echo"))
+                .header("X-Gateway-Api-Key-Id", "forged-key")
+                .header("X-Gateway-Owner", "forged-owner").GET().build());
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode echo = MAPPER.readTree(response.body());
+        assertThat(echo.get("apiKeyId").asText()).isEqualTo("test-demo");
+        assertThat(echo.get("owner").asText()).isEqualTo("test-owner");
+        assertThat(echo.get("apiKey").isNull()).isTrue();
+        assertThat(response.body()).doesNotContain(TEST_KEY, "forged-key", "forged-owner");
+        assertThat(UPSTREAM_REQUESTS.get()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void publicRouteNeedsNoKeyAndStripsAllClientIdentityHeaders() throws Exception {
+        for (boolean supplyKey : List.of(false, true)) {
+            HttpRequest.Builder request = HttpRequest.newBuilder(uri("/api/public/echo"))
+                    .header("X-Gateway-Api-Key-Id", "forged-key").header("X-Gateway-Owner", "forged-owner");
+            if (supplyKey) {
+                request.header("X-API-Key", TEST_KEY);
+            }
+            HttpResponse<String> response = client.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            JsonNode echo = MAPPER.readTree(response.body());
+            assertThat(echo.get("apiKeyId").isNull()).isTrue();
+            assertThat(echo.get("owner").isNull()).isTrue();
+            assertThat(echo.get("apiKey").isNull()).isTrue();
+        }
+    }
+
+    @Test
+    void duplicateKeyHeadersAreRejectedBeforeUpstream() throws Exception {
+        int before = UPSTREAM_REQUESTS.get();
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/api/demo/echo"))
+                .header("X-API-Key", TEST_KEY).header("X-API-Key", TEST_KEY).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(UPSTREAM_REQUESTS.get()).isEqualTo(before);
+    }
+
+    @Test
+    void routingErrorsPrecedeAuthenticationWhenNoKeyIsPresent() throws Exception {
+        for (String path : List.of("/not-found", "/api/demo/echo")) {
+            HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri(path))
+                    .method("DELETE", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(path.equals("/not-found") ? 404 : 405);
+        }
+    }
+
+    private static ApiKey key(String id, String plaintext, ApiKey.Status status,
+                              java.time.Instant expiresAt, String route) throws Exception {
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(plaintext.getBytes(StandardCharsets.US_ASCII)));
+        return new ApiKey(id, "test-owner", hash, status, expiresAt, Set.of(route));
+    }
+
     private HttpResponse<String> send(HttpRequest request) throws IOException, InterruptedException {
-        return client.send(request, HttpResponse.BodyHandlers.ofString());
+        return client.send(HttpRequest.newBuilder(request, (name, value) -> true)
+                .setHeader("X-API-Key", TEST_KEY).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static URI uri(String path) {
@@ -211,11 +337,13 @@ class HttpForwardingIntegrationTest {
         route.setMethods(methods);
         route.setUpstreamUri(URI.create(upstream));
         route.setStripPrefix(strip);
+        route.setAuthPolicy("NONE");
         return route;
     }
 
     private static void handleUpstream(HttpExchange exchange) throws IOException {
         try {
+            UPSTREAM_REQUESTS.incrementAndGet();
             String path = exchange.getRequestURI().getRawPath();
             byte[] requestBody = exchange.getRequestBody().readAllBytes();
             if (path.startsWith("/slow")) {
@@ -241,6 +369,9 @@ class HttpForwardingIntegrationTest {
             echo.put("forwardedFor", exchange.getRequestHeaders().getFirst("X-Forwarded-For"));
             echo.put("forwardedHost", exchange.getRequestHeaders().getFirst("X-Forwarded-Host"));
             echo.put("forwardedProto", exchange.getRequestHeaders().getFirst("X-Forwarded-Proto"));
+            echo.put("apiKeyId", exchange.getRequestHeaders().getFirst("X-Gateway-Api-Key-Id"));
+            echo.put("owner", exchange.getRequestHeaders().getFirst("X-Gateway-Owner"));
+            echo.put("apiKey", exchange.getRequestHeaders().getFirst("X-API-Key"));
             echo.put("contentType", exchange.getRequestHeaders().getFirst("Content-Type"));
             byte[] body = MAPPER.writeValueAsBytes(echo);
             exchange.getResponseHeaders().add("Content-Type", "application/json");

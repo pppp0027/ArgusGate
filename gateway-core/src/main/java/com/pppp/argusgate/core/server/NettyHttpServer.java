@@ -4,7 +4,7 @@ import java.net.InetSocketAddress;
 import java.util.concurrent.TimeUnit;
 
 import com.pppp.argusgate.core.config.GatewayProperties;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
@@ -24,14 +24,14 @@ public final class NettyHttpServer implements SmartLifecycle {
 
     private static final Logger LOG = LoggerFactory.getLogger(NettyHttpServer.class);
     private final GatewayProperties properties;
-    private final HttpForwardingService service;
+    private final GatewayRequestProcessor service;
     private final ChannelGroup connections = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private volatile boolean running;
     private Channel serverChannel;
     private EventLoopGroup acceptors;
     private EventLoopGroup workers;
 
-    public NettyHttpServer(GatewayProperties properties, HttpForwardingService service) {
+    public NettyHttpServer(GatewayProperties properties, GatewayRequestProcessor service) {
         this.properties = properties;
         this.service = service;
     }

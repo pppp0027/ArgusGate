@@ -56,6 +56,7 @@ class RouteTableTest {
     }
 
     private Route route(String id, String pattern, Set<String> methods, int strip) {
-        return new Route(id, pattern, methods, URI.create("http://localhost:12345"), strip);
+        return new Route(id, pattern, methods, URI.create("http://localhost:12345"), strip,
+                com.pppp.argusgate.model.route.AuthPolicy.NONE);
     }
 }

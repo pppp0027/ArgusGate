@@ -1,11 +1,18 @@
 package com.pppp.argusgate.core.config;
 
 import java.net.http.HttpClient;
+import java.time.Clock;
+import java.util.List;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
+import com.pppp.argusgate.core.auth.ApiKeyFilter;
+import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.route.RouteTable;
 import com.pppp.argusgate.core.server.NettyHttpServer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -22,6 +29,16 @@ public class GatewayConfiguration {
     }
 
     @Bean
+    Clock authClock() {
+        return Clock.systemUTC();
+    }
+
+    @Bean
+    ApiKeyAuthenticator apiKeyAuthenticator(GatewayProperties properties, Clock authClock) {
+        return new ApiKeyAuthenticator(properties.validatedApiKeys(properties.validatedRoutes()), authClock);
+    }
+
+    @Bean
     HttpUpstreamInvoker httpUpstreamInvoker(GatewayProperties properties) {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(properties.getUpstream().getConnectTimeout())
@@ -32,12 +49,14 @@ public class GatewayConfiguration {
     }
 
     @Bean
-    HttpForwardingService httpForwardingService(RouteTable routes, HttpUpstreamInvoker invoker) {
-        return new HttpForwardingService(routes, invoker, new ObjectMapper());
+    GatewayRequestProcessor gatewayRequestProcessor(RouteTable routes, ApiKeyAuthenticator authenticator,
+                                                   HttpUpstreamInvoker invoker) {
+        return new GatewayRequestProcessor(List.of(new AccessLogFilter(), new RouteFilter(routes),
+                new ApiKeyFilter(authenticator)), invoker, new GatewayErrors(new ObjectMapper()));
     }
 
     @Bean
-    NettyHttpServer nettyHttpServer(GatewayProperties properties, HttpForwardingService service) {
-        return new NettyHttpServer(properties, service);
+    NettyHttpServer nettyHttpServer(GatewayProperties properties, GatewayRequestProcessor processor) {
+        return new NettyHttpServer(properties, processor);
     }
 }

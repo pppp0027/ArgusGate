@@ -39,6 +39,16 @@ class EchoControllerTest {
     }
 
     @Test
+    void echoesGatewayIdentityWithoutEchoingCredentialHeader() throws Exception {
+        mockMvc.perform(get("/echo").header("X-Gateway-Api-Key-Id", "test-id")
+                        .header("X-Gateway-Owner", "test-owner").header("X-API-Key", "test-only-secret"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.apiKeyId").value("test-id"))
+                .andExpect(jsonPath("$.owner").value("test-owner"))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("test-only-secret"))));
+    }
+
+    @Test
     void echoesPostJsonBodyWithoutReformatting() throws Exception {
         String body = "{\n  \"message\": \"你好\", \"count\": 2\n}";
 

@@ -1,13 +1,15 @@
 package com.pppp.argusgate.core.server;
 
 import com.pppp.argusgate.core.handler.GatewayHttpHandler;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.handler.GatewayHttpHandler.RejectedRequest;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.socket.SocketChannel;
-import io.netty.handler.codec.TooLongFrameException;
 import io.netty.handler.codec.http.HttpMessage;
+import io.netty.handler.codec.http.HttpRequest;
 import io.netty.handler.codec.http.HttpObjectAggregator;
 import io.netty.handler.codec.http.HttpServerCodec;
 import io.netty.handler.codec.http.HttpUtil;
@@ -15,9 +17,9 @@ import io.netty.handler.codec.http.HttpUtil;
 public final class NettyHttpChannelInitializer extends ChannelInitializer<SocketChannel> {
 
     private final int maxRequestSize;
-    private final HttpForwardingService service;
+    private final GatewayRequestProcessor service;
 
-    public NettyHttpChannelInitializer(int maxRequestSize, HttpForwardingService service) {
+    public NettyHttpChannelInitializer(int maxRequestSize, GatewayRequestProcessor service) {
         this.maxRequestSize = maxRequestSize;
         this.service = service;
     }
@@ -36,8 +38,11 @@ public final class NettyHttpChannelInitializer extends ChannelInitializer<Socket
 
             @Override
             protected void handleOversizedMessage(ChannelHandlerContext ctx, HttpMessage oversized) {
-                // Report through the JSON error adapter, rather than Netty's default empty 413.
-                ctx.fireExceptionCaught(new TooLongFrameException("request body exceeds configured limit"));
+                // Retain only safe request metadata so rejected requests share JSON errors and access logging.
+                HttpRequest request = oversized instanceof HttpRequest value ? value : null;
+                ctx.fireUserEventTriggered(new RejectedRequest(GatewayErrorCode.PAYLOAD_TOO_LARGE,
+                        request == null ? "-" : request.method().name(), request == null ? null : request.uri(),
+                        GatewayRequestProcessor.traceId(oversized.headers().get("X-Trace-Id"))));
             }
         });
         channel.pipeline().addLast(new GatewayHttpHandler(service));

@@ -9,7 +9,10 @@ import java.util.List;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayProperties;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.route.RouteTable;
@@ -25,8 +28,9 @@ class NettyHttpServerTest {
         properties.getServer().setPort(0);
         HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(HttpClient.newHttpClient(),
                 Duration.ofSeconds(1), new HttpHeaderPolicy());
-        HttpForwardingService service = new HttpForwardingService(new RouteTable(List.of()), invoker,
-                new ObjectMapper());
+        GatewayRequestProcessor service = new GatewayRequestProcessor(
+                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of()))), invoker,
+                new GatewayErrors(new ObjectMapper()));
         NettyHttpServer server = new NettyHttpServer(properties, service);
         server.start();
         try {
@@ -49,9 +53,10 @@ class NettyHttpServerTest {
     void stopIsSafeBeforeStartAndCanBeRepeated() {
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
-        NettyHttpServer server = new NettyHttpServer(properties, new HttpForwardingService(
-                new RouteTable(List.of()), new HttpUpstreamInvoker(HttpClient.newHttpClient(),
-                        Duration.ofSeconds(1), new HttpHeaderPolicy()), new ObjectMapper()));
+        NettyHttpServer server = new NettyHttpServer(properties, new GatewayRequestProcessor(
+                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of()))),
+                new HttpUpstreamInvoker(HttpClient.newHttpClient(), Duration.ofSeconds(1), new HttpHeaderPolicy()),
+                new GatewayErrors(new ObjectMapper())));
         server.stop();
         assertThat(server.isRunning()).isFalse();
     }

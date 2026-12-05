@@ -4,7 +4,10 @@ import java.net.http.HttpClient;
 import java.util.List;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.route.RouteTable;
@@ -23,9 +26,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class GatewayHttpHandlerTest {
 
-    private final HttpForwardingService service = new HttpForwardingService(new RouteTable(List.of()),
+    private final GatewayRequestProcessor service = new GatewayRequestProcessor(
+            List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of()))),
             new HttpUpstreamInvoker(HttpClient.newHttpClient(), java.time.Duration.ofSeconds(1), new HttpHeaderPolicy()),
-            new ObjectMapper());
+            new GatewayErrors(new ObjectMapper()));
 
     @Test
     void unknownRouteWritesJsonErrorWithGeneratedTraceId() {

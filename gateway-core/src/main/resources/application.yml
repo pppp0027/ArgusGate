@@ -17,3 +17,10 @@ argusgate:
       methods: [GET, POST]
       upstream-uri: http://localhost:8082
       strip-prefix: 2
+      auth-policy: API_KEY
+  api-keys:
+    - key-id: local-demo
+      owner: local
+      key-hash: ${ARGUSGATE_DEMO_API_KEY_HASH:}
+      status: ACTIVE
+      allowed-routes: [demo-http]

@@ -2,14 +2,14 @@
 
 ## 当前阶段
 
-最小 HTTP 转发链路已打通：客户端请求进入 `gateway-core` 的 Netty 服务端，按静态配置匹配路由，经异步 HTTP 客户端转发到 `demo-provider`，再将下游状态码、响应头和响应体返回客户端。鉴权、限流、熔断、动态配置、服务注册和 LLM 转发尚未实现。
+已实现最小 HTTP 转发、异步过滤器链、静态 API Key 鉴权及访问日志。请求经 Netty 适配后，依次执行访问日志、路由匹配、路由鉴权和 HTTP 上游调用。限流、熔断、动态配置、服务注册和 LLM 转发尚未实现。
 
 ## 模块职责与依赖方向
 
 | 模块或目录 | 职责 | 项目内直接依赖 |
 |---|---|---|
-| `gateway-model` | 承载跨上下文共享的领域概念和契约，当前包含 `Route` 路由契约 | 无 |
-| `gateway-core` | Netty 入口、过滤器链、路由、鉴权、限流、熔断和转发；当前已实现入口、路由与 HTTP 转发 | `gateway-model` |
+| `gateway-model` | 跨上下文共享的 Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
+| `gateway-core` | 流量治理；当前实现入口、过滤器链、路由、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本发布、回滚和审计（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描、注册元数据生成与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 使用 SDK 的示例下游应用，当前提供回显接口用于验证转发 | `gateway-sdk` |
@@ -49,9 +49,11 @@ demo-provider  -> gateway-sdk
   -> HttpServerCodec（HTTP/1.1 编解码）
   -> HttpObjectAggregator（请求体上限，超限返回 413）
   -> GatewayHttpHandler（协议适配、按连接排队、写回响应）
-  -> HttpForwardingService（traceId、路由、错误映射）
-  -> RouteTable（纯 Java 匹配：精确/前缀、方法、路径裁剪）
-  -> HttpUpstreamInvoker（JDK HttpClient 异步调用，连接与总响应超时）
+  -> GatewayRequestProcessor（单次 RequestContext、traceId、异步链入口）
+  -> AccessLogFilter（包围后续处理，记录最终状态与安全字段）
+  -> RouteFilter -> RouteTable（纯 Java 路由匹配、方法与路径裁剪）
+  -> ApiKeyFilter -> ApiKeyAuthenticator（公开路由跳过认证，受保护路由验证凭据与权限）
+  -> HttpUpstreamInvoker（复用 JDK HttpClient 异步调用、连接与总响应超时）
   -> 上游（当前为 demo-provider 的 /echo/**）
 ```
 
@@ -64,16 +66,40 @@ demo-provider  -> gateway-sdk
 | `config` | 网关配置绑定与启动校验、组件装配 |
 | `server` | Netty 服务端、Pipeline 和生命周期 |
 | `handler` | Netty 请求与网关内部请求模型之间的适配 |
-| `route` | 路由表与匹配规则，不依赖 Netty |
-| `invoker` | HTTP 上游调用、请求/响应模型和头部策略 |
-| `error` | 网关错误码与异常 |
+| `request` | 请求/响应模型、单次请求上下文及统一处理入口 |
+| `filter` | 异步过滤器扩展点、显式链执行、访问日志 |
+| `route` | 复用路由表与匹配规则，路由过滤器不依赖 Netty |
+| `auth` | API Key 校验与鉴权过滤器，使用注入的 Clock |
+| `invoker` | HTTP 上游调用及请求/响应头策略 |
+| `error` | 网关错误码、异常、统一 JSON 响应与上游错误映射 |
 
 路由匹配只处理字符串路径和方法，可以用普通单元测试验证。Netty Handler 不实现路由算法或 HTTP 客户端细节。后续增加 Dubbo 调用时，只需在 `invoker` 增加实现，不改 Netty 入口。
+
+### 过滤器链与编排
+
+`GatewayConfiguration` 显式声明访问日志、路由、鉴权的顺序，终端动作调用现有 `HttpUpstreamInvoker`。`GatewayFilter` 只暴露请求上下文和一次性的下一步，返回 `CompletableFuture<GatewayResponse>`。过滤器可以短路或进行响应后处理；每个请求独立创建链执行状态，重复执行下一步会返回内部错误并取消尚未完成的下游处理，不会再次调用上游。
+
+`GatewayErrors` 复用任务 002 的错误映射和序列化规则，在各步处理同步异常与异步失败，使外层日志看到已映射的最终状态。普通过滤器异常映射为 500，只有上游调用失败走 502/504 规则；下游实际返回的 4xx/5xx 不标记为网关错误。原 `HttpForwardingService` 被替换，不保留第二套编排实现。
+
+Netty 适配层产生的 400、413 以明确的拒绝原因与安全请求元数据进入同一链，在路由前结束，仍经过访问日志；无法解析的请求路径记作 `-`。访问日志只记录路径、traceId、路由、可信身份、最终状态、耗时及错误类别，不记录查询参数、请求头、请求体或凭据；鉴权失败时仅记录失败类别，不记录身份字段。取消中的请求使用日志状态 499，不产生 HTTP 499 响应。
+
+### 鉴权与身份传递
+
+先路由后鉴权，才能依据路由的 `NONE` / `API_KEY` 策略决定是否认证，并按 Route ID 校验权限。因此不提供 Key 也可能得到 404 或 405；这允许观察路由是否存在，是当前明确选择的行为。未声明路由策略时启动失败。
+
+ApiKey 配置只保存 SHA-256 哈希，客户端提交单个、有界且格式合法的 Key。认证时以 `MessageDigest.isEqual` 比较固定长度摘要，再校验状态、请求处理时刻和路由权限。过期时间使用可注入的 `Clock`，到期时刻本身即失效。所有 Key 禁用或过期时允许应用启动，但受保护请求仍拒绝访问。
+
+API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以通过枚举恢复此类随机凭据，SHA-256 可以在请求热路径以较小成本完成验证。用户密码通常来自低熵的人类选择，需要慢哈希提高离线猜测成本；将这种策略直接用于每次随机 API Key 校验会增加热路径成本。SHA-256 本身不为弱口令提供保护，因此本地示例也生成随机 Key。
+
+缺失、无效、禁用和过期的凭据统一返回相同 401 JSON 与认证挑战头，不对调用方区分原因；只有已认证但无路由权限才返回 403。认证失败不会调用上游。多个 Key 可属于同一 owner，支持轮换期间并存，不提供轮换管理接口。
+
+`HttpHeaderPolicy` 在所有路由转发前移除 `X-API-Key` 和客户端身份头；认证成功后仅用可信 `ApiKeyIdentity` 重建 `X-Gateway-Api-Key-Id`、`X-Gateway-Owner`。公开路由不建立身份。身份字段限制字符与长度，避免将控制字符带入 HTTP 头或日志；ApiKey 的诊断字符串隐藏完整哈希，配置校验错误也不回显哈希。
 
 ### 线程与资源边界
 
 - Netty EventLoop 只执行协议编解码、路由匹配、请求提交和响应写回，不做阻塞等待。
-- 上游调用使用 JDK `HttpClient.sendAsync`，其网络 I/O 在客户端自己的非阻塞选择器线程上执行；响应完成后回到对应连接的 EventLoop 写回。
+- 上游调用使用 JDK `HttpClient.sendAsync`；响应回调可能在客户端执行器线程运行，写回时切回连接的 EventLoop。过滤器链不调用 `join` / `get`，没有新增业务线程池或在 EventLoop 阻塞等待。
+- 客户端断开时取消处理 Future；链执行状态显式取消过滤器阶段与下一步，最终传播至上游 exchange。不能依赖 `thenApply` 等派生 Future 自动向源 Future 传播取消。
 - 同一客户端连接上的响应按请求顺序返回。处理中的请求最多 1 个，额外请求最多排队 8 个，队列满时关闭连接；排队期间暂停 `autoRead`，处理完成后恢复。
 - 入站 `FullHttpRequest` 由 `SimpleChannelInboundHandler` 自动释放，包括格式非法、路由不存在等提前返回路径。普通响应体由处理器复制为字节数组，出站响应使用 Netty 管理的 `Unpooled.wrappedBuffer`；没有手动 `retain`。
 - 停止时先关闭监听 Channel 和全部子连接，再在有限时间内关闭 EventLoopGroup。
@@ -85,10 +111,13 @@ demo-provider  -> gateway-sdk
 | 场景 | 状态码 | code |
 |---|---:|---|
 | 请求格式非法 | 400 | `BAD_REQUEST` |
+| Key 缺失、无效、禁用或过期 | 401 | `UNAUTHORIZED`，带 `WWW-Authenticate` |
+| 身份有效但无路由权限 | 403 | `FORBIDDEN` |
 | 路由不存在 | 404 | `ROUTE_NOT_FOUND` |
 | 方法不允许 | 405 | `METHOD_NOT_ALLOWED`，带 `Allow` 头 |
 | 请求体超过上限 | 413 | `PAYLOAD_TOO_LARGE` |
-| 下游连接失败或响应异常 | 502 | `BAD_GATEWAY` |
+| 内部处理失败或重复执行下一步 | 500 | `INTERNAL_ERROR` |
+| 下游连接超时、连接失败或响应异常 | 502 | `BAD_GATEWAY` |
 | 下游响应超时 | 504 | `GATEWAY_TIMEOUT` |
 
 下游正常返回的 4xx、5xx 状态码和响应体原样透传。错误响应不包含堆栈、内部地址或敏感信息。
@@ -105,6 +134,8 @@ demo-provider  -> gateway-sdk
 | UpstreamInstance | 上游实例：能够处理网关转发请求的一个下游服务运行实例。 |
 
 新增领域概念先在本文定义，再进入代码。以上定义不预设具体字段、存储结构或业务算法。
+
+任务 003 的契约细化：Route 的鉴权策略为 `NONE`（公开）或 `API_KEY`（凭据认证），必须显式声明。ApiKey 保存稳定 keyId、owner、SHA-256 哈希、状态、可选到期时间及允许的 Route ID；`ApiKeyIdentity` 是凭据验证成功后的可信身份，仅包含 keyId 与 owner，不包含明文或哈希。请求上下文仅在单次请求中保存路由匹配结果、可信身份、错误类别和计时信息，不作为跨请求状态存储。
 
 ## 领域规则与基础设施
 

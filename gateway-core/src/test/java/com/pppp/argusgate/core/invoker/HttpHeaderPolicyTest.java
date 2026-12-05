@@ -4,6 +4,8 @@ import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
+import com.pppp.argusgate.core.request.GatewayRequest;
+import com.pppp.argusgate.model.auth.ApiKeyIdentity;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,7 +26,7 @@ class HttpHeaderPolicyTest {
                 Map.entry("Content-Type", List.of("application/json")), Map.entry("X-Custom", List.of("one", "two")));
         GatewayRequest request = new GatewayRequest("POST", URI.create("/api/echo"), headers,
                 new byte[0], "127.0.0.1", "trace_test-1");
-        Map<String, List<String>> forwarded = policy.requestHeaders(request);
+        Map<String, List<String>> forwarded = policy.requestHeaders(request, null);
         assertThat(forwarded).doesNotContainKeys("connection", "x-internal", "keep-alive", "transfer-encoding",
                 "host", "content-length", "proxy-authorization");
         assertThat(forwarded).containsEntry("x-forwarded-for", List.of("192.0.2.1, 127.0.0.1"))
@@ -33,6 +35,21 @@ class HttpHeaderPolicyTest {
                 .containsEntry("x-trace-id", List.of("trace_test-1"))
                 .containsEntry("content-type", List.of("application/json"))
                 .containsEntry("x-custom", List.of("one", "two"));
+    }
+
+    @Test
+    void stripsCredentialAndForgedIdentityBeforeAddingTrustedIdentity() {
+        GatewayRequest request = new GatewayRequest("GET", URI.create("/"), Map.of(
+                "x-API-kEY", List.of("test-only-key"), "X-Gateway-Owner", List.of("forged"),
+                "x-gateway-api-key-id", List.of("forged"),
+                "Connection", List.of("X-Gateway-Owner, X-Gateway-Api-Key-Id")),
+                new byte[0], "127.0.0.1", "trace");
+        assertThat(policy.requestHeaders(request, null))
+                .doesNotContainKeys("x-api-key", "x-gateway-owner", "x-gateway-api-key-id");
+        assertThat(policy.requestHeaders(request, new ApiKeyIdentity("trusted", "owner")))
+                .doesNotContainKey("x-api-key")
+                .containsEntry("x-gateway-api-key-id", List.of("trusted"))
+                .containsEntry("x-gateway-owner", List.of("owner"));
     }
 
     @Test
@@ -50,7 +67,7 @@ class HttpHeaderPolicyTest {
     void missingForwardedForUsesClientAddressAndMissingHostOmitsForwardedHost() {
         GatewayRequest request = new GatewayRequest("GET", URI.create("/"), Map.of(),
                 new byte[0], "127.0.0.1", "trace");
-        Map<String, List<String>> forwarded = policy.requestHeaders(request);
+        Map<String, List<String>> forwarded = policy.requestHeaders(request, null);
         assertThat(forwarded).containsEntry("x-forwarded-for", List.of("127.0.0.1"))
                 .doesNotContainKey("x-forwarded-host");
     }

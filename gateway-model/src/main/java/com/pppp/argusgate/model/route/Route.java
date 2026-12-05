@@ -6,7 +6,7 @@ import java.util.Locale;
 import java.util.Set;
 
 public record Route(String routeId, String pathPattern, Set<String> methods,
-                    URI upstreamUri, int stripPrefix) {
+                    URI upstreamUri, int stripPrefix, AuthPolicy authPolicy) {
 
     public Route {
         if (routeId == null || routeId.isBlank()) {
@@ -47,6 +47,9 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
         }
         if (stripPrefix < 0) {
             throw new IllegalArgumentException("route " + routeId + ": strip-prefix must not be negative");
+        }
+        if (authPolicy == null) {
+            throw new IllegalArgumentException("route " + routeId + ": auth-policy must be explicitly declared");
         }
     }
 }

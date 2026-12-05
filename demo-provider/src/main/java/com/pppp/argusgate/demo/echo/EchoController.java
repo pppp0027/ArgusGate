@@ -22,10 +22,12 @@ public class EchoController {
                 request.getParameterMap(),
                 body == null ? "" : body,
                 request.getHeader("X-Trace-Id"),
-                request.getHeader("X-Forwarded-For"));
+                request.getHeader("X-Forwarded-For"),
+                request.getHeader("X-Gateway-Api-Key-Id"),
+                request.getHeader("X-Gateway-Owner"));
     }
 
     public record EchoResponse(String method, String path, Map<String, String[]> query,
-                               String body, String traceId, String forwardedFor) {
+                               String body, String traceId, String forwardedFor, String apiKeyId, String owner) {
     }
 }

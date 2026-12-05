@@ -1,4 +1,4 @@
-package com.pppp.argusgate.core.invoker;
+package com.pppp.argusgate.core.request;
 
 import java.net.ConnectException;
 import java.net.URI;
@@ -18,7 +18,13 @@ import java.util.concurrent.TimeoutException;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
+import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.route.RouteTable;
+import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
@@ -28,7 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class HttpForwardingServiceTest {
+class GatewayRequestProcessorTest {
 
     @Test
     void connectionTimeoutReturns502WithTraceId() throws Exception {
@@ -69,18 +75,38 @@ class HttpForwardingServiceTest {
         assertFailureResponse(new ConnectException("connection refused"), 502, "BAD_GATEWAY");
     }
 
+    @Test
+    void cancellationReachesHttpClientExchange() {
+        HttpClient client = mock(HttpClient.class);
+        CompletableFuture<HttpResponse<byte[]>> exchange = new CompletableFuture<>();
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenReturn(exchange);
+        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
+                2, AuthPolicy.NONE);
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(
+                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of(route)))),
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
+                new GatewayErrors(new ObjectMapper()));
+        GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
+                new byte[0], "127.0.0.1", "trace-cancel");
+        processor.process(request).cancel(true);
+        assertThat(exchange.isCancelled()).isTrue();
+    }
+
     private void assertFailureResponse(Throwable failure, int expectedStatus, String expectedCode) throws Exception {
         HttpClient client = mock(HttpClient.class);
         when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
                 .thenReturn(CompletableFuture.failedFuture(failure));
-        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"), 2);
+        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
+                2, AuthPolicy.NONE);
         ObjectMapper mapper = new ObjectMapper();
-        HttpForwardingService service = new HttpForwardingService(new RouteTable(List.of(route)),
-                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), mapper);
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(
+                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of(route)))),
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), new GatewayErrors(mapper));
         GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
                 new byte[0], "127.0.0.1", "trace-timeout_1");
 
-        GatewayResponse response = service.forward(request).join();
+        GatewayResponse response = processor.process(request).join();
 
         assertThat(response.status()).isEqualTo(expectedStatus);
         JsonNode error = mapper.readTree(response.body());

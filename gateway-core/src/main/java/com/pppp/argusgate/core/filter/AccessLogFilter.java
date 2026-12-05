@@ -1,0 +1,35 @@
+package com.pppp.argusgate.core.filter;
+
+import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+
+import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.request.RequestContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public final class AccessLogFilter implements GatewayFilter {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AccessLogFilter.class);
+
+    @Override
+    public CompletableFuture<GatewayResponse> filter(RequestContext context, Chain chain) {
+        CompletableFuture<GatewayResponse> result = chain.next();
+        result.whenComplete((response, failure) -> LOG.info(
+                "access traceId={} method={} path={} routeId={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={}",
+                context.traceId(), context.request().method(), context.request().path(),
+                context.routeMatch() == null ? "-" : context.routeMatch().route().routeId(),
+                response == null ? 499 : response.status(), context.elapsedMillis(),
+                identityField(context, true), identityField(context, false),
+                context.errorCode() == null ? "-" : context.errorCode().name(),
+                context.authFailure() == null ? "-" : context.authFailure().name().toLowerCase(Locale.ROOT)));
+        return result;
+    }
+
+    private String identityField(RequestContext context, boolean keyId) {
+        if (context.identity() == null || context.authFailure() != null) {
+            return "-";
+        }
+        return keyId ? context.identity().keyId() : context.identity().owner();
+    }
+}

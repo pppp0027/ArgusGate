@@ -12,9 +12,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 
 import com.pppp.argusgate.core.error.GatewayErrorCode;
-import com.pppp.argusgate.core.invoker.GatewayRequest;
-import com.pppp.argusgate.core.invoker.GatewayResponse;
-import com.pppp.argusgate.core.invoker.HttpForwardingService;
+import com.pppp.argusgate.core.request.GatewayRequest;
+import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
@@ -30,12 +30,12 @@ import io.netty.handler.codec.http.HttpVersion;
 public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
 
     private static final int MAX_PIPELINED_REQUESTS = 8;
-    private final HttpForwardingService service;
+    private final GatewayRequestProcessor service;
     private final Deque<Pending> pending = new ArrayDeque<>();
     private CompletableFuture<GatewayResponse> active;
     private boolean closing;
 
-    public GatewayHttpHandler(HttpForwardingService service) {
+    public GatewayHttpHandler(GatewayRequestProcessor service) {
         this.service = service;
     }
 
@@ -44,10 +44,11 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
         if (closing) {
             return;
         }
-        String traceId = HttpForwardingService.traceId(request.headers().get("X-Trace-Id"));
+        String traceId = GatewayRequestProcessor.traceId(request.headers().get("X-Trace-Id"));
         boolean head = request.method().name().equals("HEAD");
         if (!request.decoderResult().isSuccess()) {
-            reject(ctx, GatewayErrorCode.BAD_REQUEST, traceId, head);
+            reject(ctx, new RejectedRequest(GatewayErrorCode.BAD_REQUEST,
+                    request.method().name(), request.uri(), traceId));
             return;
         }
         try {
@@ -62,13 +63,23 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
                     headers, body, remote, traceId);
             enqueue(ctx, new Pending(adapted, null, request.protocolVersion(), HttpUtil.isKeepAlive(request), head));
         } catch (IllegalArgumentException exception) {
-            reject(ctx, GatewayErrorCode.BAD_REQUEST, traceId, head);
+            reject(ctx, new RejectedRequest(GatewayErrorCode.BAD_REQUEST,
+                    request.method().name(), request.uri(), traceId));
         }
         // SimpleChannelInboundHandler releases the original request, including all early-return paths.
     }
 
-    private void reject(ChannelHandlerContext ctx, GatewayErrorCode code, String traceId, boolean head) {
-        enqueue(ctx, new Pending(null, service.error(code, traceId), HttpVersion.HTTP_1_1, false, head));
+    private void reject(ChannelHandlerContext ctx, RejectedRequest rejected) {
+        enqueue(ctx, new Pending(null, rejected, HttpVersion.HTTP_1_1, false, "HEAD".equals(rejected.method())));
+    }
+
+    @Override
+    public void userEventTriggered(ChannelHandlerContext ctx, Object event) throws Exception {
+        if (event instanceof RejectedRequest rejected) {
+            reject(ctx, rejected);
+        } else {
+            ctx.fireUserEventTriggered(event);
+        }
     }
 
     private void enqueue(ChannelHandlerContext ctx, Pending request) {
@@ -96,8 +107,9 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             }
             return;
         }
-        active = next.error() == null ? service.forward(next.request())
-                : CompletableFuture.completedFuture(next.error());
+        active = next.rejection() == null ? service.process(next.request())
+                : service.reject(next.rejection().code(), next.rejection().method(),
+                        next.rejection().target(), next.rejection().traceId());
         active.whenComplete((response, failure) -> {
             if (!ctx.channel().isActive()) {
                 return;
@@ -151,11 +163,11 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
         GatewayErrorCode code = cause instanceof TooLongFrameException
                 ? GatewayErrorCode.PAYLOAD_TOO_LARGE : GatewayErrorCode.BAD_REQUEST;
-        reject(ctx, code, HttpForwardingService.traceId(null), false);
+        reject(ctx, new RejectedRequest(code, "-", null, GatewayRequestProcessor.traceId(null)));
     }
 
     private String traceIdOf(Pending pending) {
-        return pending.request() == null ? HttpForwardingService.traceId(null) : pending.request().traceId();
+        return pending.request() == null ? pending.rejection().traceId() : pending.request().traceId();
     }
 
     @Override
@@ -169,7 +181,9 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
         super.channelInactive(ctx);
     }
 
-    private record Pending(GatewayRequest request, GatewayResponse error, HttpVersion version,
+    public record RejectedRequest(GatewayErrorCode code, String method, String target, String traceId) { }
+
+    private record Pending(GatewayRequest request, RejectedRequest rejection, HttpVersion version,
                            boolean keepAlive, boolean head) {
     }
 }

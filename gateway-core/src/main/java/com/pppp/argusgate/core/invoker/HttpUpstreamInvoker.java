@@ -8,7 +8,10 @@ import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import com.pppp.argusgate.core.request.GatewayRequest;
+import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.route.RouteMatch;
+import com.pppp.argusgate.model.auth.ApiKeyIdentity;
 
 public final class HttpUpstreamInvoker {
 
@@ -22,7 +25,7 @@ public final class HttpUpstreamInvoker {
         this.headerPolicy = headerPolicy;
     }
 
-    public CompletableFuture<GatewayResponse> invoke(RouteMatch match, GatewayRequest request) {
+    public CompletableFuture<GatewayResponse> invoke(RouteMatch match, GatewayRequest request, ApiKeyIdentity identity) {
         URI base = match.route().upstreamUri();
         String basePath = base.getRawPath() == null ? "" : base.getRawPath();
         if (basePath.endsWith("/")) {
@@ -34,7 +37,7 @@ public final class HttpUpstreamInvoker {
         HttpRequest.Builder builder = HttpRequest.newBuilder(target).timeout(responseTimeout)
                 .method(request.method(), request.body().length == 0
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(request.body()));
-        headerPolicy.requestHeaders(request).forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
+        headerPolicy.requestHeaders(request, identity).forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
         CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(
                 builder.build(), HttpResponse.BodyHandlers.ofByteArray());
         CompletableFuture<GatewayResponse> result = new CompletableFuture<>();

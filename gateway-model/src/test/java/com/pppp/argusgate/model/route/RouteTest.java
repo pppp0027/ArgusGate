@@ -39,7 +39,7 @@ class RouteTest {
     @Test
     void rejectsMissingIdMethodsAndNegativeStripPrefix() {
         assertThatIllegalArgumentException().isThrownBy(
-                () -> new Route(" ", "/", Set.of("GET"), URI.create("http://localhost"), 0));
+                () -> new Route(" ", "/", Set.of("GET"), URI.create("http://localhost"), 0, AuthPolicy.NONE));
         assertThatIllegalArgumentException().isThrownBy(
                 () -> route("/", Set.of(), URI.create("http://localhost"), 0));
         assertThatIllegalArgumentException().isThrownBy(
@@ -48,7 +48,14 @@ class RouteTest {
                 () -> route("/", Set.of("GET"), URI.create("http://localhost"), -1));
     }
 
+    @Test
+    void requiresExplicitAuthPolicy() {
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> new Route("demo", "/", Set.of("GET"), URI.create("http://localhost"), 0, null))
+                .withMessageContaining("auth-policy");
+    }
+
     private Route route(String pattern, Set<String> methods, URI upstream, int stripPrefix) {
-        return new Route("demo", pattern, methods, upstream, stripPrefix);
+        return new Route("demo", pattern, methods, upstream, stripPrefix, AuthPolicy.NONE);
     }
 }

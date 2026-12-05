@@ -1,0 +1,78 @@
+package com.pppp.argusgate.core.auth;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.List;
+
+import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.auth.ApiKeyIdentity;
+
+public final class ApiKeyAuthenticator {
+
+    public enum Failure { MISSING, INVALID, DISABLED, EXPIRED, FORBIDDEN }
+
+    public record Result(ApiKeyIdentity identity, Failure failure) { }
+
+    private record Entry(ApiKey key, byte[] digest) { }
+
+    private final List<Entry> entries;
+    private final Clock clock;
+
+    public ApiKeyAuthenticator(List<ApiKey> keys, Clock clock) {
+        this.entries = keys.stream().map(key -> new Entry(key, HexFormat.of().parseHex(key.keyHash()))).toList();
+        this.clock = clock;
+    }
+
+    public Result authenticate(List<String> values, String routeId) {
+        if (values.isEmpty()) {
+            return new Result(null, Failure.MISSING);
+        }
+        if (values.size() != 1 || !validFormat(values.get(0))) {
+            return new Result(null, Failure.INVALID);
+        }
+        byte[] digest = sha256(values.get(0));
+        ApiKey matched = null;
+        for (Entry entry : entries) {
+            if (MessageDigest.isEqual(digest, entry.digest())) {
+                matched = entry.key();
+            }
+        }
+        if (matched == null) {
+            return new Result(null, Failure.INVALID);
+        }
+        if (matched.status() == ApiKey.Status.DISABLED) {
+            return new Result(null, Failure.DISABLED);
+        }
+        Instant now = clock.instant();
+        if (matched.expiresAt() != null && !now.isBefore(matched.expiresAt())) {
+            return new Result(null, Failure.EXPIRED);
+        }
+        ApiKeyIdentity identity = matched.identity();
+        return new Result(identity, matched.allowedRoutes().contains(routeId) ? null : Failure.FORBIDDEN);
+    }
+
+    private boolean validFormat(String value) {
+        if (value == null || value.isEmpty() || value.length() > 256) {
+            return false;
+        }
+        for (int index = 0; index < value.length(); index++) {
+            char character = value.charAt(index);
+            if (character < 0x21 || character > 0x7e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private byte[] sha256(String value) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.US_ASCII));
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256 is unavailable", exception);
+        }
+    }
+}
