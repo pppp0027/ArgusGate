@@ -69,6 +69,9 @@ Nacos JSON 使用同一字段语义，周期用整数毫秒表达，避免 JSON 
 - 策略属于完整配置候选和运行时快照。请求继续使用进入处理器时固定的快照，热更新只影响后续请求；
 - 静态来源修订摘要必须包含限流策略，Nacos 来源继续使用完整内容摘要；
 - JSON 解析器对嵌套 `rate-limit` 对象同样严格拒绝未知字段、重复字段、缺失字段和类型错误，错误只报告字段位置与安全原因。
+- Nacos JSON 的 `schemaVersion` 保持为 1。`rate-limit` 是可选新增字段，旧 JSON 无需迁移并继续有效；不因本任务升级到版本 2。
+- 默认 `application.yml` 的 demo 路由不添加 `rate-limit`，保持默认启动不依赖 Redis。限流 YAML 示例只放在文档和手动演练参数中。
+- `deploy/nacos/argusgate-gateway.json` 主示例不加入 `rate-limit`，避免既有 Nacos 演练额外依赖 Redis；只在 `docs/config-reference.md` 提供带限流策略的 JSON 片段。
 
 ## Redis 启动配置与启用语义
 
@@ -92,8 +95,8 @@ argusgate:
 
 行为要求：
 
-- `enabled=false` 时不创建 Redis 客户端。此时只要任一路由声明 `rate-limit`，初始配置必须启动失败，进程内或 Nacos 更新必须拒绝并保留旧快照；错误指出路由 ID 和缺少 Redis 限流能力。不得静默忽略策略，也不得把配置错误留到请求时长期返回 503。
-- `enabled=true` 时校验 host、port、database、超时、并发上限和失败模式。用户名可以为空，密码通过环境变量注入；错误和日志不得回显密码。
+- `enabled=false` 时不创建 Redis 客户端，也不校验已经成功绑定的 Redis 参数语义；非法 host、port、database、超时、并发上限或失败模式不阻止启动。此时只要任一路由声明 `rate-limit`，初始配置必须启动失败，进程内或 Nacos 更新必须拒绝并保留旧快照；错误指出路由 ID 和缺少 Redis 限流能力。不得静默忽略策略，也不得把配置错误留到请求时长期返回 503。
+- 仅当 `enabled=true` 时校验 Redis 参数：host 非空且不含空白或控制字符，port 为 1～65535，database 为 0～15，`connect-timeout` 与 `command-timeout` 为 1ms～5m，`max-in-flight` 为 1～65536，`failure-mode` 只能为 `FAIL_OPEN` 或 `FAIL_CLOSED`。用户名可以为空，密码通过环境变量注入；错误和日志不得回显密码。
 - 启用后启动阶段必须在连接超时内完成一次 Redis 连通性检查。初始连接或鉴权失败应使应用启动失败，避免网关在限流完全未生效时被误认为已受保护。
 - 启动成功后的运行中断连、命令超时和连接恢复按 `failure-mode` 处理，不退出网关。
 - Redis 连接参数和失败模式是启动配置，不从 Nacos 热更新；只有路由限流策略随完整配置热更新。
@@ -119,7 +122,7 @@ AccessLog -> Route -> ApiKey -> RateLimit -> Terminal
 - `ROUTE`：只按路由分桶；
 - `API_KEY`：按路由和可信 `keyId` 分桶，同一 owner 的多把 Key 分别计数；
 - `OWNER`：按路由和可信 `owner` 分桶，Key 轮换不能绕过限流；
-- `CLIENT_IP`：按路由和连接远端 IP 分桶，不使用转发头；
+- `CLIENT_IP`：按路由和连接远端 IP 分桶，不使用转发头。正常 Netty 请求应始终有远端地址；仅当远端地址为 null 或空白时归一为 `unknown` 并共享该路由的 unknown 桶，不伪造 IP，也不因此返回 500；
 - Redis Key 不直接拼接原始 `keyId`、`owner` 或 IP。对路由 ID、维度类型和维度值做无歧义编码后计算 SHA-256，Key 形如 `argusgate:ratelimit:v1:<digest>`；
 - Redis Key 不包含配置版本。配置热更新不能通过换 Key 重置已有桶；
 - 访问日志只记录维度类型和结果，不记录原始 IP、Key 明文、完整 Redis Key 或凭据。
@@ -165,11 +168,14 @@ AccessLog -> Route -> ApiKey -> RateLimit -> Terminal
 - 未配置限流、鉴权失败或路由失败的响应不伪造限流头；
 - Redis 故障降级放行时不伪造剩余量和重置时间。
 
-访问日志至少增加：
+访问日志新增字段及取值约定：
 
-- `rateLimitOutcome`：`not_applicable`、`allowed`、`rejected`、`degraded`；
-- `rateLimitDimension`：维度类型或 `-`；
-- 可记录剩余令牌的整数值，但不记录原始维度值、Redis Key、密码或完整脚本参数。
+- `rateLimitOutcome` 使用小写值：`not_applicable`、`allowed`、`rejected`、`degraded`；
+- `rateLimitDimension` 使用枚举大写值 `ROUTE`、`API_KEY`、`OWNER`、`CLIENT_IP`，未配置限流或维度未知时为 `-`；
+- `rateLimitRemaining` 记录剩余令牌向下取整后的整数，未配置限流或降级时为 `-`；
+- `FAIL_OPEN` 放行和 `FAIL_CLOSED` 返回 503 都记录 `rateLimitOutcome=degraded`。其中 `FAIL_CLOSED` 同时记录 `errorCode=RATE_LIMIT_UNAVAILABLE`；`rejected` 只表示令牌不足导致的 429，不把 Redis 故障混入超限口径；
+- 降级时只要维度已知就记录维度，`rateLimitRemaining=-`；
+- 不记录原始维度值、Redis Key、密码或完整脚本参数。
 
 Redis 连接状态日志只在状态变化时记录，并包含最后一次成功检查时间或等价信息；不得每个请求都刷相同连接错误。
 
@@ -178,7 +184,7 @@ Redis 连接状态日志只在状态变化时记录，并包含最后一次成�
 `failure-mode` 只允许：
 
 - `FAIL_OPEN`：Redis 不可用、命令超时、脚本返回非法或本地并发上限已满时放行请求，并把结果记为 `degraded`；
-- `FAIL_CLOSED`：上述情况拒绝请求，返回 `503` 和 code `RATE_LIMIT_UNAVAILABLE`，带 `X-Trace-Id`，不调用上游。
+- `FAIL_CLOSED`：上述情况拒绝请求，返回 `503` 和 code `RATE_LIMIT_UNAVAILABLE`，带 `X-Trace-Id`，不调用上游。访问日志记录 `rateLimitOutcome=degraded` 和 `errorCode=RATE_LIMIT_UNAVAILABLE`，不记录为 `rejected`。
 
 其他要求：
 
@@ -213,6 +219,7 @@ deploy/redis/            # 本地 Redis Compose 与演练说明
 - 不把 Redis 回调、Lua 解析、维度解析和失败策略全部塞进 `GatewayConfiguration`；
 - 不新增万能 `common` 包。Redis 适配边界应能用假实现替换，以便脱离真实 Redis 测试过滤器和故障语义；
 - Lua 脚本作为版本化资源文件保存，不在 Java 字符串中散落多份副本。
+- 新增 `GatewayConfigCapabilities(serviceDiscovery, rateLimit)` record 表达配置编译所需能力，让启动、静态更新、Nacos 启动和 Nacos 热更新共用同一套能力校验；保留现有构造器或提供兼容重载，避免为内部构造方式大范围改测试。不得继续靠增加散落的 boolean 参数传递能力。
 
 ## 本地 Redis 环境
 
@@ -227,20 +234,21 @@ deploy/redis/            # 本地 Redis Compose 与演练说明
 
 ## 测试要求
 
-自动化测试不得依赖真实 Redis、Docker、固定外部端口或公网。至少包含：
+自动化测试不得依赖真实 Redis、Docker、固定外部端口或公网。Lua 自动化边界固定为：使用假 `RedisScriptExecutor` 和测试用参考模型验证脚本参数、返回解析、`NOSCRIPT`、并发许可、超时与取消；真实 Lua 语义只在本地 Redis 手动演练中验证并记录。不引入 Lua 解释器、Testcontainers 或嵌入式 Redis。至少包含：
 
 1. **策略与配置**
    - YAML 和 Nacos JSON 的合法策略能进入同一配置快照；
    - 缺失字段、未知字段、重复字段、类型错误、容量和周期越界、未知维度被拒绝；
    - 公开路由使用 `API_KEY` 或 `OWNER` 维度被拒绝；
-   - Redis 禁用但路由声明策略时，初始配置启动失败，热更新保留旧快照且不消耗版本号；
+   - Redis 禁用但路由声明策略时，初始配置启动失败，热更新保留旧快照且不消耗版本号；Redis 禁用且无路由策略时，已绑定的非法 Redis 参数不阻止启动；Redis 启用时逐项校验 host、port、database、超时、并发上限和失败模式范围；
+   - Nacos `schemaVersion: 1` 的旧 JSON 和带可选 `rate-limit` 的新 JSON 都有效；默认 `application.yml` demo 路由与 `deploy/nacos/argusgate-gateway.json` 主示例均不声明限流策略；
    - 策略热更新后新请求使用新策略，在途请求继续使用旧快照；
    - 静态来源修订摘要随策略变化而变化。
 
 2. **维度与过滤器**
    - `ROUTE`、`API_KEY`、`OWNER`、`CLIENT_IP` 分别形成预期分桶；
    - 同一 owner 的两把 Key 在 `OWNER` 维度共享桶，在 `API_KEY` 维度互不影响；
-   - `CLIENT_IP` 忽略伪造的 `X-Forwarded-For`；
+   - `CLIENT_IP` 忽略伪造的 `X-Forwarded-For`，远端地址缺失时进入共享 `unknown` 桶；
    - 401、403、404、405 不调用限流器、不消耗令牌；
    - 超限不调用上游，返回 429、统一 JSON、`Retry-After` 和限流头；
    - 放行响应覆盖下游同名限流头，不重复追加。
@@ -253,8 +261,8 @@ deploy/redis/            # 本地 Redis Compose 与演练说明
    - 不同维度互不影响。
 
 4. **故障与资源边界**
-   - Redis 断连、命令超时、非法脚本返回和并发上限已满时，`FAIL_OPEN` 放行并记录 `degraded`；
-   - 相同故障在 `FAIL_CLOSED` 下返回 503 且不调用上游；
+   - Redis 断连、命令超时、非法脚本返回和并发上限已满时，`FAIL_OPEN` 放行并记录 `rateLimitOutcome=degraded`、已知维度和 `rateLimitRemaining=-`；
+   - 相同故障在 `FAIL_CLOSED` 下返回 503 且不调用上游，访问日志记录 `rateLimitOutcome=degraded` 与 `errorCode=RATE_LIMIT_UNAVAILABLE`，不记录为 `rejected`；
    - 未限流路由不受 Redis 故障影响；
    - Redis 恢复后后续请求恢复正常判断；
    - 取消、超时和异常路径都只释放一次在途许可；
@@ -267,14 +275,14 @@ deploy/redis/            # 本地 Redis Compose 与演练说明
 
 ## 手动验证
 
-使用 `deploy/redis/` 的 Compose 启动 Redis，并完成：
+使用 `deploy/redis/` 的 Compose 启动 Redis。策略热更新通过现有唯一热更新入口完成：同时启动 Redis 与 Nacos，发布完整 JSON 修改容量或补充速率，不用进程内测试入口代替手动热更新证据。`failure-mode` 是启动配置，切换 `FAIL_OPEN` 与 `FAIL_CLOSED` 必须重启网关，手动演练分两次运行。完成：
 
 1. 给 demo 路由配置容量 5、每 10 秒补充 1 个令牌的 `OWNER` 策略；
 2. 在桶为满且补充量可忽略的短时间内并发发送 20 次同 owner 请求，确认恰好 5 次放行、15 次返回 429，并记录状态分布；
 3. 使用另一 owner 请求，确认其桶不受影响；
 4. 等待补充后再次请求，确认恢复放行，并核对 `Retry-After` 与限流头；
-5. 热更新容量或补充速率，确认不重启网关即可生效，且已有桶不被无故清零；
-6. 停止 Redis，分别验证 `FAIL_OPEN` 放行和 `FAIL_CLOSED` 返回 503；未限流路由在两种模式下都继续工作；
+5. 通过 Nacos 发布完整 JSON 热更新容量或补充速率，确认不重启网关即可生效，且已有桶不被无故清零；
+6. 停止 Redis，分别在两次网关运行中验证 `FAIL_OPEN` 放行和 `FAIL_CLOSED` 返回 503，并核对两者访问日志均为 `degraded`；未限流路由在两种模式下都继续工作；
 7. 重启 Redis，确认网关自动恢复限流判断；
 8. 记录命令、关键日志和结果，但不得记录真实密码、Token 或 API Key。
 
@@ -320,6 +328,6 @@ git status --short
 4. 超限返回 429 和正确限流头，且不调用上游；401、403、404、405 不消耗令牌。
 5. Redis 运行中断连时按显式失败模式降级，恢复后自动恢复；未限流路由不受影响。
 6. 限流检查不阻塞 EventLoop，在途并发有界，取消、超时和关闭路径不泄漏许可或连接。
-7. 本地 Compose 完成并发突发、维度隔离、补充恢复、策略热更新和 Redis 断连演练，并记录实际分布。
+7. 本地 Compose 完成并发突发、维度隔离、补充恢复、Nacos 策略热更新和 Redis 断连演练，并记录实际分布；真实 Lua 语义以该演练记录为证据，自动化测试不依赖真实 Redis。
 8. 文档能说明令牌桶、Lua 原子性、维度选择、Key 设计和故障取舍。
 9. 汇报改动文件、测试结果、手动验证结果和未完成项。
