@@ -68,7 +68,15 @@ public final class FilterChain {
             });
             try {
                 child = index < filters.size() ? new Invocation(context, index + 1, duplicate) : null;
-                stage = index == filters.size() ? terminal.apply(context) : filters.get(index).filter(context, child);
+                try {
+                    stage = index == filters.size() ? terminal.apply(context) : filters.get(index).filter(context, child);
+                } catch (RuntimeException exception) {
+                    // Invocation failures use the same mapping and cancellation path as failed futures.
+                    stage = CompletableFuture.failedFuture(exception);
+                    if (child != null) {
+                        child.cancel();
+                    }
+                }
                 if (stage == null) {
                     throw new IllegalStateException("filter returned no future");
                 }
