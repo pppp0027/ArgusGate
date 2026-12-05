@@ -58,10 +58,12 @@ Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，
 | `config.data-id` | string | `argusgate-gateway.json` | 完整 JSON 配置的 Data ID |
 | `config.group` | string | `ARGUSGATE` | 配置分组 |
 | `config.timeout` | Duration | `5s` | 单次读取与监听的请求超时，范围 `1ms`～`5m` |
-| `discovery.group` | string | `DEFAULT_GROUP` | 服务实例分组 |
+| `discovery.group` | string | `DEFAULT_GROUP` | 服务实例分组；启用 demo 注册时 `DEMO_NACOS_GROUP` 必须与此值相同 |
 | `discovery.initial-retry-delay` | Duration | `1s` | 订阅或实例同步失败后的首次退避，范围 `1ms`～`5m` |
 | `discovery.max-retry-delay` | Duration | `30s` | 退避上限，必须不小于初始值，范围 `1ms`～`5m` |
 | `discovery.jitter` | double | `0.2` | 退避抖动比例，范围 `0`～`1`；实际延迟不超过最大间隔 |
+
+`discovery.group` 同时决定 `lb://` 订阅的实例分组。启用 `demo-provider` 的可选注册时，其注册分组 `DEMO_NACOS_GROUP`（默认 `DEFAULT_GROUP`）必须与网关的 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关订阅不到实例并返回 503。
 
 启用后首次读取直接查询 Nacos 服务端，不使用普通配置查询的 failover/本地快照回退。Nacos 不可达、配置缺失、内容为空、JSON 非法或编译失败都会使网关启动失败，不会退回 YAML 或 SDK 磁盘缓存。启动成功后才激活变更通知；启动失败会释放已创建的监听与客户端。
 
@@ -213,7 +215,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 访问日志
 
-按请求记录字段 `traceId`、`configVersion`、`method`、无查询参数的 `path`、`routeId`、`upstreamService`、`upstreamInstance`、`status`、`durationMs`、`apiKeyId`、`owner`、`errorCode` 和 `authFailure`；缺失值使用 `-`。静态目标或尚未选择实例时 `upstreamService`、`upstreamInstance` 为 `-`；已选择实例后即使连接失败也记录服务名与实例稳定标识。拒绝请求也经过同一日志过滤器。耗时以单调时钟计算，覆盖请求处理与上游响应接收，不包括响应写回完成后的网络耗时。
+按请求记录字段 `traceId`、`configVersion`、`method`、无查询参数的 `path`、`routeId`、`upstreamService`、`upstreamInstance`、`status`、`durationMs`、`apiKeyId`、`owner`、`errorCode` 和 `authFailure`；缺失值使用 `-`。静态目标或尚未选择实例时 `upstreamService`、`upstreamInstance` 为 `-`；已选择实例后即使连接失败也记录服务名与实例稳定标识。`upstreamInstance` 只写入 1～256 个字母、数字、点、下划线、连字符或冒号组成的稳定实例标识；不满足的实例在目录层被单独过滤，不参与选择，过滤日志只记录拒绝数量，以保证 `key=value` 日志字段可稳定解析。拒绝请求也经过同一日志过滤器。耗时以单调时钟计算，覆盖请求处理与上游响应接收，不包括响应写回完成后的网络耗时。
 
 日志不记录请求头、查询参数、请求体、API Key 或完整哈希。鉴权失败（包括 403）只记录失败类别，不记录 `apiKeyId`、`owner`；未认证时也不会记录客户端伪造的身份。失败类别仅为 `missing`、`invalid`、`disabled`、`expired`、`forbidden`。下游自身错误的 `errorCode` 为 `-`。
 

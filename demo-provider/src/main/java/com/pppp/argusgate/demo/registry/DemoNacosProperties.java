@@ -41,6 +41,9 @@ public class DemoNacosProperties {
                 || !registration.serviceName.matches("[A-Za-z0-9._-]+")) {
             throw invalid("registration.service-name", "must contain safe service name characters");
         }
+        if (registration.group == null || !registration.group.matches("[A-Za-z0-9._-]{1,128}")) {
+            throw invalid("registration.group", "must contain 1-128 safe group characters");
+        }
         if (!isIpAddress(registration.ip)) {
             throw invalid("registration.ip", "must be an IPv4 or IPv6 literal");
         }
@@ -112,12 +115,15 @@ public class DemoNacosProperties {
 
     public static class Registration {
         private String serviceName = "demo-provider";
+        private String group = "DEFAULT_GROUP";
         private String ip = "127.0.0.1";
         private Integer port;
         private double weight = 1.0;
 
         public String getServiceName() { return serviceName; }
         public void setServiceName(String serviceName) { this.serviceName = serviceName; }
+        public String getGroup() { return group; }
+        public void setGroup(String group) { this.group = group; }
         public String getIp() { return ip; }
         public void setIp(String ip) { this.ip = ip; }
         public Integer getPort() { return port; }

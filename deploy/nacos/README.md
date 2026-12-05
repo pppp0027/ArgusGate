@@ -94,12 +94,13 @@ ARGUSGATE_GATEWAY_PID=$!
 | `argusgate.nacos.username` | `NACOS_USERNAME` | 无默认凭据；启用时必填 |
 | `argusgate.nacos.password` | `NACOS_PASSWORD` | 无默认凭据；启用时必填，错误不回显值 |
 | `argusgate.nacos.registration.service-name` | `DEMO_NACOS_SERVICE_NAME` | `demo-provider`；字母、数字、点、下划线、连字符 |
+| `argusgate.nacos.registration.group` | `DEMO_NACOS_GROUP` | `DEFAULT_GROUP`；非空、最多 128 个字母、数字、点、下划线或连字符；启用注册时必须与网关 `argusgate.nacos.discovery.group` 相同 |
 | `argusgate.nacos.registration.ip` | `DEMO_NACOS_IP` | `127.0.0.1`；可被网关访问的 IPv4/IPv6 字面量，不解析域名 |
 | `argusgate.nacos.registration.port` | `DEMO_NACOS_PORT` | 不设置时读取 WebServerInitializedEvent 的实际端口；设置则必须在 1～65535 且与实际监听端口相同 |
 | `argusgate.nacos.registration.weight` | `DEMO_NACOS_WEIGHT` | `1.0`；有限正数，拒绝 0、负数、NaN 和无穷大 |
 | `server.port` | `SERVER_PORT` | `8082`；可设 `0` 由操作系统分配，注册仍使用事件中的实际端口 |
 
-注册 group 固定 `DEFAULT_GROUP`，不实现 SDK 注解扫描、生产自动注册或额外重试。显式注册端口不是端口映射功能；当网关与 demo 不在同一主机时，必须配置真实可达 IP，不能继续注册回环地址。此例两个 demo 均运行在本机，Nacos 容器里的回环地址不会成为它们的监听地址。
+注册 group 默认为 `DEFAULT_GROUP`，可通过 `DEMO_NACOS_GROUP` 修改，注册与注销使用同一配置分组。启用注册时，demo 的 `DEMO_NACOS_GROUP` 必须与网关 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关看不到实例并返回 503。分组在创建 Nacos 客户端前校验：非空、最多 128 个字母、数字、点、下划线或连字符。不实现 SDK 注解扫描、生产自动注册或额外重试。显式注册端口不是端口映射功能；当网关与 demo 不在同一主机时，必须配置真实可达 IP，不能继续注册回环地址。此例两个 demo 均运行在本机，Nacos 容器里的回环地址不会成为它们的监听地址。
 
 ## 4. 收集安全的请求与分布证据
 
@@ -192,7 +193,7 @@ unset ARGUSGATE_NACOS_ENABLED NACOS_SERVER_ADDR NACOS_NAMESPACE
 
 ### 自动化
 
-- `mvn test`：388 个测试全部通过（gateway-model 51、gateway-core 292、gateway-center 1、gateway-sdk 1、demo-provider 43），0 失败、0 错误、0 跳过。
+- 真实演练当时运行 `mvn test`：388 个测试全部通过（gateway-model 51、gateway-core 292、gateway-center 1、gateway-sdk 1、demo-provider 43），0 失败、0 错误、0 跳过。任务 005 最终实现提交 `2272549` 记录为 `mvn -B test` 397 个测试全部通过；397 属于最终提交阶段，不是本次演练当时的运行结果。
 - 配置竞态、双摘要、通知合并、退避与单飞、实例目录并发、SWRR 并发分布、502/504/503 映射均由不依赖真实 Nacos 的测试覆盖。自动化测试未连接本机或外部 Nacos。
 
 ### 启动与配置热更新

@@ -9,11 +9,11 @@
 | 模块或目录 | 职责 | 项目内直接依赖 |
 |---|---|---|
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；当前实现入口、配置快照与原子更新、过滤器链、路由、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
+| `gateway-core` | 流量治理；当前实现入口、配置快照与原子更新、过滤器链、路由、API Key 鉴权、访问日志、Nacos 配置来源、服务发现与平滑加权轮询、HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本发布、回滚和审计（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描、注册元数据生成与自动注册（后续任务实现） | 无 |
-| `demo-provider` | 使用 SDK 的示例下游应用，当前提供回显接口用于验证转发 | `gateway-sdk` |
-| `deploy` | 部署文件，不参与 Maven 模块聚合 | 无 |
+| `demo-provider` | 使用 SDK 的示例下游应用，提供回显接口用于验证转发，并支持可选的 Nacos 最小注册 | `gateway-sdk` |
+| `deploy` | 部署文件，包含本地 Nacos Compose、示例配置与演练说明，不参与 Maven 模块聚合 | 无 |
 
 项目内依赖方向固定为：
 
@@ -53,6 +53,7 @@ demo-provider  -> gateway-sdk
   -> AccessLogFilter（包围后续处理，记录最终状态、configVersion 与安全字段）
   -> RouteFilter -> snapshot.routes()（纯 Java 路由匹配、方法与路径裁剪）
   -> ApiKeyFilter -> snapshot.authenticator()（公开路由跳过认证，受保护路由验证凭据与权限）
+  -> UpstreamTargetResolver（静态目标直接解析；lb:// 目标从服务目录选择一个实例并固定）
   -> HttpUpstreamInvoker（复用 JDK HttpClient 异步调用、连接与总响应超时）
   -> 上游（当前为 demo-provider 的 /echo/**）
 ```
@@ -64,13 +65,16 @@ demo-provider  -> gateway-sdk
 | 包 | 职责 |
 |---|---|
 | `config` | 启动配置绑定与转换、候选编译、不可变快照、原子存储与组件装配 |
+| `config/nacos` | Nacos 配置客户端适配、启动引导、监听激活与运行时装配 |
 | `server` | Netty 服务端、Pipeline 和生命周期 |
 | `handler` | Netty 请求与网关内部请求模型之间的适配 |
 | `request` | 请求/响应模型、单次请求上下文及统一处理入口 |
 | `filter` | 异步过滤器扩展点、显式链执行、访问日志 |
 | `route` | 复用路由表与匹配规则，路由过滤器不依赖 Netty |
 | `auth` | API Key 校验与鉴权过滤器，使用注入的 Clock |
-| `invoker` | HTTP 上游调用及请求/响应头策略 |
+| `registry` | 服务目录、订阅协调、重试策略与平滑加权轮询 |
+| `registry/nacos` | Nacos 命名服务适配与实例转换 |
+| `invoker` | 上游目标解析、HTTP 调用及请求/响应头策略 |
 | `error` | 网关错误码、异常、统一 JSON 响应与上游错误映射 |
 
 路由匹配只处理字符串路径和方法，可以用普通单元测试验证。Netty Handler 不实现路由算法或 HTTP 客户端细节。后续增加 Dubbo 调用时，只需在 `invoker` 增加实现，不改 Netty 入口。
@@ -118,6 +122,7 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 | 请求体超过上限 | 413 | `PAYLOAD_TOO_LARGE` |
 | 内部处理失败或重复执行下一步 | 500 | `INTERNAL_ERROR` |
 | 下游连接超时、连接失败或响应异常 | 502 | `BAD_GATEWAY` |
+| 服务目标没有可选中实例或实例列表为空 | 503 | `SERVICE_UNAVAILABLE` |
 | 下游响应超时 | 504 | `GATEWAY_TIMEOUT` |
 
 下游正常返回的 4xx、5xx 状态码和响应体原样透传。错误响应不包含堆栈、内部地址或敏感信息。
@@ -156,6 +161,8 @@ Netty 产生的 400、413 拒绝请求也在进入处理器时固定快照。访
 ## 任务 005 的配置来源与服务发现边界
 
 Route 的上游目标区分静态 HTTP(S) 目标和服务目标（`lb://服务名/基础路径`）；服务目标只描述服务名与可选基础路径，不携带 Nacos 类型。实例目录保存 UpstreamInstance 的不可变列表，服务发现适配器负责把注册中心事件转换为列表。当前实例类型只被流量治理上下文消费，因此保留在 `gateway-core.registry`。
+
+可选中实例的稳定标识必须为 1～256 个字母、数字、点、下划线、连字符或冒号，否则只过滤该实例，不让整个服务目录失效；冒号用于兼容无 SDK 实例 ID 时生成的 `service:cluster:ip:port` 回退标识（含 IPv6）。标识不改写、不截断，过滤日志只记录拒绝数量，因此访问日志的 `upstreamInstance` 字段保持 `key=value` 可稳定解析。
 
 配置来源修订标识（source revision）描述实际输入内容，与进程内 ConfigVersion 分开：来源、修订和编译结果在同一份快照中发布。Nacos 通知由有界单线程更新器串行处理，允许用最后通知替换未处理的中间内容。最近处理摘要用于抑制重复非法输入，当前生效摘要用于避免重复发布；A→非法B→A 保持版本，A→合法C→A 可以重新发布。去重发生在串行处理阶段，不能丢弃用于替换待处理B的最新A。
 

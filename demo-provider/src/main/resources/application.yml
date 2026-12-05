@@ -14,6 +14,7 @@ argusgate:
     password: ${NACOS_PASSWORD:}
     registration:
       service-name: ${DEMO_NACOS_SERVICE_NAME:demo-provider}
+      group: ${DEMO_NACOS_GROUP:DEFAULT_GROUP}
       ip: ${DEMO_NACOS_IP:127.0.0.1}
       port: ${DEMO_NACOS_PORT:}
       weight: ${DEMO_NACOS_WEIGHT:1.0}
