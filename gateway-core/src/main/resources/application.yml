@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: argusgate-core
+  main:
+    web-application-type: none
+
+argusgate:
+  server:
+    port: 8080

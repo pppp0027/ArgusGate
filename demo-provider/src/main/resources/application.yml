@@ -1,0 +1,6 @@
+spring:
+  application:
+    name: demo-provider
+
+server:
+  port: 8082

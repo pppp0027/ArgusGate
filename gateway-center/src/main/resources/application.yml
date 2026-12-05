@@ -1,0 +1,6 @@
+spring:
+  application:
+    name: argusgate-center
+
+server:
+  port: 8081
