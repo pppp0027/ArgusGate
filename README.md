@@ -2,7 +2,7 @@
 
 ArgusGate 是独立重写的 Java API / LLM 网关，目标是实现可讲清、可测试、可压测的网关核心链路。
 
-当前状态：已实现最小 HTTP 转发、异步过滤器链、静态 API Key 鉴权与路由权限控制。请求经访问日志、路由匹配和鉴权后转发到 `demo-provider`，原始 Key 不传给下游。限流、熔断、动态配置、服务注册和 LLM 转发尚未实现。
+当前状态：已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限控制，以及进程内配置快照原子更新。每个请求固定一份路由与 Key 快照，更新只影响后续进入处理器的请求；非法候选保留旧配置且不消耗版本号。当前仍从 `application.yml` 加载初始配置，尚无外部配置更新入口，也未接入 Nacos。请求经访问日志、路由匹配和鉴权后转发到 `demo-provider`，原始 Key 不传给下游。限流、熔断、服务注册和 LLM 转发尚未实现。
 
 ## 技术基线
 
@@ -12,8 +12,8 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 
 | 部分 | 职责 | 项目内依赖 |
 |---|---|---|
-| `gateway-model` | 跨上下文共享的 Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；当前已实现 Netty 入口、路由、过滤器链、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
+| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
+| `gateway-core` | 流量治理；当前已实现 Netty 入口、配置快照与原子更新、路由、过滤器链、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、版本发布与回滚（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 示例下游应用，当前提供 `/echo/**` 回显接口 | `gateway-sdk` |
@@ -27,7 +27,7 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 mvn clean verify
 ```
 
-测试覆盖过滤器顺序、短路、异常与取消传播、API Key 状态与权限、配置校验、日志脱敏及原有转发行为；真实 HTTP 集成测试使用随机端口，不依赖外部网络。测试中的固定 Key 均是显式测试值，应用启动测试自行覆盖测试哈希，无需设置本地演示环境变量。
+测试覆盖过滤器顺序、短路、异常与取消传播、API Key 状态与权限、配置校验、日志脱敏及原有转发行为；新增快照初始版本、成功与失败更新、并发发布和在途请求固定快照测试。真实 HTTP 集成测试使用随机端口，不依赖外部网络；更新测试通过进程内入口提交配置，并以可控 Future、屏障和锁存器确定时序。访问日志中的 `configVersion` 对应请求实际使用的配置。测试中的固定 Key 均是显式测试值，应用启动测试自行覆盖测试哈希，无需设置本地演示环境变量。
 
 ## 本地运行与验证
 
@@ -90,6 +90,7 @@ unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 - [任务 001：初始化骨架](docs/tasks/001-init-skeleton.md)
 - [任务 002：最小 HTTP 转发](docs/tasks/002-minimal-http-forwarding.md)
 - [任务 003：过滤器链与 API Key 鉴权](docs/tasks/003-filter-chain-api-key-auth.md)
+- [任务 004：路由配置模型与原子更新](docs/tasks/004-route-config-atomic-update.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [压测记录](docs/benchmark.md)

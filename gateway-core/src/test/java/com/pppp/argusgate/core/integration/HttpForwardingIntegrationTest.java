@@ -23,7 +23,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayProperties;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
-import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
@@ -31,7 +32,6 @@ import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
-import com.pppp.argusgate.core.route.RouteTable;
 import com.pppp.argusgate.core.server.NettyHttpServer;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -82,15 +82,14 @@ class HttpForwardingIntegrationTest {
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER).build(),
                 properties.getUpstream().getResponseTimeout(), new HttpHeaderPolicy());
-        ApiKeyAuthenticator authenticator = new ApiKeyAuthenticator(List.of(
+        GatewayConfigStore store = new GatewayConfigStore(new GatewayConfigCandidate(properties.toCandidate().routes(), List.of(
                 key("test-demo", TEST_KEY, ApiKey.Status.ACTIVE, null, "demo"),
                 key("test-limited", "test-only-limited-key", ApiKey.Status.ACTIVE, null, "public"),
                 key("test-disabled", "test-only-disabled-key", ApiKey.Status.DISABLED, null, "demo"),
                 key("test-expired", "test-only-expired-key", ApiKey.Status.ACTIVE,
-                        java.time.Instant.EPOCH, "demo")), Clock.systemUTC());
-        gateway = new NettyHttpServer(properties, new GatewayRequestProcessor(
-                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(properties.validatedRoutes())),
-                        new ApiKeyFilter(authenticator)), invoker, new GatewayErrors(MAPPER)));
+                        java.time.Instant.EPOCH, "demo"))), Clock.systemUTC());
+        gateway = new NettyHttpServer(properties, new GatewayRequestProcessor(store,
+                List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()), invoker, new GatewayErrors(MAPPER)));
         gateway.start();
         gatewayPort = gateway.port();
         client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)

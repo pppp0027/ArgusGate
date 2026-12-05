@@ -14,16 +14,17 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
+import com.pppp.argusgate.core.config.GatewayConfigCompiler;
+import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.core.route.RouteFilter;
-import com.pppp.argusgate.core.route.RouteTable;
 import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.AfterEach;
@@ -38,6 +39,7 @@ class AccessLogFilterTest {
     private final Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
     private static final String TEST_KEY = "test-only-log-key";
+    private static final long CONFIG_VERSION = 7;
 
     @BeforeEach
     void capture() {
@@ -59,7 +61,8 @@ class AccessLogFilterTest {
         assertThat(appender.list).hasSize(1);
         String message = appender.list.get(0).getFormattedMessage();
         assertThat(message).contains("traceId=log-trace", "method=GET", "path=/api/echo", "routeId=demo",
-                "status=500", "apiKeyId=test-id", "owner=test-owner", "errorCode=-", "authFailure=-")
+                "status=500", "apiKeyId=test-id", "owner=test-owner", "errorCode=-", "authFailure=-",
+                "configVersion=7")
                 .containsPattern("durationMs=\\d+")
                 .doesNotContain(TEST_KEY, hash(), "test-only-query", "test-only-body", "test-only-authorization");
     }
@@ -67,17 +70,22 @@ class AccessLogFilterTest {
     @Test
     void authenticationAndProtocolRejectionsUseSameAccessLog() throws Exception {
         assertThat(chain().execute(context(Map.of())).join().status()).isEqualTo(401);
-        RequestContext rejected = new RequestContext(context(Map.of()).request(), GatewayErrorCode.PAYLOAD_TOO_LARGE);
-        assertThat(chain().execute(rejected).join().status()).isEqualTo(413);
-        assertThat(appender.list).hasSize(2);
+        for (GatewayErrorCode rejection : List.of(GatewayErrorCode.BAD_REQUEST, GatewayErrorCode.PAYLOAD_TOO_LARGE)) {
+            RequestContext rejected = new RequestContext(context(Map.of()).request(), rejection, snapshot("demo"));
+            assertThat(chain().execute(rejected).join().status())
+                    .isEqualTo(rejection == GatewayErrorCode.BAD_REQUEST ? 400 : 413);
+        }
+        assertThat(appender.list).hasSize(3);
         assertThat(appender.list.get(0).getFormattedMessage())
-                .contains("status=401", "errorCode=UNAUTHORIZED", "authFailure=missing", "routeId=demo");
+                .contains("status=401", "errorCode=UNAUTHORIZED", "authFailure=missing", "routeId=demo", "configVersion=7");
         assertThat(appender.list.get(1).getFormattedMessage())
-                .contains("status=413", "errorCode=PAYLOAD_TOO_LARGE", "routeId=-");
+                .contains("status=400", "errorCode=BAD_REQUEST", "routeId=-", "configVersion=7");
+        assertThat(appender.list.get(2).getFormattedMessage())
+                .contains("status=413", "errorCode=PAYLOAD_TOO_LARGE", "routeId=-", "configVersion=7");
     }
 
     @Test
-    void asynchronousFilterExceptionIsMappedBeforeLogging() {
+    void asynchronousFilterExceptionIsMappedBeforeLogging() throws Exception {
         FilterChain chain = new FilterChain(List.of(new AccessLogFilter(), (context, next) ->
                 CompletableFuture.failedFuture(new IllegalStateException("test-only-private-error"))),
                 context -> CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])),
@@ -85,11 +93,12 @@ class AccessLogFilterTest {
         assertThat(chain.execute(context(Map.of())).join().status()).isEqualTo(500);
         assertThat(appender.list).hasSize(1);
         assertThat(appender.list.get(0).getFormattedMessage())
-                .contains("status=500", "errorCode=INTERNAL_ERROR").doesNotContain("test-only-private-error");
+                .contains("status=500", "errorCode=INTERNAL_ERROR", "configVersion=7")
+                .doesNotContain("test-only-private-error");
     }
 
     @Test
-    void shortCircuitResponseStillPassesThroughAccessLogAndGetsTraceId() {
+    void shortCircuitResponseStillPassesThroughAccessLogAndGetsTraceId() throws Exception {
         FilterChain chain = new FilterChain(List.of(new AccessLogFilter(), (context, next) ->
                 CompletableFuture.completedFuture(new GatewayResponse(202, Map.of(), new byte[0]))),
                 context -> {
@@ -99,46 +108,62 @@ class AccessLogFilterTest {
         assertThat(response.status()).isEqualTo(202);
         assertThat(response.headers()).containsEntry("X-Trace-Id", List.of("log-trace"));
         assertThat(appender.list).hasSize(1);
-        assertThat(appender.list.get(0).getFormattedMessage()).contains("status=202", "routeId=-");
+        assertThat(appender.list.get(0).getFormattedMessage()).contains("status=202", "routeId=-", "configVersion=7");
     }
 
     @Test
-    void cancelledRequestStillLogsOnceAndCancelsUpstream() {
+    void cancelledRequestStillLogsOnceAndCancelsUpstream() throws Exception {
         CompletableFuture<GatewayResponse> upstream = new CompletableFuture<>();
         FilterChain chain = new FilterChain(List.of(new AccessLogFilter()), context -> upstream,
                 new GatewayErrors(new ObjectMapper()));
         chain.execute(context(Map.of())).cancel(true);
         assertThat(upstream.isCancelled()).isTrue();
         assertThat(appender.list).hasSize(1);
-        assertThat(appender.list.get(0).getFormattedMessage()).contains("status=499", "errorCode=-");
+        assertThat(appender.list.get(0).getFormattedMessage()).contains("status=499", "errorCode=-", "configVersion=7");
     }
 
     @Test
     void forbiddenFailureLogsOnlyCategoryWithoutIdentity() throws Exception {
-        RequestContext context = context(Map.of("X-API-Key", List.of(TEST_KEY)));
-        assertThat(chain("other").execute(context).join().status()).isEqualTo(403);
+        RequestContext context = context(Map.of("X-API-Key", List.of(TEST_KEY)), "other");
+        assertThat(chain().execute(context).join().status()).isEqualTo(403);
         assertThat(appender.list).hasSize(1);
         String message = appender.list.get(0).getFormattedMessage();
         assertThat(message).contains("status=403", "errorCode=FORBIDDEN", "authFailure=forbidden",
-                "apiKeyId=-", "owner=-").doesNotContain(TEST_KEY, hash());
+                "apiKeyId=-", "owner=-", "configVersion=7").doesNotContain(TEST_KEY, hash());
     }
 
-    private FilterChain chain() throws Exception {
-        return chain("demo");
+    @Test
+    void successfulResponseLogsSnapshotVersion() throws Exception {
+        FilterChain chain = new FilterChain(List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()),
+                context -> CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])),
+                new GatewayErrors(new ObjectMapper()));
+        assertThat(chain.execute(context(Map.of("X-API-Key", List.of(TEST_KEY)))).join().status()).isEqualTo(200);
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("status=200", "routeId=demo", "apiKeyId=test-id", "configVersion=7");
     }
 
-    private FilterChain chain(String allowedRoute) throws Exception {
-        Route route = new Route("demo", "/api/**", Set.of("GET"), URI.create("http://localhost"), 1, AuthPolicy.API_KEY);
-        ApiKey key = new ApiKey("test-id", "test-owner", hash(), ApiKey.Status.ACTIVE, null, Set.of(allowedRoute));
-        return new FilterChain(List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of(route))),
-                new ApiKeyFilter(new ApiKeyAuthenticator(List.of(key), Clock.systemUTC()))),
+    private FilterChain chain() {
+        return new FilterChain(List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()),
                 context -> CompletableFuture.completedFuture(new GatewayResponse(500, Map.of(), new byte[0])),
                 new GatewayErrors(new ObjectMapper()));
     }
 
-    private RequestContext context(Map<String, List<String>> headers) {
+    private RequestContext context(Map<String, List<String>> headers) throws Exception {
+        return context(headers, "demo");
+    }
+
+    private RequestContext context(Map<String, List<String>> headers, String allowedRoute) throws Exception {
         return new RequestContext(new GatewayRequest("GET", URI.create("/api/echo?secret=test-only-query"), headers,
-                "test-only-body".getBytes(StandardCharsets.UTF_8), "127.0.0.1", "log-trace"));
+                "test-only-body".getBytes(StandardCharsets.UTF_8), "127.0.0.1", "log-trace"), snapshot(allowedRoute));
+    }
+
+    private GatewayConfigSnapshot snapshot(String allowedRoute) throws Exception {
+        Route route = new Route("demo", "/api/**", Set.of("GET"), URI.create("http://localhost"), 1, AuthPolicy.API_KEY);
+        Route other = new Route("other", "/other/**", Set.of("GET"), URI.create("http://localhost"), 0, AuthPolicy.NONE);
+        ApiKey key = new ApiKey("test-id", "test-owner", hash(), ApiKey.Status.ACTIVE, null, Set.of(allowedRoute));
+        return new GatewayConfigCompiler(Clock.systemUTC())
+                .compile(new GatewayConfigCandidate(List.of(route, other), List.of(key)), CONFIG_VERSION);
     }
 
     private String hash() throws Exception {

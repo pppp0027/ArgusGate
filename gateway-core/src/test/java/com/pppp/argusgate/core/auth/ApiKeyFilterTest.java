@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.pppp.argusgate.core.config.GatewayConfigCompiler;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.request.GatewayRequest;
@@ -18,6 +19,7 @@ import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.core.route.RouteMatch;
 import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
@@ -33,11 +35,10 @@ class ApiKeyFilterTest {
     void publicRouteSkipsAuthenticationEntirely() throws Exception {
         AtomicBoolean nextCalled = new AtomicBoolean();
         RequestContext context = context(AuthPolicy.NONE, Map.of());
-        new ApiKeyFilter(new ApiKeyAuthenticator(List.of(), Clock.systemUTC()))
-                .filter(context, () -> {
-                    nextCalled.set(true);
-                    return CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0]));
-                }).join();
+        new ApiKeyFilter().filter(context, () -> {
+            nextCalled.set(true);
+            return CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0]));
+        }).join();
         assertThat(nextCalled).isTrue();
         assertThat(context.identity()).isNull();
         assertThat(context.authFailure()).isNull();
@@ -47,7 +48,7 @@ class ApiKeyFilterTest {
     void missingKeyOnProtectedRouteRejectsWithoutCallingNext() throws Exception {
         AtomicBoolean nextCalled = new AtomicBoolean();
         RequestContext context = context(AuthPolicy.API_KEY, Map.of());
-        ApiKeyFilter filter = new ApiKeyFilter(new ApiKeyAuthenticator(List.of(), Clock.systemUTC()));
+        ApiKeyFilter filter = new ApiKeyFilter();
         assertThatThrownBy(() -> filter.filter(context, () -> {
             nextCalled.set(true);
             return CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0]));
@@ -61,7 +62,7 @@ class ApiKeyFilterTest {
     void validKeySetsIdentityAndContinues() throws Exception {
         AtomicBoolean nextCalled = new AtomicBoolean();
         RequestContext context = context(AuthPolicy.API_KEY, Map.of("X-API-Key", List.of(TEST_KEY)));
-        new ApiKeyFilter(authenticator("demo")).filter(context, () -> {
+        new ApiKeyFilter().filter(context, () -> {
             nextCalled.set(true);
             return CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0]));
         }).join();
@@ -74,8 +75,8 @@ class ApiKeyFilterTest {
     @Test
     void authenticatedKeyWithoutRoutePermissionRejectsWithForbidden() throws Exception {
         AtomicBoolean nextCalled = new AtomicBoolean();
-        RequestContext context = context(AuthPolicy.API_KEY, Map.of("X-API-Key", List.of(TEST_KEY)));
-        ApiKeyFilter filter = new ApiKeyFilter(authenticator("other"));
+        RequestContext context = context(AuthPolicy.API_KEY, Map.of("X-API-Key", List.of(TEST_KEY)), "other");
+        ApiKeyFilter filter = new ApiKeyFilter();
         assertThatThrownBy(() -> filter.filter(context, () -> {
             nextCalled.set(true);
             return CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0]));
@@ -86,18 +87,23 @@ class ApiKeyFilterTest {
         assertThat(context.authFailure()).isEqualTo(ApiKeyAuthenticator.Failure.FORBIDDEN);
     }
 
-    private ApiKeyAuthenticator authenticator(String allowedRoute) throws Exception {
-        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-                .digest(TEST_KEY.getBytes(StandardCharsets.US_ASCII)));
-        ApiKey key = new ApiKey("test-id", "test-owner", hash, ApiKey.Status.ACTIVE, null, Set.of(allowedRoute));
-        return new ApiKeyAuthenticator(List.of(key), Clock.systemUTC());
+    private RequestContext context(AuthPolicy policy, Map<String, List<String>> headers) throws Exception {
+        return context(policy, headers, "demo");
     }
 
-    private RequestContext context(AuthPolicy policy, Map<String, List<String>> headers) {
+    private RequestContext context(AuthPolicy policy, Map<String, List<String>> headers, String allowedRoute)
+            throws Exception {
         Route route = new Route("demo", "/api/**", Set.of("GET"), URI.create("http://localhost"), 0, policy);
+        Route other = new Route("other", "/other/**", Set.of("GET"), URI.create("http://localhost"), 0, AuthPolicy.NONE);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(TEST_KEY.getBytes(StandardCharsets.US_ASCII)));
+        List<ApiKey> keys = policy == AuthPolicy.NONE ? List.of() : List.of(
+                new ApiKey("test-id", "test-owner", hash, ApiKey.Status.ACTIVE, null, Set.of(allowedRoute)));
+        var snapshot = new GatewayConfigCompiler(Clock.systemUTC())
+                .compile(new GatewayConfigCandidate(List.of(route, other), keys), 1);
         RequestContext context = new RequestContext(new GatewayRequest("GET", URI.create("/api/echo"), headers,
-                new byte[0], "127.0.0.1", "filter-test"));
-        context.routeMatch(new RouteMatch(route, "/echo"));
+                new byte[0], "127.0.0.1", "filter-test"), snapshot);
+        context.routeMatch(new RouteMatch(route, "/api/echo"));
         return context;
     }
 }

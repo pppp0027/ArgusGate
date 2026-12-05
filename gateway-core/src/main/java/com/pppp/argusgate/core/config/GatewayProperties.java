@@ -5,12 +5,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
 import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -24,7 +24,7 @@ public class GatewayProperties {
     private List<RouteProperties> routes = new ArrayList<>();
     private List<ApiKeyProperties> apiKeys = new ArrayList<>();
 
-    public List<Route> validatedRoutes() {
+    public void validateStartup() {
         if (server.port < 0 || server.port > 65535) {
             throw new IllegalArgumentException("argusgate.server.port must be between 0 and 65535");
         }
@@ -34,38 +34,39 @@ public class GatewayProperties {
         }
         validateTimeout(upstream.connectTimeout, "connect-timeout");
         validateTimeout(upstream.responseTimeout, "response-timeout");
+    }
+
+    public GatewayConfigCandidate toCandidate() {
+        return new GatewayConfigCandidate(convertRoutes(), convertApiKeys());
+    }
+
+    private List<Route> convertRoutes() {
         if (routes == null) {
             throw new IllegalArgumentException("argusgate.routes must not be null");
         }
-        Set<String> ids = new HashSet<>();
         List<Route> result = new ArrayList<>();
         for (int index = 0; index < routes.size(); index++) {
+            String prefix = "argusgate.routes[" + index + "]";
             RouteProperties item = routes.get(index);
             if (item == null) {
-                throw new IllegalArgumentException("argusgate.routes[" + index + "] must not be null");
+                throw new IllegalArgumentException(prefix + " must not be null");
             }
-            Route route = new Route(item.routeId, item.pathPattern,
-                    item.methods == null ? null : new LinkedHashSet<>(item.methods),
-                    item.upstreamUri, item.stripPrefix, parseAuthPolicy(item.authPolicy, index));
-            if (!ids.add(route.routeId())) {
-                throw new IllegalArgumentException("argusgate.routes: duplicate route-id " + route.routeId());
+            AuthPolicy policy = parseAuthPolicy(item.authPolicy, index);
+            try {
+                result.add(new Route(item.routeId, item.pathPattern,
+                        item.methods == null ? null : new LinkedHashSet<>(item.methods),
+                        item.upstreamUri, item.stripPrefix, policy));
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
-            result.add(route);
         }
-        return List.copyOf(result);
+        return result;
     }
 
-    public List<ApiKey> validatedApiKeys(List<Route> routes) {
+    private List<ApiKey> convertApiKeys() {
         if (apiKeys == null) {
             throw new IllegalArgumentException("argusgate.api-keys must not be null");
         }
-        if (apiKeys.isEmpty() && routes.stream().anyMatch(route -> route.authPolicy() == AuthPolicy.API_KEY)) {
-            throw new IllegalArgumentException("argusgate.api-keys must not be empty when a route uses API_KEY");
-        }
-        Set<String> routeIds = new HashSet<>();
-        routes.forEach(route -> routeIds.add(route.routeId()));
-        Set<String> keyIds = new HashSet<>();
-        Set<String> hashes = new HashSet<>();
         List<ApiKey> result = new ArrayList<>();
         for (int index = 0; index < apiKeys.size(); index++) {
             String prefix = "argusgate.api-keys[" + index + "]";
@@ -88,25 +89,14 @@ public class GatewayProperties {
                 if (!allowedRoutes.add(routeId)) {
                     throw new IllegalArgumentException(field + " must not duplicate another allowed route");
                 }
-                if (!routeIds.contains(routeId)) {
-                    throw new IllegalArgumentException(field + " must reference an existing route-id");
-                }
             }
-            ApiKey key;
             try {
-                key = new ApiKey(item.keyId, item.owner, item.keyHash, status, expiresAt, allowedRoutes);
+                result.add(new ApiKey(item.keyId, item.owner, item.keyHash, status, expiresAt, allowedRoutes));
             } catch (IllegalArgumentException exception) {
                 throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
-            if (!keyIds.add(key.keyId())) {
-                throw new IllegalArgumentException(prefix + ".key-id must be unique");
-            }
-            if (!hashes.add(key.keyHash())) {
-                throw new IllegalArgumentException(prefix + ".key-hash must be unique");
-            }
-            result.add(key);
         }
-        return List.copyOf(result);
+        return result;
     }
 
     private AuthPolicy parseAuthPolicy(String value, int index) {

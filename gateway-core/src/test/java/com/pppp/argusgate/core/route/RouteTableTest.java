@@ -50,9 +50,11 @@ class RouteTableTest {
     }
 
     @Test
-    void strippingMoreSegmentsThanAvailableReturnsRoot() {
-        RouteTable table = new RouteTable(List.of(route("root", "/**", Set.of("GET"), 20)));
+    void strippingAllLiteralPrefixSegmentsReturnsRootAtPrefixBoundary() {
+        RouteTable table = new RouteTable(List.of(route("root", "/a/b/**", Set.of("GET"), 2)));
         assertThat(table.match("GET", "/a/b").path()).isEqualTo("/");
+        assertThat(table.match("GET", "/a/b/").path()).isEqualTo("/");
+        assertThat(table.match("GET", "/a/b/c").path()).isEqualTo("/c");
     }
 
     private Route route(String id, String pattern, Set<String> methods, int strip) {

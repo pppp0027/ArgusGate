@@ -4,8 +4,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayProperties;
@@ -15,7 +17,10 @@ import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
-import com.pppp.argusgate.core.route.RouteTable;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,7 +34,7 @@ class NettyHttpServerTest {
         HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(HttpClient.newHttpClient(),
                 Duration.ofSeconds(1), new HttpHeaderPolicy());
         GatewayRequestProcessor service = new GatewayRequestProcessor(
-                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of()))), invoker,
+                store(), List.of(new AccessLogFilter(), new RouteFilter()), invoker,
                 new GatewayErrors(new ObjectMapper()));
         NettyHttpServer server = new NettyHttpServer(properties, service);
         server.start();
@@ -54,10 +59,16 @@ class NettyHttpServerTest {
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
         NettyHttpServer server = new NettyHttpServer(properties, new GatewayRequestProcessor(
-                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of()))),
+                store(), List.of(new AccessLogFilter(), new RouteFilter()),
                 new HttpUpstreamInvoker(HttpClient.newHttpClient(), Duration.ofSeconds(1), new HttpHeaderPolicy()),
                 new GatewayErrors(new ObjectMapper())));
         server.stop();
         assertThat(server.isRunning()).isFalse();
+    }
+
+    private GatewayConfigStore store() {
+        Route route = new Route("known", "/known", Set.of("GET"), URI.create("http://localhost"),
+                0, AuthPolicy.NONE);
+        return new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC());
     }
 }

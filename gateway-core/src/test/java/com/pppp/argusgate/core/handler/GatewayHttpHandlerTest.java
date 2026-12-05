@@ -1,7 +1,18 @@
 package com.pppp.argusgate.core.handler;
 
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.time.Clock;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.request.RequestContext;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
@@ -10,7 +21,10 @@ import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
-import com.pppp.argusgate.core.route.RouteTable;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.Route;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
@@ -21,13 +35,18 @@ import io.netty.handler.codec.http.HttpMethod;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class GatewayHttpHandlerTest {
 
     private final GatewayRequestProcessor service = new GatewayRequestProcessor(
-            List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of()))),
+            new GatewayConfigStore(new GatewayConfigCandidate(List.of(new Route("known", "/known", Set.of("GET"),
+                    URI.create("http://localhost"), 0, AuthPolicy.NONE)), List.of()), Clock.systemUTC()),
+            List.of(new AccessLogFilter(), new RouteFilter()),
             new HttpUpstreamInvoker(HttpClient.newHttpClient(), java.time.Duration.ofSeconds(1), new HttpHeaderPolicy()),
             new GatewayErrors(new ObjectMapper()));
 
@@ -101,6 +120,60 @@ class GatewayHttpHandlerTest {
         assertThat(response.status().code()).isEqualTo(404);
         assertThat(response.headers().get(HttpHeaderNames.CONNECTION)).isEqualTo("close");
         channel.finish();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 413})
+    void nettyRejectionsKeepEntrySnapshotAndLogItsVersionAcrossUpdate(int status) {
+        GatewayConfigCandidate candidate = new GatewayConfigCandidate(List.of(new Route("known", "/known",
+                Set.of("GET"), URI.create("http://localhost"), 0, AuthPolicy.NONE)), List.of());
+        GatewayConfigStore store = new GatewayConfigStore(candidate, Clock.systemUTC());
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        AtomicReference<RequestContext> pinned = new AtomicReference<>();
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
+                List.of(new AccessLogFilter(), (context, next) -> {
+                    pinned.set(context);
+                    return resume.thenCompose(ignored -> next.next());
+                }, new RouteFilter()),
+                new HttpUpstreamInvoker(HttpClient.newHttpClient(), java.time.Duration.ofSeconds(1), new HttpHeaderPolicy()),
+                new GatewayErrors(new ObjectMapper()));
+        Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        EmbeddedChannel channel = new EmbeddedChannel(new GatewayHttpHandler(processor));
+        try {
+            if (status == 400) {
+                DefaultFullHttpRequest malformed = request(HttpMethod.GET, "/known");
+                malformed.setDecoderResult(DecoderResult.failure(new IllegalArgumentException("malformed")));
+                channel.writeInbound(malformed);
+                assertThat(malformed.refCnt()).isZero();
+            } else {
+                channel.pipeline().fireUserEventTriggered(new GatewayHttpHandler.RejectedRequest(
+                        GatewayErrorCode.PAYLOAD_TOO_LARGE, "POST", "/known", "too-large"));
+            }
+            assertThat(pinned.get()).isNotNull();
+            assertThat(pinned.get().snapshot().version()).isEqualTo(1);
+            store.update(candidate);
+            resume.complete(null);
+            channel.runPendingTasks();
+            FullHttpResponse response = channel.readOutbound();
+            try {
+                assertThat(response.status().code()).isEqualTo(status);
+                assertThat(response.content().toString(java.nio.charset.StandardCharsets.UTF_8))
+                        .doesNotContain("configVersion");
+            } finally {
+                response.release();
+            }
+            assertThat(logs.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
+                    .contains("configVersion=1 ", "status=" + status + " "));
+            assertThat(store.current().version()).isEqualTo(2);
+        } finally {
+            resume.complete(null);
+            channel.finishAndReleaseAll();
+            logger.detachAppender(logs);
+            logs.stop();
+        }
     }
 
     private DefaultFullHttpRequest request(HttpMethod method, String uri) {

@@ -11,12 +11,6 @@ import com.pppp.argusgate.core.request.RequestContext;
 
 public final class RouteFilter implements GatewayFilter {
 
-    private final RouteTable routes;
-
-    public RouteFilter(RouteTable routes) {
-        this.routes = routes;
-    }
-
     @Override
     public CompletableFuture<GatewayResponse> filter(RequestContext context, Chain chain) {
         if (context.rejection() != null) {
@@ -28,7 +22,7 @@ public final class RouteFilter implements GatewayFilter {
                 || target.getRawPath() == null || !target.getRawPath().startsWith("/")) {
             throw new GatewayException(GatewayErrorCode.BAD_REQUEST);
         }
-        context.routeMatch(routes.match(context.request().method(), target.getRawPath()));
+        context.routeMatch(context.snapshot().routes().match(context.request().method(), target.getRawPath()));
         return chain.next();
     }
 }

@@ -6,6 +6,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
+import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.FilterChain;
@@ -14,20 +16,25 @@ import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 
 public final class GatewayRequestProcessor {
 
+    private final GatewayConfigStore configStore;
     private final FilterChain chain;
     private final GatewayErrors errors;
 
-    public GatewayRequestProcessor(List<GatewayFilter> filters, HttpUpstreamInvoker invoker, GatewayErrors errors) {
+    public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
+                                   HttpUpstreamInvoker invoker, GatewayErrors errors) {
+        this.configStore = configStore;
         this.errors = errors;
         this.chain = new FilterChain(filters,
                 context -> invoker.invoke(context.routeMatch(), context.request(), context.identity()), errors);
     }
 
     public CompletableFuture<GatewayResponse> process(GatewayRequest request) {
-        return chain.execute(new RequestContext(request));
+        GatewayConfigSnapshot snapshot = configStore.current();
+        return chain.execute(new RequestContext(request, snapshot));
     }
 
     public CompletableFuture<GatewayResponse> reject(GatewayErrorCode code, String method, String target, String traceId) {
+        GatewayConfigSnapshot snapshot = configStore.current();
         URI parsed = null;
         try {
             parsed = target == null ? null : URI.create(target);
@@ -36,12 +43,12 @@ public final class GatewayRequestProcessor {
         }
         GatewayRequest request = new GatewayRequest(method == null ? "-" : method, parsed, Map.of(),
                 new byte[0], "unknown", traceId);
-        return chain.execute(new RequestContext(request, code));
+        return chain.execute(new RequestContext(request, code, snapshot));
     }
 
     public GatewayResponse error(GatewayErrorCode code, String traceId) {
         return errors.response(new RequestContext(new GatewayRequest("-", null, Map.of(),
-                new byte[0], "unknown", traceId)), code);
+                new byte[0], "unknown", traceId), configStore.current()), code);
     }
 
     public static String traceId(String candidate) {

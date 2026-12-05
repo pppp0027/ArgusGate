@@ -5,6 +5,8 @@ import java.net.URI;
 import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.util.Set;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -17,6 +19,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.config.GatewayConfigCompiler;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayException;
@@ -265,7 +271,10 @@ class FilterChainTest {
     }
 
     private RequestContext context() {
+        Route route = new Route("test", "/test", Set.of("GET"), URI.create("http://localhost"),
+                0, AuthPolicy.NONE);
         return new RequestContext(new GatewayRequest("GET", URI.create("/test"), Map.of(),
-                new byte[0], "127.0.0.1", "filter-test"));
+                new byte[0], "127.0.0.1", "filter-test"), new GatewayConfigCompiler(Clock.systemUTC())
+                .compile(new GatewayConfigCandidate(List.of(route), List.of()), 1));
     }
 }

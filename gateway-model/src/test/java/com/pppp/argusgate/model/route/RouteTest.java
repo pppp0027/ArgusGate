@@ -5,6 +5,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -46,6 +47,16 @@ class RouteTest {
                 () -> route("/", Set.of("BAD METHOD"), URI.create("http://localhost"), 0));
         assertThatIllegalArgumentException().isThrownBy(
                 () -> route("/", Set.of("GET"), URI.create("http://localhost"), -1));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/api/demo/**, 2", "/api/demo, 2", "/api/demo/, 2", "/**, 0", "/, 0"})
+    void stripPrefixCannotExceedLiteralPatternSegments(String pattern, int maximum) {
+        assertThat(route(pattern, Set.of("GET"), URI.create("http://localhost"), maximum).stripPrefix())
+                .isEqualTo(maximum);
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> route(pattern, Set.of("GET"), URI.create("http://localhost"), maximum + 1))
+                .withMessageContaining("strip-prefix");
     }
 
     @Test

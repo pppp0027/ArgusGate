@@ -1,6 +1,9 @@
 package com.pppp.argusgate.core.request;
 
+import java.util.Objects;
+
 import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
+import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.route.RouteMatch;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
@@ -15,15 +18,19 @@ public final class RequestContext {
     private GatewayErrorCode errorCode;
     private ApiKeyAuthenticator.Failure authFailure;
 
-    public RequestContext(GatewayRequest request) {
-        this(request, null);
+    private final GatewayConfigSnapshot snapshot;
+
+    public RequestContext(GatewayRequest request, GatewayConfigSnapshot snapshot) {
+        this(request, null, snapshot);
     }
 
-    public RequestContext(GatewayRequest request, GatewayErrorCode rejection) {
+    public RequestContext(GatewayRequest request, GatewayErrorCode rejection, GatewayConfigSnapshot snapshot) {
         this.request = request;
         this.rejection = rejection;
+        this.snapshot = Objects.requireNonNull(snapshot);
     }
 
+    public GatewayConfigSnapshot snapshot() { return snapshot; }
     public GatewayRequest request() { return request; }
     public String traceId() { return request.traceId(); }
     public GatewayErrorCode rejection() { return rejection; }
