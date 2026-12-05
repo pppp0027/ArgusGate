@@ -47,15 +47,21 @@ class GatewayPropertiesTest {
                     assertThat(props.getServer().getMaxRequestSize().toBytes()).isEqualTo(2048);
                     assertThat(props.getUpstream().getConnectTimeout()).isEqualTo(Duration.ofSeconds(2));
                     assertThat(props.getUpstream().getResponseTimeout()).isEqualTo(Duration.ofMillis(150));
-                    assertThat(props.validatedRoutes()).singleElement()
+                    assertThat(props.toCandidate().routes()).singleElement()
                             .satisfies(route -> assertThat(route.authPolicy()).isEqualTo(AuthPolicy.NONE));
-                    assertThat(props.validatedApiKeys(props.validatedRoutes())).isEmpty();
+                    assertThat(props.toCandidate().apiKeys()).isEmpty();
+                    var snapshot = context.getBean(GatewayConfigStore.class).current();
+                    assertThat(snapshot.version()).isEqualTo(1);
+                    assertThat(snapshot.loadedAt()).isNotNull();
+                    assertThat(snapshot.routeCount()).isEqualTo(1);
+                    assertThat(snapshot.keyCount()).isZero();
                 });
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"argusgate.routes[0].path-pattern=/api/*", "argusgate.routes[0].upstream-uri=ftp://localhost",
             "argusgate.routes[0].methods[0]=BAD METHOD", "argusgate.routes[0].strip-prefix=-1",
+            "argusgate.routes[0].strip-prefix=2",
             "argusgate.upstream.connect-timeout=0s", "argusgate.upstream.response-timeout=-1s",
             "argusgate.upstream.response-timeout=1ns", "argusgate.server.max-request-size=0B",
             "argusgate.server.max-request-size=3GB", "argusgate.server.port=65536"})
@@ -69,7 +75,63 @@ class GatewayPropertiesTest {
                         "argusgate.routes[1].methods[0]=GET", "argusgate.routes[1].upstream-uri=http://localhost:12345",
                         "argusgate.routes[1].auth-policy=NONE")
                 .run(context -> assertThat(context).hasFailed()
-                        .getFailure().hasRootCauseMessage("argusgate.routes: duplicate route-id demo"));
+                        .getFailure().hasRootCauseMessage("argusgate.routes[1].route-id must be unique"));
+    }
+
+    @Test
+    void emptyRoutesFailStartup() {
+        new ApplicationContextRunner().withUserConfiguration(GatewayConfiguration.class)
+                .withPropertyValues("argusgate.server.port=0", "spring.main.web-application-type=none")
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasRootCauseMessage("argusgate.routes must not be empty"));
+    }
+
+    @Test
+    void overlappingMethodsForSamePatternFailStartup() {
+        runner.withPropertyValues("argusgate.routes[1].route-id=other", "argusgate.routes[1].path-pattern=/api/**",
+                        "argusgate.routes[1].methods[0]=GET", "argusgate.routes[1].upstream-uri=http://localhost:12345",
+                        "argusgate.routes[1].auth-policy=NONE")
+                .run(context -> assertThat(context).hasFailed().getFailure()
+                        .hasRootCauseMessage("argusgate.routes[1].methods must not overlap another route with the same path-pattern"));
+    }
+
+    @Test
+    void disjointMethodsForSamePatternStartSuccessfully() {
+        runner.withPropertyValues("argusgate.routes[1].route-id=other", "argusgate.routes[1].path-pattern=/api/**",
+                        "argusgate.routes[1].methods[0]=POST", "argusgate.routes[1].upstream-uri=http://localhost:12345",
+                        "argusgate.routes[1].auth-policy=NONE")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    var snapshot = context.getBean(GatewayConfigStore.class).current();
+                    assertThat(snapshot.version()).isEqualTo(1);
+                    assertThat(snapshot.routeCount()).isEqualTo(2);
+                    assertThat(snapshot.routes().match("GET", "/api/echo").route().routeId()).isEqualTo("demo");
+                    assertThat(snapshot.routes().match("POST", "/api/echo").route().routeId()).isEqualTo("other");
+                });
+    }
+
+    @Test
+    void unknownAllowedRouteFailsStartupWithoutEchoingInput() {
+        keyRunner().withPropertyValues("argusgate.api-keys[0].allowed-routes[0]=test-only-unknown-route")
+                .run(context -> {
+                    assertThat(context).hasFailed().getFailure()
+                            .hasRootCauseMessage("argusgate.api-keys[0].allowed-routes must reference existing route IDs");
+                    assertNoHashInCauses(context.getStartupFailure(), "test-only-unknown-route");
+                });
+    }
+
+    @Test
+    void candidateConversionLeavesCrossItemValidationToCompiler() {
+        keyRunner().run(context -> {
+            assertThat(context).hasNotFailed();
+            GatewayProperties props = context.getBean(GatewayProperties.class);
+            props.getApiKeys().get(0).setAllowedRoutes(List.of("test-only-unknown-route"));
+            var candidate = props.toCandidate();
+            assertThat(candidate.apiKeys().get(0).allowedRoutes()).containsExactly("test-only-unknown-route");
+            assertThatIllegalArgumentException().isThrownBy(() ->
+                    new GatewayConfigCompiler(java.time.Clock.systemUTC()).compile(candidate, 2))
+                    .withMessage("argusgate.api-keys[0].allowed-routes must reference existing route IDs");
+        });
     }
 
     @Test
@@ -103,8 +165,8 @@ class GatewayPropertiesTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     GatewayProperties props = context.getBean(GatewayProperties.class);
-                    assertThat(props.validatedRoutes().get(0).authPolicy()).isEqualTo(AuthPolicy.API_KEY);
-                    List<ApiKey> keys = props.validatedApiKeys(props.validatedRoutes());
+                    assertThat(props.toCandidate().routes().get(0).authPolicy()).isEqualTo(AuthPolicy.API_KEY);
+                    List<ApiKey> keys = props.toCandidate().apiKeys();
                     assertThat(keys).hasSize(2);
                     ApiKey first = keys.get(0);
                     assertThat(first.keyId()).isEqualTo("test-key");
@@ -152,7 +214,7 @@ class GatewayPropertiesTest {
             "key-hash=84A3441A2AB0AE44267EE4A2D80DF899B645F71FEC8B5D50547946FA820946CC",
             "status=", "status=UNKNOWN", "status=active", "expires-at=", "expires-at=tomorrow",
             "expires-at=2030-01-02T03:04:05", "allowed-routes=", "allowed-routes[0]=",
-            "allowed-routes[0]=missing", "allowed-routes[1]=demo"})
+            "allowed-routes[1]=demo"})
     void invalidApiKeyConfigurationFailsWithLocatableError(String property) {
         String field = "argusgate.api-keys[0]." + property.substring(0, property.indexOf('='));
         keyRunner().withPropertyValues("argusgate.api-keys[0]." + property)
@@ -201,7 +263,8 @@ class GatewayPropertiesTest {
             "argusgate.api-keys[0].expires-at", "argusgate.api-keys[0].allowed-routes[0]"})
     void invalidValuesInOtherFieldsDoNotExposeHash(String field) {
         keyRunner().withPropertyValues(field + "=" + TEST_HASH).run(context -> {
-            assertThat(context).hasFailed().getFailure().hasStackTraceContaining(field);
+            String errorField = field.endsWith(".allowed-routes[0]") ? field.replace(".allowed-routes[0]", ".allowed-routes") : field;
+            assertThat(context).hasFailed().getFailure().hasStackTraceContaining(errorField);
             assertNoHashInCauses(context.getStartupFailure(), TEST_HASH);
         });
     }
@@ -223,7 +286,7 @@ class GatewayPropertiesTest {
             assertThat(context).hasNotFailed();
             GatewayProperties props = context.getBean(GatewayProperties.class);
             props.getApiKeys().get(0).setAllowedRoutes(Arrays.asList(routeId));
-            assertThatIllegalArgumentException().isThrownBy(() -> props.validatedApiKeys(props.validatedRoutes()))
+            assertThatIllegalArgumentException().isThrownBy(() -> props.toCandidate().apiKeys())
                     .withMessage("argusgate.api-keys[0].allowed-routes[0] must not be blank");
         });
     }
@@ -234,15 +297,15 @@ class GatewayPropertiesTest {
             assertThat(context).hasNotFailed();
             GatewayProperties props = context.getBean(GatewayProperties.class);
             props.getApiKeys().get(0).setAllowedRoutes(null);
-            assertThatIllegalArgumentException().isThrownBy(() -> props.validatedApiKeys(props.validatedRoutes()))
+            assertThatIllegalArgumentException().isThrownBy(() -> props.toCandidate().apiKeys())
                     .withMessage("argusgate.api-keys[0].allowed-routes must not be empty");
             List<GatewayProperties.ApiKeyProperties> keys = new ArrayList<>();
             keys.add(null);
             props.setApiKeys(keys);
-            assertThatIllegalArgumentException().isThrownBy(() -> props.validatedApiKeys(props.validatedRoutes()))
+            assertThatIllegalArgumentException().isThrownBy(() -> props.toCandidate().apiKeys())
                     .withMessage("argusgate.api-keys[0] must not be null");
             props.setApiKeys(null);
-            assertThatIllegalArgumentException().isThrownBy(() -> props.validatedApiKeys(props.validatedRoutes()))
+            assertThatIllegalArgumentException().isThrownBy(() -> props.toCandidate().apiKeys())
                     .withMessage("argusgate.api-keys must not be null");
         });
     }

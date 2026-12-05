@@ -41,7 +41,6 @@ public final class NettyHttpServer implements SmartLifecycle {
         if (running) {
             return;
         }
-        properties.validatedRoutes();
         acceptors = new NioEventLoopGroup(1);
         workers = new NioEventLoopGroup(Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
         try {

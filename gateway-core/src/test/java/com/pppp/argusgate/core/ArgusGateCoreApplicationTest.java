@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core;
 
+import com.pppp.argusgate.core.config.GatewayConfigStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -23,5 +24,11 @@ class ArgusGateCoreApplicationTest {
     @Test
     void contextLoads() {
         assertThat(context.getBean(ArgusGateCoreApplication.class)).isNotNull();
+        var snapshot = context.getBean(GatewayConfigStore.class).current();
+        assertThat(snapshot.version()).isEqualTo(1);
+        assertThat(snapshot.loadedAt()).isNotNull();
+        assertThat(snapshot.routeCount()).isEqualTo(1);
+        assertThat(snapshot.keyCount()).isEqualTo(1);
+        assertThat(snapshot.routes().match("GET", "/api/demo/echo").route().routeId()).isEqualTo("demo-http");
     }
 }

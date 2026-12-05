@@ -2,14 +2,14 @@
 
 ## 当前阶段
 
-已实现最小 HTTP 转发、异步过滤器链、静态 API Key 鉴权及访问日志。请求经 Netty 适配后，依次执行访问日志、路由匹配、路由鉴权和 HTTP 上游调用。限流、熔断、动态配置、服务注册和 LLM 转发尚未实现。
+已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新及访问日志。请求经 Netty 适配后固定配置快照，依次执行访问日志、路由匹配、路由鉴权和 HTTP 上游调用。配置更新仅提供进程内入口，尚未接入外部配置来源；限流、熔断、服务注册和 LLM 转发尚未实现。
 
 ## 模块职责与依赖方向
 
 | 模块或目录 | 职责 | 项目内直接依赖 |
 |---|---|---|
-| `gateway-model` | 跨上下文共享的 Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；当前实现入口、过滤器链、路由、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
+| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
+| `gateway-core` | 流量治理；当前实现入口、配置快照与原子更新、过滤器链、路由、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本发布、回滚和审计（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描、注册元数据生成与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 使用 SDK 的示例下游应用，当前提供回显接口用于验证转发 | `gateway-sdk` |
@@ -49,10 +49,10 @@ demo-provider  -> gateway-sdk
   -> HttpServerCodec（HTTP/1.1 编解码）
   -> HttpObjectAggregator（请求体上限，超限返回 413）
   -> GatewayHttpHandler（协议适配、按连接排队、写回响应）
-  -> GatewayRequestProcessor（单次 RequestContext、traceId、异步链入口）
-  -> AccessLogFilter（包围后续处理，记录最终状态与安全字段）
-  -> RouteFilter -> RouteTable（纯 Java 路由匹配、方法与路径裁剪）
-  -> ApiKeyFilter -> ApiKeyAuthenticator（公开路由跳过认证，受保护路由验证凭据与权限）
+  -> GatewayRequestProcessor（读取并固定 GatewayConfigSnapshot、单次 RequestContext、traceId）
+  -> AccessLogFilter（包围后续处理，记录最终状态、configVersion 与安全字段）
+  -> RouteFilter -> snapshot.routes()（纯 Java 路由匹配、方法与路径裁剪）
+  -> ApiKeyFilter -> snapshot.authenticator()（公开路由跳过认证，受保护路由验证凭据与权限）
   -> HttpUpstreamInvoker（复用 JDK HttpClient 异步调用、连接与总响应超时）
   -> 上游（当前为 demo-provider 的 /echo/**）
 ```
@@ -63,7 +63,7 @@ demo-provider  -> gateway-sdk
 
 | 包 | 职责 |
 |---|---|
-| `config` | 网关配置绑定与启动校验、组件装配 |
+| `config` | 启动配置绑定与转换、候选编译、不可变快照、原子存储与组件装配 |
 | `server` | Netty 服务端、Pipeline 和生命周期 |
 | `handler` | Netty 请求与网关内部请求模型之间的适配 |
 | `request` | 请求/响应模型、单次请求上下文及统一处理入口 |
@@ -137,9 +137,25 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 任务 003 的契约细化：Route 的鉴权策略为 `NONE`（公开）或 `API_KEY`（凭据认证），必须显式声明。ApiKey 保存稳定 keyId、owner、SHA-256 哈希、状态、可选到期时间及允许的 Route ID；`ApiKeyIdentity` 是凭据验证成功后的可信身份，仅包含 keyId 与 owner，不包含明文或哈希。请求上下文仅在单次请求中保存路由匹配结果、可信身份、错误类别和计时信息，不作为跨请求状态存储。
 
+## 配置候选与运行时快照
+
+配置候选（`GatewayConfigCandidate`）是一份完整的 Route 与 ApiKey 配置契约，属于 `gateway-model`，不携带运行时版本，也不包含 Spring、Netty 或 Nacos 类型。候选和领域模型防御性复制集合；提交者随后修改原始列表，不会改变候选或已经发布的配置。
+
+运行时快照（`GatewayConfigSnapshot`）属于 `gateway-core`，将版本号、加载时间、编译后的 RouteTable、ApiKeyAuthenticator 及路由和 Key 数量组合为不可变对象。`GatewayConfigCompiler` 负责整份候选的冲突和引用校验，再排序路由、解析 Key 哈希；这些工作只在装配与更新时执行。单条 Route、ApiKey 的规则由领域模型负责，文本字段解析由来源适配器负责。
+
+`GatewayConfigStore` 只提供进程内的完整配置更新入口。初始配置由 `GatewayProperties` 从现有 YAML 绑定后转换一次，经编译生成版本 1；初始配置非法则启动失败。存储使用原子引用发布快照，请求读取不加锁；更新线程串行执行校验、编译、版本分配和替换，保证成功发布的版本在单进程内依次递增。失败不消耗版本号，也不替换当前快照。旧配置已经验证可用，保留它能避免配置输入错误中断现有服务。
+
+路由与 API Key 必须同属一份快照：路由声明鉴权策略，Key 权限引用 Route ID。分别替换会产生未经校验的新旧组合，可能改变访问边界。一次原子替换使请求只会读取到完整的一份配置。
+
+请求进入 `GatewayRequestProcessor` 时只读取一次快照，将引用固定在 `RequestContext` 中；路由和鉴权过滤器从该引用取得组件，终端调用继续使用该快照匹配出的路由与可信身份。若各过滤器分别读取最新配置，一次更新就可能使同一请求按旧路由匹配、按新权限鉴权。固定快照后，在途请求继续使用旧版本，后续进入处理器的请求使用新版本；连接上排队、尚未进入处理器的请求以进入处理器时为准。快照固定不冻结时间，Key 到期仍按实际鉴权时刻检查。
+
+Netty 产生的 400、413 拒绝请求也在进入处理器时固定快照。访问日志使用上下文记录 `configVersion`，包括失败和取消路径；客户端错误响应不暴露版本。更新日志只记录版本、数量和安全原因，不输出配置内容、Key 明文或完整哈希。
+
+本阶段只热更新路由与 API Key。监听端口、请求体上限以及连接与响应超时仍在启动时校验，需要重启才能修改。暂不暴露 HTTP 更新接口：当前没有管理端鉴权，直接开放会允许未授权修改路由与凭据。任务 005 的 Nacos 适配器将解析外部文本，并调用同一进程内入口；历史版本、持久化、审计与回滚属于后续配置管理任务。
+
 ## 领域规则与基础设施
 
-路由匹配规则当前以 `RouteTable` 表达，不依赖 Netty；配置校验由 `Route` 与 `GatewayProperties` 在启动时完成。后续接入 Nacos、Redis、Dubbo 时，领域规则仍保持独立，基础设施只做适配和执行。
+路由匹配规则以 `RouteTable` 表达，不依赖 Netty；`Route` 与 `ApiKey` 校验单项领域规则，`GatewayProperties` 负责启动参数与字段转换，`GatewayConfigCompiler` 在启动和更新时统一校验整份配置。后续接入 Nacos、Redis、Dubbo 时，领域规则仍保持独立，基础设施只做适配和执行。
 
 模块内部按 `route`、`auth`、`ratelimit`、`circuit`、`invoker`、`registry` 等能力分包。网关请求热路径按实际需要组织，不强制引入聚合根、仓储或领域事件。每个新增抽象都应能明确隔离一条领域规则或一种基础设施变化。
 

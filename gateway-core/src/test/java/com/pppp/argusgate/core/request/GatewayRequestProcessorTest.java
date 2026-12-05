@@ -4,26 +4,38 @@ import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.auth.ApiKeyFilter;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.route.RouteFilter;
-import com.pppp.argusgate.core.route.RouteTable;
+import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
@@ -84,13 +96,80 @@ class GatewayRequestProcessorTest {
         Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
                 2, AuthPolicy.NONE);
         GatewayRequestProcessor processor = new GatewayRequestProcessor(
-                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of(route)))),
+                new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC()),
+                List.of(new AccessLogFilter(), new RouteFilter()),
                 new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
                 new GatewayErrors(new ObjectMapper()));
         GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
                 new byte[0], "127.0.0.1", "trace-cancel");
         processor.process(request).cancel(true);
         assertThat(exchange.isCancelled()).isTrue();
+    }
+
+    @Test
+    void inFlightRequestKeepsOldRouteAndAuthenticationAfterConfigPublication() throws Exception {
+        String oldKey = "test-only-old-config-key";
+        String newKey = "test-only-new-config-key";
+        GatewayConfigStore store = new GatewayConfigStore(candidate("http://localhost:8082/old", 2,
+                "old-id", oldKey), Clock.systemUTC());
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        AtomicInteger entered = new AtomicInteger();
+        GatewayFilter pauseFirstRequest = (context, next) -> entered.incrementAndGet() == 1
+                ? resume.thenCompose(ignored -> next.next()) : next.next();
+        List<HttpRequest> forwarded = new ArrayList<>();
+        HttpClient client = mock(HttpClient.class);
+        @SuppressWarnings("unchecked")
+        HttpResponse<byte[]> upstreamResponse = mock(HttpResponse.class);
+        when(upstreamResponse.statusCode()).thenReturn(200);
+        when(upstreamResponse.headers()).thenReturn(HttpHeaders.of(Map.of(), (name, value) -> true));
+        when(upstreamResponse.body()).thenReturn(new byte[0]);
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenAnswer(invocation -> {
+                    forwarded.add(invocation.getArgument(0));
+                    return CompletableFuture.completedFuture(upstreamResponse);
+                });
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
+                List.of(new AccessLogFilter(), pauseFirstRequest, new RouteFilter(), new ApiKeyFilter()),
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
+                new GatewayErrors(new ObjectMapper()));
+
+        CompletableFuture<GatewayResponse> inFlight = processor.process(authenticatedRequest(oldKey));
+        assertThat(entered.get()).isEqualTo(1);
+        assertThat(inFlight).isNotDone();
+        assertThat(forwarded).isEmpty();
+
+        store.update(candidate("http://localhost:8083/new", 1, "new-id", newKey));
+        assertThat(store.current().version()).isEqualTo(2);
+        resume.complete(null);
+
+        assertThat(inFlight.get(5, TimeUnit.SECONDS).status()).isEqualTo(200);
+        assertThat(forwarded).singleElement().satisfies(request -> {
+            assertThat(request.uri()).isEqualTo(URI.create("http://localhost:8082/old/echo"));
+            assertThat(request.headers().firstValue("X-Gateway-Api-Key-Id")).contains("old-id");
+        });
+        GatewayResponse rejected = processor.process(authenticatedRequest(oldKey)).get(5, TimeUnit.SECONDS);
+        assertThat(rejected.status()).isEqualTo(401);
+        assertThat(new ObjectMapper().readTree(rejected.body()).has("configVersion")).isFalse();
+        assertThat(forwarded).hasSize(1);
+        assertThat(processor.process(authenticatedRequest(newKey)).get(5, TimeUnit.SECONDS).status()).isEqualTo(200);
+        assertThat(forwarded).hasSize(2);
+        assertThat(forwarded.get(1).uri()).isEqualTo(URI.create("http://localhost:8083/new/demo/echo"));
+        assertThat(forwarded.get(1).headers().firstValue("X-Gateway-Api-Key-Id")).contains("new-id");
+    }
+
+    private GatewayConfigCandidate candidate(String upstream, int stripPrefix, String keyId, String plaintext)
+            throws Exception {
+        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create(upstream),
+                stripPrefix, AuthPolicy.API_KEY);
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(plaintext.getBytes(StandardCharsets.US_ASCII)));
+        ApiKey key = new ApiKey(keyId, "test-owner", hash, ApiKey.Status.ACTIVE, null, Set.of("demo"));
+        return new GatewayConfigCandidate(List.of(route), List.of(key));
+    }
+
+    private GatewayRequest authenticatedRequest(String key) {
+        return new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of("X-API-Key", List.of(key)),
+                new byte[0], "127.0.0.1", "snapshot-test");
     }
 
     private void assertFailureResponse(Throwable failure, int expectedStatus, String expectedCode) throws Exception {
@@ -101,7 +180,8 @@ class GatewayRequestProcessorTest {
                 2, AuthPolicy.NONE);
         ObjectMapper mapper = new ObjectMapper();
         GatewayRequestProcessor processor = new GatewayRequestProcessor(
-                List.of(new AccessLogFilter(), new RouteFilter(new RouteTable(List.of(route)))),
+                new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC()),
+                List.of(new AccessLogFilter(), new RouteFilter()),
                 new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), new GatewayErrors(mapper));
         GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
                 new byte[0], "127.0.0.1", "trace-timeout_1");
