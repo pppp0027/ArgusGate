@@ -15,7 +15,6 @@ public final class DemoNacosRegistration
         implements ApplicationListener<WebServerInitializedEvent>, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(DemoNacosRegistration.class);
-    private static final String GROUP = "DEFAULT_GROUP";
 
     private final DemoNacosProperties properties;
     private final DemoNacosConfiguration.NamingServiceFactory factory;
@@ -56,7 +55,8 @@ public final class DemoNacosRegistration
         try {
             namingService = factory.create(properties.clientProperties());
             instance = candidate;
-            namingService.registerInstance(properties.getRegistration().getServiceName(), GROUP, instance);
+            namingService.registerInstance(properties.getRegistration().getServiceName(),
+                    properties.getRegistration().getGroup(), instance);
             log.info("Demo Nacos registration ready service={} port={} weight={}",
                     properties.getRegistration().getServiceName(), actualPort, candidate.getWeight());
         } catch (Exception ignored) {
@@ -79,7 +79,8 @@ public final class DemoNacosRegistration
         }
         try {
             if (instance != null) {
-                client.deregisterInstance(properties.getRegistration().getServiceName(), GROUP, instance);
+                client.deregisterInstance(properties.getRegistration().getServiceName(),
+                        properties.getRegistration().getGroup(), instance);
             }
         } catch (Exception ignored) {
             log.warn("Demo Nacos deregistration failed; closing client");

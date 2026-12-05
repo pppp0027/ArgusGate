@@ -18,6 +18,7 @@ import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -91,6 +92,29 @@ class DemoNacosRegistrationTest {
         order.verify(client).deregisterInstance("demo-provider", "DEFAULT_GROUP", instance);
         order.verify(client).shutDown();
         verify(factory).create(any(Properties.class));
+    }
+
+    @Test
+    void configuredGroupIsUsedForRegistrationAndDeregistration() throws Exception {
+        DemoNacosProperties properties = properties();
+        properties.getRegistration().setGroup("ARGUSGATE");
+        DemoNacosRegistration registration = registration(properties);
+
+        registration.onApplicationEvent(event(context, 19282));
+        registration.destroy();
+
+        verify(client).registerInstance(eq("demo-provider"), eq("ARGUSGATE"), any(Instance.class));
+        verify(client).deregisterInstance(eq("demo-provider"), eq("ARGUSGATE"), any(Instance.class));
+    }
+
+    @Test
+    void invalidGroupIsRejectedBeforeClientCreation() {
+        DemoNacosProperties properties = properties();
+        properties.getRegistration().setGroup("bad group");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new DemoNacosRegistration(properties, factory, context))
+                .withMessageContaining("registration.group");
+        verifyNoInteractions(factory, client);
     }
 
     @Test

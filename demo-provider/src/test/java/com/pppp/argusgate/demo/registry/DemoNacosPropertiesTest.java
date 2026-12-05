@@ -16,6 +16,7 @@ class DemoNacosPropertiesTest {
         DemoNacosProperties properties = new DemoNacosProperties();
         assertThat(properties.isEnabled()).isFalse();
         assertThat(properties.getNamespace()).isEqualTo("public");
+        assertThat(properties.getRegistration().getGroup()).isEqualTo("DEFAULT_GROUP");
         assertThat(properties.getRegistration().getPort()).isNull();
         assertThat(properties.getRegistration().getWeight()).isEqualTo(1.0);
     }
@@ -90,6 +91,32 @@ class DemoNacosPropertiesTest {
         properties.getRegistration().setServiceName(serviceName);
         assertThatIllegalArgumentException().isThrownBy(properties::validate)
                 .withMessageContaining("registration.service-name");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"DEFAULT_GROUP", "ARGUSGATE", "my.group-v1_2"})
+    void acceptsSafeRegistrationGroups(String group) {
+        DemoNacosProperties properties = validProperties();
+        properties.getRegistration().setGroup(group);
+        assertThatCode(properties::validate).doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "group name", "group/name", "group=name", "group\tname"})
+    void rejectsUnsafeRegistrationGroups(String group) {
+        DemoNacosProperties properties = validProperties();
+        properties.getRegistration().setGroup(group);
+        assertThatIllegalArgumentException().isThrownBy(properties::validate)
+                .withMessageContaining("registration.group");
+    }
+
+    @Test
+    void rejectsRegistrationGroupLongerThan128Characters() {
+        DemoNacosProperties properties = validProperties();
+        properties.getRegistration().setGroup("a".repeat(129));
+        assertThatIllegalArgumentException().isThrownBy(properties::validate)
+                .withMessageContaining("registration.group");
     }
 
     private static DemoNacosProperties validProperties() {

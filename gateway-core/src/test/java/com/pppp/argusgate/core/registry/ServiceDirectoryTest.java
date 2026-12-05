@@ -34,6 +34,7 @@ class ServiceDirectoryTest {
         logger.addAppender(logs);
         try {
             ServiceDirectory directory = new ServiceDirectory();
+            String oversizedId = "b".repeat(257);
             List<UpstreamInstance> input = new ArrayList<>(Arrays.asList(instance("B", 1), instance("A", 1), null,
                     invalid("credential-host", 80, 1, true, true, "http"),
                     invalid("bad host password-secret", 80, 1, true, true, "http"),
@@ -45,7 +46,10 @@ class ServiceDirectoryTest {
                     invalid("localhost", 80, -1, true, true, "http"),
                     invalid("localhost", 80, 1, false, true, "http"),
                     invalid("localhost", 80, 1, true, false, "http"),
-                    invalid("localhost", 80, 1, true, true, "ftp")));
+                    invalid("localhost", 80, 1, true, true, "ftp"),
+                    withId("unsafe id space", "localhost", 80),
+                    withId("unsafe\nid=equals/slash", "localhost", 80),
+                    withId(oversizedId, "localhost", 80)));
             // This otherwise valid instance belongs to another service and is rejected independently.
             input.set(3, new UpstreamInstance("other", "secret-id", "credential-host", 80, 1, true, true, "http"));
             directory.replace("demo", input);
@@ -57,7 +61,8 @@ class ServiceDirectoryTest {
             assertThat(first).hasSize(2);
             assertThat(directory.select("demo").orElseThrow().instanceId()).isEqualTo("C");
             assertThat(String.join("\n", logs.list.stream().map(ILoggingEvent::getFormattedMessage).toList()))
-                    .contains("rejectedCount=12").doesNotContain("password-secret", "credential-host", "secret-id");
+                    .contains("rejectedCount=15").doesNotContain("password-secret", "credential-host", "secret-id",
+                            "unsafe id space", "unsafe\nid=equals/slash", oversizedId);
             directory.replace("demo", List.of());
             assertThat(directory.select("demo")).isEmpty();
             directory.remove("demo");
@@ -195,5 +200,9 @@ class ServiceDirectoryTest {
     private static UpstreamInstance invalid(String host, int port, double weight, boolean healthy, boolean enabled,
                                              String scheme) {
         return new UpstreamInstance("demo", "invalid", host, port, weight, healthy, enabled, scheme);
+    }
+
+    private static UpstreamInstance withId(String instanceId, String host, int port) {
+        return new UpstreamInstance("demo", instanceId, host, port, 1, true, true, "http");
     }
 }
