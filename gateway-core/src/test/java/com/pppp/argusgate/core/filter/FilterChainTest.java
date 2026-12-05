@@ -1,10 +1,17 @@
 package com.pppp.argusgate.core.filter;
 
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -17,6 +24,10 @@ import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -95,6 +106,99 @@ class FilterChainTest {
         assertThat(result.status()).isEqualTo(500);
         assertThat(new String(result.body(), java.nio.charset.StandardCharsets.UTF_8))
                 .contains("INTERNAL_ERROR").doesNotContain("test-only-private-details");
+    }
+
+    @Test
+    void synchronousTerminalFailureReturns502() throws Exception {
+        FilterChain chain = new FilterChain(List.of(), context -> {
+            throw new CompletionException(new ConnectException("test-only-connection-failure"));
+        }, new GatewayErrors(new ObjectMapper()));
+
+        GatewayResponse result = chain.execute(context()).join();
+
+        assertThat(result.status()).isEqualTo(502);
+        assertThat(new ObjectMapper().readTree(result.body()).get("code").asText()).isEqualTo("BAD_GATEWAY");
+    }
+
+    @ParameterizedTest
+    @MethodSource("terminalFailures")
+    void terminalFailureMappingDoesNotDependOnDeliveryMode(RuntimeException failure, int status, String code)
+            throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        for (boolean synchronous : List.of(true, false)) {
+            FilterChain chain = new FilterChain(List.of(), context -> {
+                if (synchronous) {
+                    throw failure;
+                }
+                return CompletableFuture.failedFuture(failure);
+            }, new GatewayErrors(mapper));
+            RequestContext context = context();
+
+            GatewayResponse result = chain.execute(context).join();
+
+            assertThat(result.status()).isEqualTo(status);
+            assertThat(mapper.readTree(result.body()).get("code").asText()).isEqualTo(code);
+            assertThat(mapper.readTree(result.body()).get("traceId").asText()).isEqualTo("filter-test");
+            assertThat(result.headers()).containsEntry("X-Trace-Id", List.of("filter-test"));
+            assertThat(context.errorCode().name()).isEqualTo(code);
+            assertThat(new String(result.body(), StandardCharsets.UTF_8)).doesNotContain("test-only-private");
+            if (failure instanceof GatewayException exception) {
+                exception.headers().forEach((name, value) ->
+                        assertThat(result.headers()).containsEntry(name, List.of(value)));
+            }
+        }
+    }
+
+    private static Stream<Arguments> terminalFailures() {
+        return Stream.of(
+                Arguments.of(new CompletionException(new HttpConnectTimeoutException("test-only-private")),
+                        502, "BAD_GATEWAY"),
+                Arguments.of(new CompletionException(new ConnectException("test-only-private")), 502, "BAD_GATEWAY"),
+                Arguments.of(new CompletionException(new HttpTimeoutException("test-only-private")),
+                        504, "GATEWAY_TIMEOUT"),
+                Arguments.of(new CompletionException(new TimeoutException("test-only-private")),
+                        504, "GATEWAY_TIMEOUT"),
+                Arguments.of(new IllegalStateException("test-only-private"), 502, "BAD_GATEWAY"),
+                Arguments.of(new GatewayException(GatewayErrorCode.FORBIDDEN, Map.of("X-Test-Error", "test-hint")),
+                        403, "FORBIDDEN"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void terminalCancellationDoesNotBecomeAnErrorResponse(boolean synchronous) {
+        FilterChain chain = new FilterChain(List.of(), context -> {
+            if (synchronous) {
+                throw new CancellationException();
+            }
+            return CompletableFuture.failedFuture(new CancellationException());
+        }, new GatewayErrors(new ObjectMapper()));
+        RequestContext context = context();
+
+        assertThat(chain.execute(context).isCancelled()).isTrue();
+        assertThat(context.errorCode()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void nullFutureRemainsAnInternalContractError(boolean terminal) {
+        FilterChain chain = new FilterChain(terminal ? List.of() : List.of((context, next) -> null),
+                context -> null, new GatewayErrors(new ObjectMapper()));
+
+        assertThat(chain.execute(context()).join().status()).isEqualTo(500);
+    }
+
+    @Test
+    void filterThrowingAfterStartingNextCancelsPendingUpstream() {
+        CompletableFuture<GatewayResponse> upstream = new CompletableFuture<>();
+        GatewayFilter broken = (context, next) -> {
+            next.next();
+            throw new IllegalStateException("test-only-private");
+        };
+        FilterChain chain = new FilterChain(List.of(broken), context -> upstream,
+                new GatewayErrors(new ObjectMapper()));
+
+        assertThat(chain.execute(context()).join().status()).isEqualTo(500);
+        assertThat(upstream.isCancelled()).isTrue();
     }
 
     @Test
