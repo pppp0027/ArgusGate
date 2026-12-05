@@ -18,12 +18,22 @@ import com.pppp.argusgate.model.route.Route;
 public final class GatewayConfigCompiler {
 
     private final Clock clock;
+    private final boolean discoveryEnabled;
 
     public GatewayConfigCompiler(Clock clock) {
+        this(clock, false);
+    }
+
+    public GatewayConfigCompiler(Clock clock, boolean discoveryEnabled) {
         this.clock = Objects.requireNonNull(clock);
+        this.discoveryEnabled = discoveryEnabled;
     }
 
     public GatewayConfigSnapshot compile(GatewayConfigCandidate candidate, long version) {
+        return compile(candidate, version, null);
+    }
+
+    public GatewayConfigSnapshot compile(GatewayConfigCandidate candidate, long version, GatewayConfigOrigin origin) {
         if (candidate == null) {
             throw new IllegalArgumentException("argusgate configuration candidate must not be null");
         }
@@ -36,9 +46,17 @@ public final class GatewayConfigCompiler {
         Set<String> routeIds = new HashSet<>();
         Map<String, Set<String>> methodsByPattern = new HashMap<>();
         boolean protectedRoute = false;
+        Set<String> services = new HashSet<>();
         for (int index = 0; index < candidate.routes().size(); index++) {
             Route route = candidate.routes().get(index);
             String field = "argusgate.routes[" + index + "]";
+            if (route.target() instanceof com.pppp.argusgate.model.route.UpstreamTarget.Service service) {
+                if (!discoveryEnabled) {
+                    throw new IllegalArgumentException(field + ".upstream-uri requires service discovery routeId="
+                            + safe(route.routeId()) + " service=" + service.serviceName());
+                }
+                services.add(service.serviceName());
+            }
             if (!routeIds.add(route.routeId())) {
                 throw new IllegalArgumentException(field + ".route-id must be unique");
             }
@@ -71,6 +89,11 @@ public final class GatewayConfigCompiler {
         RouteTable routes = new RouteTable(candidate.routes());
         ApiKeyAuthenticator authenticator = new ApiKeyAuthenticator(candidate.apiKeys(), clock);
         return new GatewayConfigSnapshot(version, clock.instant(), routes, authenticator,
-                candidate.routes().size(), candidate.apiKeys().size());
+                candidate.routes().size(), candidate.apiKeys().size(),
+                origin == null ? GatewayConfigOrigin.staticConfig(candidate) : origin, services);
+    }
+
+    private static String safe(String value) {
+        return value.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 }

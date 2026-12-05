@@ -16,9 +16,10 @@ public final class AccessLogFilter implements GatewayFilter {
     public CompletableFuture<GatewayResponse> filter(RequestContext context, Chain chain) {
         CompletableFuture<GatewayResponse> result = chain.next();
         result.whenComplete((response, failure) -> LOG.info(
-                "access traceId={} configVersion={} method={} path={} routeId={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={}",
+                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={}",
                 context.traceId(), context.snapshot().version(), context.request().method(), context.request().path(),
                 context.routeMatch() == null ? "-" : context.routeMatch().route().routeId(),
+                context.upstreamService(), context.upstreamInstance(),
                 response == null ? 499 : response.status(), context.elapsedMillis(),
                 identityField(context, true), identityField(context, false),
                 context.errorCode() == null ? "-" : context.errorCode().name(),

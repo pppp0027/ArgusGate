@@ -50,6 +50,43 @@ class GatewayConfigStoreTest {
     }
 
     @Test
+    void publicationListenerReceivesInitialSnapshotAndEverySuccessfulUpdateOnly() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK);
+        List<GatewayConfigSnapshot> published = new ArrayList<>();
+        store.onPublish(published::add);
+
+        assertThat(published).extracting(GatewayConfigSnapshot::version).containsExactly(1L);
+        store.update(candidate("new"));
+        assertThat(published).extracting(GatewayConfigSnapshot::version).containsExactly(1L, 2L);
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> store.update(new GatewayConfigCandidate(List.of(), List.of())));
+        assertThat(published).hasSize(2);
+    }
+
+    @Test
+    void publicationListenerFailureDoesNotRollBackTheCommittedSnapshot() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK);
+        store.onPublish(snapshot -> {
+            throw new IllegalStateException("test-only-listener-failure");
+        });
+
+        assertThat(store.update(candidate("new")).newVersion()).isEqualTo(2);
+        assertSnapshot(store.current(), "new");
+    }
+
+    @Test
+    void disabledDiscoveryRejectsLbUpdateWithoutChangingTheSnapshot() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK, false, null);
+        GatewayConfigSnapshot previous = store.current();
+        GatewayConfigCandidate discovered = new GatewayConfigCandidate(List.of(new Route("lb", "/api/**",
+                Set.of("GET"), URI.create("lb://demo-provider"), 0, AuthPolicy.NONE)), List.of());
+
+        assertThatIllegalArgumentException().isThrownBy(() -> store.update(discovered))
+                .withMessageContaining("requires service discovery");
+        assertThat(store.current()).isSameAs(previous);
+    }
+
+    @Test
     void failedUpdatePreservesSnapshotIdentityAndDoesNotConsumeVersionOrExposeHash() {
         GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK);
         GatewayConfigSnapshot previous = store.current();

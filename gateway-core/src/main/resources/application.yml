@@ -5,6 +5,18 @@ spring:
     web-application-type: none
 
 argusgate:
+  nacos:
+    enabled: ${ARGUSGATE_NACOS_ENABLED:false}
+    server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+    namespace: ${NACOS_NAMESPACE:public}
+    username: ${NACOS_USERNAME:}
+    password: ${NACOS_PASSWORD:}
+    config:
+      data-id: argusgate-gateway.json
+      group: ARGUSGATE
+      timeout: 5s
+    discovery:
+      group: DEFAULT_GROUP
   server:
     port: 8080
     max-request-size: 1MB

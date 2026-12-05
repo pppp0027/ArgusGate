@@ -9,16 +9,23 @@ import com.pppp.argusgate.core.auth.ApiKeyFilter;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
+import com.pppp.argusgate.core.config.nacos.NacosConfigSource;
+import com.pppp.argusgate.core.config.nacos.NacosGatewayConfiguration;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.server.NettyHttpServer;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(GatewayProperties.class)
+@Import(NacosGatewayConfiguration.class)
 public class GatewayConfiguration {
 
     @Bean
@@ -27,8 +34,18 @@ public class GatewayConfiguration {
     }
 
     @Bean
-    GatewayConfigStore gatewayConfigStore(GatewayProperties properties, Clock authClock) {
+    ServiceDirectory serviceDirectory() {
+        return new ServiceDirectory();
+    }
+
+    @Bean
+    GatewayConfigStore gatewayConfigStore(GatewayProperties properties, Clock authClock,
+                                          ObjectProvider<NacosConfigSource> nacosSource) {
         properties.validateStartup();
+        NacosConfigSource source = nacosSource.getIfAvailable();
+        if (source != null) {
+            return source.bootstrap(authClock);
+        }
         return new GatewayConfigStore(properties.toCandidate(), authClock);
     }
 
@@ -43,9 +60,11 @@ public class GatewayConfiguration {
     }
 
     @Bean
-    GatewayRequestProcessor gatewayRequestProcessor(GatewayConfigStore configStore, HttpUpstreamInvoker invoker) {
+    GatewayRequestProcessor gatewayRequestProcessor(GatewayConfigStore configStore, HttpUpstreamInvoker invoker,
+                                                    ServiceDirectory directory) {
         return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(), new RouteFilter(),
-                new ApiKeyFilter()), invoker, new GatewayErrors(new ObjectMapper()));
+                new ApiKeyFilter()), invoker, new GatewayErrors(new ObjectMapper()),
+                new UpstreamTargetResolver(directory));
     }
 
     @Bean

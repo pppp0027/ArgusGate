@@ -3,4 +3,17 @@ spring:
     name: demo-provider
 
 server:
-  port: 8082
+  port: ${SERVER_PORT:8082}
+
+argusgate:
+  nacos:
+    enabled: ${ARGUSGATE_NACOS_ENABLED:false}
+    server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+    namespace: ${NACOS_NAMESPACE:public}
+    username: ${NACOS_USERNAME:}
+    password: ${NACOS_PASSWORD:}
+    registration:
+      service-name: ${DEMO_NACOS_SERVICE_NAME:demo-provider}
+      ip: ${DEMO_NACOS_IP:127.0.0.1}
+      port: ${DEMO_NACOS_PORT:}
+      weight: ${DEMO_NACOS_WEIGHT:1.0}

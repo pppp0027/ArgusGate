@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "routes": [
+    {
+      "route-id": "demo-http",
+      "path-pattern": "/api/demo/**",
+      "methods": ["GET", "POST"],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY"
+    }
+  ],
+  "api-keys": [
+    {
+      "key-id": "local-demo",
+      "owner": "local",
+      "key-hash": "REPLACE_WITH_LOCAL_SHA256_HASH_NOT_A_USABLE_KEY_HASH",
+      "status": "ACTIVE",
+      "allowed-routes": ["demo-http"]
+    }
+  ]
+}

@@ -1,0 +1,233 @@
+# 本地 Nacos 配置与服务发现
+
+本目录用于任务 005 的本地演练：Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
+
+Nacos 只能运行在可信内网。本 Compose 仅供本机开发，缺少生产所需的 TLS、集群、外部存储和安全运维配置，不可直接用于生产。不要打印 `docker compose config`、容器环境或客户端 Properties，它们可能包含凭据；不要开启 shell 的 `set -x`。以下步骤是操作说明，**不是已执行的验收结果**。
+
+## 1. 生成临时密钥并启动 Nacos
+
+在仓库根目录、同一个 Bash 终端运行。需要 Docker/Compose、Java 17、Maven、OpenSSL、Python 3 和 curl。
+
+```bash
+set +x
+umask 077
+export NACOS_AUTH_TOKEN="$(openssl rand -base64 48)"
+export NACOS_AUTH_IDENTITY_KEY="local-$(openssl rand -hex 12)"
+export NACOS_AUTH_IDENTITY_VALUE="$(openssl rand -hex 32)"
+
+docker compose -f deploy/nacos/docker-compose.yml up -d
+```
+
+命令将随机值保存在当前 shell 环境中，不输出真值。Token 是至少 32 随机字节的 Base64。Compose 对三个变量均使用 `${VAR:?}` 强制注入，未设置或为空时直接失败，没有可用的默认密钥。容器重建时应保留本次环境值；不要在演练中随意更换 Token 或身份值。数据保存在命名卷中，普通 `stop/start` 保留数据；`down -v` 会删除本地配置和管理员信息，仅在确实需要重置时使用。
+
+首次拉取镜像和 Maven 依赖需要网络。等待容器就绪后，打开 <http://127.0.0.1:18080/index.html>。Nacos 3 首次进入控制台会引导为管理员 `nacos` 设置密码，按页面完成初始化，再登录；不要假设存在默认管理员密码。已有数据卷时使用此前初始化的密码。管理员仅用于本地演练，生产应另建最小权限账号。
+
+在当前 shell 中输入同一管理员密码，不回显、不将它写入命令历史：
+
+```bash
+export NACOS_SERVER_ADDR=127.0.0.1:8848
+export NACOS_NAMESPACE=public
+export NACOS_USERNAME=nacos
+IFS= read -r -s -p 'Nacos password: ' NACOS_PASSWORD
+printf '\n'
+export NACOS_PASSWORD
+export ARGUSGATE_NACOS_ENABLED=true
+```
+
+`NACOS_NAMESPACE` 使用 namespace ID，默认 `public`。SDK 连接 `8848` 并通过偏移 `+1000` 连接 `9848`，不能将 `18080` 控制台地址填为 `NACOS_SERVER_ADDR`。控制台首次初始化说明来自 [Nacos 官方 Docker 快速开始](https://nacos.io/en/docs/v3.0/quickstart/quick-start-docker/)，镜像端口布局可对照 [官方 3.3.0 Compose 示例](https://github.com/nacos-group/nacos-docker/blob/v3.3.0/example/standalone-derby.yaml)；本目录显式额外开启客户端鉴权。
+
+## 2. 生成 Key 并发布完整 JSON
+
+仓库示例 `argusgate-gateway.json` 的 `key-hash` 是**故意不满足哈希格式的不可用占位符**，直接发布会被网关拒绝，必须先替换。本地生成随机客户端 Key，再把 SHA-256 写入仓库外的临时文件；Key 明文只留在 shell 变量，不传给网关或写入文件。
+
+```bash
+ARGUSGATE_LOCAL_KEY="$(openssl rand -hex 32)"
+ARGUSGATE_NACOS_WORK="$(mktemp -d)"
+export ARGUSGATE_NACOS_WORK
+DEMO_API_KEY_HASH="$(printf '%s' "$ARGUSGATE_LOCAL_KEY" | sha256sum | cut -d ' ' -f 1)" \
+python3 -I - <<'PY'
+import json
+import os
+from pathlib import Path
+source = Path('deploy/nacos/argusgate-gateway.json')
+config = json.loads(source.read_text())
+config['api-keys'][0]['key-hash'] = os.environ['DEMO_API_KEY_HASH']
+Path(os.environ['ARGUSGATE_NACOS_WORK'], 'argusgate-gateway.json').write_text(
+    json.dumps(config, ensure_ascii=False, indent=2) + '\n')
+PY
+```
+
+在控制台 `public` 命名空间的配置管理中，新建 `Data ID=argusgate-gateway.json`、`Group=ARGUSGATE`、格式 JSON；将临时文件中的完整 JSON 填入并发布。保持文件本地，不把真实哈希粘贴进验收记录、聊天或仓库。路由 `demo-http` 将 `/api/demo/**` 去掉前两段后转发到 `lb://demo-provider`，仅允许 GET/POST，使用 `API_KEY`。
+
+网关启用 Nacos 后仅从 Nacos 加载路由与 Key。配置缺失、空、非法、读取失败或服务端不可达都使网关启动失败；不得依赖 YAML 或 SDK 磁盘缓存兜底。JSON 必须整份发布，含 `schemaVersion=1`、`routes`、`api-keys`，未知字段和重复字段会被拒绝。
+
+## 3. 启动网关和两个 demo 实例
+
+先打包：
+
+```bash
+mvn -pl demo-provider -am package -DskipTests
+mvn -pl gateway-core -am package -DskipTests
+
+SERVER_PORT=8082 DEMO_NACOS_WEIGHT=5 \
+  java -jar demo-provider/target/demo-provider-0.1.0-SNAPSHOT.jar \
+  > "$ARGUSGATE_NACOS_WORK/demo-8082.log" 2>&1 &
+ARGUSGATE_DEMO_A_PID=$!
+SERVER_PORT=8083 DEMO_NACOS_WEIGHT=1 \
+  java -jar demo-provider/target/demo-provider-0.1.0-SNAPSHOT.jar \
+  > "$ARGUSGATE_NACOS_WORK/demo-8083.log" 2>&1 &
+ARGUSGATE_DEMO_B_PID=$!
+java -jar gateway-core/target/gateway-core-0.1.0-SNAPSHOT.jar \
+  > "$ARGUSGATE_NACOS_WORK/gateway.log" 2>&1 &
+ARGUSGATE_GATEWAY_PID=$!
+```
+
+等待两个 demo 的注册成功日志及网关监听成功日志，在控制台服务管理中确认 `DEFAULT_GROUP@@demo-provider` 有 `127.0.0.1:8082`、`127.0.0.1:8083` 两个健康、启用的临时实例，权重分别为 `5`、`1`，元数据只有 `scheme=http`。demo 注册失败采用 fail-fast：启动失败并清理已取得的 NamingService；关闭时先主动注销，再调用 SDK `shutDown()`。SDK 注册 RPC 的异常不附带原文或凭据进入应用错误日志。
+
+### demo 启动参数
+
+| 配置 | 环境变量 | 默认值 / 约束 |
+|---|---|---|
+| `argusgate.nacos.enabled` | `ARGUSGATE_NACOS_ENABLED` | `false`；禁用时不创建客户端或注册组件 |
+| `argusgate.nacos.server-addr` | `NACOS_SERVER_ADDR` | `127.0.0.1:8848`；一个或逗号分隔的 `host:port`，支持方括号 IPv6 |
+| `argusgate.nacos.namespace` | `NACOS_NAMESPACE` | `public`；非空 namespace ID |
+| `argusgate.nacos.username` | `NACOS_USERNAME` | 无默认凭据；启用时必填 |
+| `argusgate.nacos.password` | `NACOS_PASSWORD` | 无默认凭据；启用时必填，错误不回显值 |
+| `argusgate.nacos.registration.service-name` | `DEMO_NACOS_SERVICE_NAME` | `demo-provider`；字母、数字、点、下划线、连字符 |
+| `argusgate.nacos.registration.ip` | `DEMO_NACOS_IP` | `127.0.0.1`；可被网关访问的 IPv4/IPv6 字面量，不解析域名 |
+| `argusgate.nacos.registration.port` | `DEMO_NACOS_PORT` | 不设置时读取 WebServerInitializedEvent 的实际端口；设置则必须在 1～65535 且与实际监听端口相同 |
+| `argusgate.nacos.registration.weight` | `DEMO_NACOS_WEIGHT` | `1.0`；有限正数，拒绝 0、负数、NaN 和无穷大 |
+| `server.port` | `SERVER_PORT` | `8082`；可设 `0` 由操作系统分配，注册仍使用事件中的实际端口 |
+
+注册 group 固定 `DEFAULT_GROUP`，不实现 SDK 注解扫描、生产自动注册或额外重试。显式注册端口不是端口映射功能；当网关与 demo 不在同一主机时，必须配置真实可达 IP，不能继续注册回环地址。此例两个 demo 均运行在本机，Nacos 容器里的回环地址不会成为它们的监听地址。
+
+## 4. 收集安全的请求与分布证据
+
+在持有 Key 的同一 shell 定义请求函数。通过标准输入传 curl header，避免把 Key 放进 curl 命令行；不要使用 `-v` 或 trace 选项。
+
+```bash
+argusgate_request() {
+  printf 'header = "X-API-Key: %s"\n' "$ARGUSGATE_LOCAL_KEY" |
+    curl --silent --show-error --config - "$@"
+}
+argusgate_request -i http://127.0.0.1:8080/api/demo/echo
+
+for argusgate_i in $(seq 1 600); do
+  argusgate_request --output /dev/null --write-out '%{http_code}\n' \
+    "http://127.0.0.1:8080/api/demo/echo/distribution-$argusgate_i"
+done > "$ARGUSGATE_NACOS_WORK/statuses.txt"
+```
+
+请求回显不含实例端口，不要把单次 200 当成负载均衡证据。使用网关访问日志中的上游服务/稳定实例标识，筛选 `/api/demo/echo/distribution-` 这 600 条请求，按实例标识计数并记录：实例集合与权重、总次数、每个实例次数、实际比例、非 200 次数、采样时的 configVersion。固定健康实例 `5:1` 且无其他流量时，一个完整 6 次周期应为 5/1，600 次应为 500/100；若采样时实例仍在同步或变化，等待稳定后重新采样并说明原因，不能改写结果迎合预期。
+
+归档仅保存以上聚合计数和经筛选的安全日志字段（traceId、configVersion、routeId、状态、上游服务、实例标识、摘要短前缀、同步状态/时间），不要归档原始 JSON、请求头、Key 明文/完整哈希或容器环境。原始本地日志可能含 SDK 输出，分享前必须检查。
+
+## 5. 单实例下线、重上线与全部下线
+
+```bash
+kill -TERM "$ARGUSGATE_DEMO_B_PID"
+```
+
+等待控制台和网关目录确认 8083 已移除，再采样新路径前缀（例如 `/api/demo/echo/only-a-1` 至 `only-a-120`），记录 120 次全部选择 8082。注销传播期间可能短暂 502；记录实际收敛耗时，不能把它误认为无健康实例。重启 B 可使用步骤 3 的命令；要演练权重变化，可设 `DEMO_NACOS_WEIGHT=3` 重启，再在稳定目录后采样验证新的 5:3 比例，记录实际分布。
+
+停止剩余 demo（如 B 已重启则一并停止），等待目录变为空后请求：
+
+```bash
+kill -TERM "$ARGUSGATE_DEMO_A_PID"
+# 若 B 已重新启动，另执行 kill -TERM "$ARGUSGATE_DEMO_B_PID"
+argusgate_request -i http://127.0.0.1:8080/api/demo/echo/no-instances
+```
+
+应得到 `503`、JSON `code=SERVICE_UNAVAILABLE` 和 `X-Trace-Id`，错误响应不包含 Nacos 地址或实例列表。尚未传播下线但已经选中不可达实例时，连接失败仍为 502、响应超时仍为 504；本任务没有上游失败重试或主动健康检查。
+
+## 6. 合法、非法、重复配置与收敛
+
+在控制台编辑步骤 2 的完整 JSON，保持 Key 不变：
+
+1. 记录当前版本和来源修订摘要短前缀。给 `routes` 增加 `demo-alt`：路径 `/api/alt/**`、方法 GET/POST、`lb://demo-provider`、`strip-prefix=2`、`API_KEY`；把 `demo-alt` 加到现有 Key 的 `allowed-routes`。发布后用 `/api/alt/echo` 验证无需重启即生效，并记录新版本和路由数量。
+2. 再次发布**字节完全相同**的内容，记录版本和来源修订标识均不变。控制台若不发送相同内容，记录这一限制；重复通知的确定行为由自动化测试补充，不能声称已收到重复通知。
+3. 备份本地合法 JSON 为 A；发布 `schemaVersion=999` 的非法 B，等待安全拒绝日志，验证 A 的路径与 Key 仍可用、版本不变。原样再次发布 B，不应反复解析或刷新同类拒绝日志；然后发布原样 A，版本应仍不变。
+4. 连续发布合法 A、非法 B、内容不同的合法 C，记录最终路由、来源摘要和版本收敛到 C；B 不消耗版本。短时合并可能跳过未处理的中间内容。合法 A→C 成功后再次发布 A，则应生成下一成功版本。
+5. 非法 JSON 字段、未知字段、错误类型等拒绝规则和通知合并竞态由脱离真实 Nacos 的自动化测试固定时序验证；手动记录实际发布的内容标签和最终状态，避免把手工点击顺序当成确定性并发证据。
+
+## 7. Nacos 运行中断连与恢复
+
+先恢复至少一个 demo，确认网关已同步健康实例。为证明静态路由也能在断连期间工作，在 Nacos 完整配置中额外增加 `demo-static`：`/api/static/**`、GET/POST、`http://127.0.0.1:8082`、`strip-prefix=2`、`API_KEY`，同时把该路由 ID 加入 Key 权限；等待版本生效。
+
+```bash
+docker compose -f deploy/nacos/docker-compose.yml stop nacos
+argusgate_request -i http://127.0.0.1:8080/api/demo/echo/disconnected
+argusgate_request -i http://127.0.0.1:8080/api/static/echo/disconnected
+```
+
+网关应继续运行，保留旧配置和最后一次健康实例列表；上游仍在线时两个请求应成功。记录配置监听与发现订阅各自的断连状态及最后成功同步时间，确认没有高频重复错误。在 Nacos 离线期间停止一个 demo，旧目录可能仍选中该地址并得到 502/504，这是陈旧状态的边界，不能清空目录或误报 503；保留一个存活 demo 继续演练。
+
+```bash
+docker compose -f deploy/nacos/docker-compose.yml start nacos
+```
+
+等待 SDK 自动重连，在控制台发布一份内容不同的合法完整配置，并调整一个实例权重或启动/停止实例；记录网关自动收敛到最新配置及实例列表，无需重启。重复发布相同配置/恢复前原配置时，版本不应无故增加。对最终稳定实例集合再次采样并记录实际分布。
+
+另可在 Nacos 停止期间尝试新启动网关，证明即使存在 SDK 磁盘缓存也不能成功启动；先停止原网关或覆盖监听端口，避免把端口冲突误判为远程读取失败。缺凭据、缺配置和非法初始配置同样应启动失败，错误记录只含字段位置和安全原因。
+
+## 8. 清理与验收记录
+
+先停止仍运行的网关与 demo，再停止容器：
+
+```bash
+# 仅对仍属于本次演练且仍在运行的 PID 执行 kill -TERM。
+docker compose -f deploy/nacos/docker-compose.yml stop nacos
+unset NACOS_PASSWORD NACOS_USERNAME ARGUSGATE_LOCAL_KEY
+unset NACOS_AUTH_TOKEN NACOS_AUTH_IDENTITY_KEY NACOS_AUTH_IDENTITY_VALUE
+unset ARGUSGATE_NACOS_ENABLED NACOS_SERVER_ADDR NACOS_NAMESPACE
+```
+
+查看并筛选临时目录中的证据后自行清理本次 `$ARGUSGATE_NACOS_WORK`，不将真实凭据、哈希或完整配置纳入 Git。
+
+实际验收记录在下方第 9 节，包含日期、测试结果、权重/选择总数/实际分布、单实例与全部实例下线结果、合法/非法/重复发布版本、断连/恢复日志及未完成项。自动化验收由主线程统一运行 `mvn test`、`git diff --check`、`git status --short`；测试不依赖真实 Nacos，Compose 和手动演练单独记录。
+
+## 9. 本次执行记录（2026-12-05）
+
+以下为本机实际执行结果，未记录密码、Token、API Key 明文或完整哈希。环境：Java 17.0.21.1、Maven 3.9.12、Docker 29.8.2、Compose 5.5.1、Nacos Server/Java SDK 3.3.0。
+
+### 自动化
+
+- `mvn test`：388 个测试全部通过（gateway-model 51、gateway-core 292、gateway-center 1、gateway-sdk 1、demo-provider 43），0 失败、0 错误、0 跳过。
+- 配置竞态、双摘要、通知合并、退避与单飞、实例目录并发、SWRR 并发分布、502/504/503 映射均由不依赖真实 Nacos 的测试覆盖。自动化测试未连接本机或外部 Nacos。
+
+### 启动与配置热更新
+
+- 镜像从 `docker.m.daocloud.io/nacos/nacos-server:v3.3.0` 拉取后在本机标记为 `nacos/nacos-server:v3.3.0`（摘要短前缀 `bf18e41d09ef`），再按 Compose 启动；Docker Hub 直连在此网络下长时间无进展，只能使用本机已配置的镜像源。Compose 文件本身未改为镜像地址。
+- 管理员通过控制台同款 API 初始化：服务端生成随机初始密码，仅在临时文件中使用；随后登录并通过 `PUT /v3/auth/user` 改为本次本地随机密码，确认新密码可登录。未输出或归档密码值。
+- 网关从 Nacos 读取版本 `1`：`source=NACOS revision=82348601831a routeCount=1 keyCount=1`，随后监听 `8080`。
+- 发布合法配置 C（新增 `demo-alt`）后生成版本 `2`，`GET /api/demo/echo` 与 `GET /api/alt/echo` 均为 `200`，无需重启。
+- 发布 `schemaVersion=999` 的非法配置 B：日志为 `config update failed currentVersion=2 sourceRevision=8c362c40bd11`，当前快照保持版本 `2`，`/api/demo/echo` 仍为 `200`。
+- 原样再次发布 B：失败日志条数保持 `1`，没有重复解析或刷同类日志。
+- 再次发布与版本 `2` 完全相同的 C：没有新增成功版本，仍为版本 `2`。
+- 发布合法配置 D（在 C 上新增静态路由 `demo-static`）后生成版本 `3`，`/api/static/echo` 返回 `200`。
+
+### 负载分布
+
+| 场景 | 权重 | 请求数 | 8082 | 8083 | 非 200 |
+|---|---:|---:|---:|---:|---:|
+| 两个实例首次稳定 | 5:1 | 600 | 500 | 100 | 0 |
+| 停止 8083 后 | 5 | 120 | 120 | 0 | 0 |
+| 重启 8083，权重改为 3 | 5:3 | 800 | 500 | 300 | 0 |
+
+实例计数来自网关访问日志的 `upstreamInstance` 字段。请求按顺序逐个发送；每轮采样前已确认实例集合稳定。
+
+### 断连、恢复与陈旧目录
+
+- 停止 Nacos：网关进程保持运行，`/api/demo/echo` 与 `/api/static/echo` 均返回 `200`。日志出现一次 `nacos config connection=DOWN lastSuccessfulSync=2026-12-05T13:16:29.048557187Z` 和一次 `discovery connection=disconnected lastSuccessfulSync=2026-12-05T13:16:41.048588469Z`，没有高频重复。
+- 断连期间停止 8083 后发送 24 次请求：15 次由 8082 返回 `200`，9 次选中陈旧实例 8083 返回 `502`；没有误报 `503`，目录没有被清空。
+- 重启 Nacos 后日志恢复 `nacos config connection=UP` 与 `discovery connection=connected`。第一次重启 demo 时 Nacos 尚未就绪，demo 按设计启动失败；Nacos 就绪后重启 demo，网关重新选到 8082/8083（预热 16 次为 10/6）。
+- 恢复后发布配置 E（新增 `demo-alt2`）生成版本 `4`，`/api/alt2/echo` 返回 `200`。
+- 停止全部 demo 后请求 `/api/demo/echo/no-instances`：返回 `503`、`code=SERVICE_UNAVAILABLE`、`X-Trace-Id`，响应体不包含服务名、Nacos 地址或实例信息；访问日志记录 `upstreamService=demo-provider upstreamInstance=-`。
+- 本机已存在 SDK 配置/命名缓存后停止 Nacos，再启动第二个网关：进程以退出码 `1` 失败，错误为 `Nacos initial configuration load failed`，没有发布任何配置版本，说明没有使用磁盘缓存作为初始快照；日志未出现本地密码。
+- Nacos 不可达时启动 demo：注册失败并退出，错误只包含固定安全原因，未回显 SDK 异常或凭据。
+
+### 未完成与限制
+
+- 上述真实演练只覆盖了选中已停止实例的 `502`；响应超时 `504` 由随机端口集成测试覆盖，未在 Nacos 演练中单独构造慢实例。
+- 手工点击顺序无法证明并发合并时序；通知合并、A→非法 B→A、A→C→A 和订阅代次竞态以自动化测试的确定性时序为准。
+- 本次网络下 Docker Hub 直连不可用，镜像通过本机已有镜像源取得；该镜像源不属于仓库配置，换环境时需自行拉取 `nacos/nacos-server:v3.3.0`。

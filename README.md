@@ -2,7 +2,7 @@
 
 ArgusGate 是独立重写的 Java API / LLM 网关，目标是实现可讲清、可测试、可压测的网关核心链路。
 
-当前状态：已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限控制，以及进程内配置快照原子更新。每个请求固定一份路由与 Key 快照，更新只影响后续进入处理器的请求；非法候选保留旧配置且不消耗版本号。当前仍从 `application.yml` 加载初始配置，尚无外部配置更新入口，也未接入 Nacos。请求经访问日志、路由匹配和鉴权后转发到 `demo-provider`，原始 Key 不传给下游。限流、熔断、服务注册和 LLM 转发尚未实现。
+当前状态：已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限控制、进程内配置快照原子更新，以及可选的 Nacos 配置来源与 `lb://` 服务发现。每个请求固定一份路由与 Key 快照，更新只影响后续进入处理器的请求；非法候选保留旧配置且不消耗版本号。默认仍从 `application.yml` 加载静态配置；设置 `ARGUSGATE_NACOS_ENABLED=true` 后，网关从 Nacos 读取整份 JSON，并按通知热更新路由与 Key。`lb://服务名` 目标按服务维护实例目录与平滑加权轮询，选不到实例返回 503。请求经访问日志、路由匹配和鉴权后转发到 `demo-provider`，原始 Key 不传给下游。限流、熔断、上游失败重试、主动健康检查和 LLM 转发尚未实现。
 
 ## 技术基线
 
@@ -13,7 +13,7 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 | 部分 | 职责 | 项目内依赖 |
 |---|---|---|
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；当前已实现 Netty 入口、配置快照与原子更新、路由、过滤器链、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
+| `gateway-core` | 流量治理；当前已实现 Netty 入口、配置快照与原子更新、Nacos 配置来源、服务发现与平滑加权轮询、路由、过滤器链、API Key 鉴权、访问日志与 HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、版本发布与回滚（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 示例下游应用，当前提供 `/echo/**` 回显接口 | `gateway-sdk` |
@@ -27,7 +27,7 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 mvn clean verify
 ```
 
-测试覆盖过滤器顺序、短路、异常与取消传播、API Key 状态与权限、配置校验、日志脱敏及原有转发行为；新增快照初始版本、成功与失败更新、并发发布和在途请求固定快照测试。真实 HTTP 集成测试使用随机端口，不依赖外部网络；更新测试通过进程内入口提交配置，并以可控 Future、屏障和锁存器确定时序。访问日志中的 `configVersion` 对应请求实际使用的配置。测试中的固定 Key 均是显式测试值，应用启动测试自行覆盖测试哈希，无需设置本地演示环境变量。
+测试覆盖过滤器顺序、短路、异常与取消传播、API Key 状态与权限、配置校验、日志脱敏及原有转发行为；同时覆盖 Nacos JSON 严格解析、双摘要去重、通知合并、服务订阅代次与重试、实例过滤、平滑加权轮询并发分布、`lb://` 解析及 503/502/504 映射。真实 HTTP 集成测试使用随机端口，不依赖外部网络或真实 Nacos；配置竞态、断连恢复和订阅重试通过假客户端、可控执行器、调度器与屏障确定时序。访问日志中的 `configVersion` 对应请求实际使用的配置；Nacos 真实环境演练单独记录在 `deploy/nacos/README.md`。测试中的固定 Key 均是显式测试值，应用启动测试自行覆盖测试哈希，无需设置本地演示环境变量。
 
 ## 本地运行与验证
 
@@ -82,6 +82,10 @@ kill "$ARGUSGATE_GATEWAY_PID"
 unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 ```
 
+### Nacos 配置与服务发现
+
+本地 Nacos 3.3.0 的启动、鉴权初始化、完整 JSON 发布、双实例负载分布、实例上下线、配置热更新、非法与重复配置以及断连恢复演练，见 [deploy/nacos/README.md](deploy/nacos/README.md)。Nacos 默认关闭，静态 YAML 模式不接受 `lb://` 目标；启用后网关只从 Nacos 读取路由与 Key，启动读取失败不会回退到 YAML 或 SDK 磁盘缓存。凭据与本地演示 Key 只通过环境变量传入，不写入仓库或日志。
+
 ## 项目文档
 
 - [项目规则](CLAUDE.md)
@@ -91,6 +95,7 @@ unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 - [任务 002：最小 HTTP 转发](docs/tasks/002-minimal-http-forwarding.md)
 - [任务 003：过滤器链与 API Key 鉴权](docs/tasks/003-filter-chain-api-key-auth.md)
 - [任务 004：路由配置模型与原子更新](docs/tasks/004-route-config-atomic-update.md)
+- [任务 005：Nacos 配置与服务发现](docs/tasks/005-nacos-config-discovery.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [压测记录](docs/benchmark.md)

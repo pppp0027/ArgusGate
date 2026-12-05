@@ -12,6 +12,11 @@
     <artifactId>demo-provider</artifactId>
     <dependencies>
         <dependency>
+            <groupId>com.alibaba.nacos</groupId>
+            <artifactId>nacos-client</artifactId>
+            <version>3.3.0</version>
+        </dependency>
+        <dependency>
             <groupId>com.pppp</groupId>
             <artifactId>gateway-sdk</artifactId>
         </dependency>

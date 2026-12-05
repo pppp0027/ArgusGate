@@ -17,6 +17,8 @@ public final class RequestContext {
     private ApiKeyIdentity identity;
     private GatewayErrorCode errorCode;
     private ApiKeyAuthenticator.Failure authFailure;
+    private String upstreamService;
+    private String upstreamInstance;
 
     private final GatewayConfigSnapshot snapshot;
 
@@ -43,4 +45,8 @@ public final class RequestContext {
     public void errorCode(GatewayErrorCode errorCode) { this.errorCode = errorCode; }
     public ApiKeyAuthenticator.Failure authFailure() { return authFailure; }
     public void authFailure(ApiKeyAuthenticator.Failure authFailure) { this.authFailure = authFailure; }
+    public String upstreamService() { return upstreamService == null ? "-" : upstreamService; }
+    public void upstreamService(String service) { upstreamService = service; }
+    public String upstreamInstance() { return upstreamInstance == null ? "-" : upstreamInstance; }
+    public void upstreamInstance(String instanceId) { upstreamInstance = instanceId; }
 }

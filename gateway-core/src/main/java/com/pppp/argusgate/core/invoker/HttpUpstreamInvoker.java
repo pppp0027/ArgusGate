@@ -26,7 +26,11 @@ public final class HttpUpstreamInvoker {
     }
 
     public CompletableFuture<GatewayResponse> invoke(RouteMatch match, GatewayRequest request, ApiKeyIdentity identity) {
-        URI base = match.route().upstreamUri();
+        return invoke(match, request, identity, match.route().upstreamUri());
+    }
+
+    public CompletableFuture<GatewayResponse> invoke(RouteMatch match, GatewayRequest request,
+                                                     ApiKeyIdentity identity, URI base) {
         String basePath = base.getRawPath() == null ? "" : base.getRawPath();
         if (basePath.endsWith("/")) {
             basePath = basePath.substring(0, basePath.length() - 1);

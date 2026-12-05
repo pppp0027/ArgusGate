@@ -13,6 +13,7 @@ import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.FilterChain;
 import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
 
 public final class GatewayRequestProcessor {
 
@@ -22,10 +23,17 @@ public final class GatewayRequestProcessor {
 
     public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
                                    HttpUpstreamInvoker invoker, GatewayErrors errors) {
+        this(configStore, filters, invoker, errors, new UpstreamTargetResolver(null));
+    }
+
+    public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
+                                   HttpUpstreamInvoker invoker, GatewayErrors errors,
+                                   UpstreamTargetResolver resolver) {
         this.configStore = configStore;
         this.errors = errors;
         this.chain = new FilterChain(filters,
-                context -> invoker.invoke(context.routeMatch(), context.request(), context.identity()), errors);
+                context -> invoker.invoke(context.routeMatch(), context.request(), context.identity(),
+                        resolver.resolve(context.routeMatch().route(), context)), errors);
     }
 
     public CompletableFuture<GatewayResponse> process(GatewayRequest request) {
