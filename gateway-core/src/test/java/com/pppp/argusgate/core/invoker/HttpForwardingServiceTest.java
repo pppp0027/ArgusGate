@@ -1,0 +1,91 @@
+package com.pppp.argusgate.core.invoker;
+
+import java.net.ConnectException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.route.RouteTable;
+import com.pppp.argusgate.model.route.Route;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentMatchers;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class HttpForwardingServiceTest {
+
+    @Test
+    void connectionTimeoutReturns502WithTraceId() throws Exception {
+        assertFailureResponse(new HttpConnectTimeoutException("connection timed out"), 502, "BAD_GATEWAY");
+    }
+
+    @Test
+    void completionWrappedConnectionTimeoutReturns502WithTraceId() throws Exception {
+        assertFailureResponse(new CompletionException(new HttpConnectTimeoutException("connection timed out")),
+                502, "BAD_GATEWAY");
+    }
+
+    @Test
+    void executionWrappedConnectionTimeoutReturns502WithTraceId() throws Exception {
+        assertFailureResponse(new ExecutionException(new HttpConnectTimeoutException("connection timed out")),
+                502, "BAD_GATEWAY");
+    }
+
+    @Test
+    void nestedConnectionTimeoutReturns502WithTraceId() throws Exception {
+        assertFailureResponse(new CompletionException(new ExecutionException(
+                new CompletionException(new HttpConnectTimeoutException("connection timed out")))),
+                502, "BAD_GATEWAY");
+    }
+
+    @Test
+    void responseTimeoutReturns504() throws Exception {
+        assertFailureResponse(new HttpTimeoutException("response timed out"), 504, "GATEWAY_TIMEOUT");
+    }
+
+    @Test
+    void responseDeadlineReturns504() throws Exception {
+        assertFailureResponse(new TimeoutException("response deadline exceeded"), 504, "GATEWAY_TIMEOUT");
+    }
+
+    @Test
+    void connectionFailureReturns502() throws Exception {
+        assertFailureResponse(new ConnectException("connection refused"), 502, "BAD_GATEWAY");
+    }
+
+    private void assertFailureResponse(Throwable failure, int expectedStatus, String expectedCode) throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenReturn(CompletableFuture.failedFuture(failure));
+        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"), 2);
+        ObjectMapper mapper = new ObjectMapper();
+        HttpForwardingService service = new HttpForwardingService(new RouteTable(List.of(route)),
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), mapper);
+        GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
+                new byte[0], "127.0.0.1", "trace-timeout_1");
+
+        GatewayResponse response = service.forward(request).join();
+
+        assertThat(response.status()).isEqualTo(expectedStatus);
+        JsonNode error = mapper.readTree(response.body());
+        assertThat(error.get("code").asText()).isEqualTo(expectedCode);
+        assertThat(error.get("traceId").asText()).isEqualTo("trace-timeout_1");
+        assertThat(response.headers().get("X-Trace-Id")).containsExactly("trace-timeout_1");
+    }
+}

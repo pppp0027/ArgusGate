@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core.invoker;
 
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -84,6 +85,9 @@ public final class HttpForwardingService {
         Throwable cause = failure;
         while ((cause instanceof CompletionException || cause instanceof ExecutionException) && cause.getCause() != null) {
             cause = cause.getCause();
+        }
+        if (cause instanceof HttpConnectTimeoutException) {
+            return GatewayErrorCode.BAD_GATEWAY;
         }
         return cause instanceof HttpTimeoutException || cause instanceof TimeoutException
                 ? GatewayErrorCode.GATEWAY_TIMEOUT : GatewayErrorCode.BAD_GATEWAY;
