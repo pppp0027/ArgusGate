@@ -205,7 +205,11 @@ class RateLimitFilterTest {
         assertThat(context.rateLimitOutcome()).isEqualTo(RateLimitOutcome.REJECTED);
         assertThat(context.rateLimitDimension()).isEqualTo(RateLimitDimension.OWNER);
         assertThat(context.rateLimitRemaining()).isZero();
-        assertThat(context.rateLimitResponseHeaders()).isNull();
+        assertThat(context.rateLimitResponseHeaders())
+                .containsEntry("X-RateLimit-Limit", "10")
+                .containsEntry("X-RateLimit-Remaining", "0")
+                .containsEntry("X-RateLimit-Reset", "1300")
+                .doesNotContainKey("Retry-After");
         assertThat(context.errorCode()).isEqualTo(GatewayErrorCode.RATE_LIMITED);
     }
 

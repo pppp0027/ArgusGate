@@ -26,8 +26,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
 import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
@@ -137,6 +140,10 @@ class RateLimitIntegrationTest {
         assertThat(wrongMethod.status()).isEqualTo(405);
         assertThat(fixture.checker.calls).hasValue(0);
         assertThat(fixture.forwarded).hasValue(0);
+        assertThat(notFound.headers()).doesNotContainKeys("X-RateLimit-Limit", "X-RateLimit-Remaining",
+                "X-RateLimit-Reset");
+        assertThat(wrongMethod.headers()).doesNotContainKeys("X-RateLimit-Limit", "X-RateLimit-Remaining",
+                "X-RateLimit-Reset");
     }
 
     @Test
@@ -158,6 +165,8 @@ class RateLimitIntegrationTest {
                 .doesNotContainKey("X-RateLimit-Reset");
         assertThat(closedResponse.status()).isEqualTo(503);
         assertThat(errorCode(closedResponse)).isEqualTo("RATE_LIMIT_UNAVAILABLE");
+        assertThat(closedResponse.headers()).doesNotContainKeys("X-RateLimit-Limit", "X-RateLimit-Remaining",
+                "X-RateLimit-Reset", "Retry-After");
         assertThat(closed.forwarded).hasValue(0);
         assertThat(open.checker.calls).hasValue(1);
         assertThat(closed.checker.calls).hasValue(1);
@@ -174,6 +183,8 @@ class RateLimitIntegrationTest {
             assertThat(response.status()).isEqualTo(200);
             assertThat(fixture.checker.calls).hasValue(0);
             assertThat(fixture.forwarded).hasValue(1);
+            assertThat(response.headers()).doesNotContainKeys("X-RateLimit-Limit", "X-RateLimit-Remaining",
+                    "X-RateLimit-Reset");
         }
     }
 
@@ -211,6 +222,184 @@ class RateLimitIntegrationTest {
     }
 
     @Test
+    void outerFilterFailureAfterDownstreamCompletionStillCarriesRateLimitHeaders() throws Exception {
+        GatewayFilter outer = (context, next) -> {
+            next.next();
+            throw new IllegalStateException("test-only-outer");
+        };
+        AtomicInteger forwarded = new AtomicInteger();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(),
+                successfulClient(forwarded), forwarded, List.of(outer), List.of());
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(errorCode(response)).isEqualTo("INTERNAL_ERROR");
+        assertThat(fixture.forwarded).hasValue(1);
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("test-only-outer");
+    }
+
+    @Test
+    void repeatedOuterNextAfterDownstreamCompletionStillCarriesRateLimitHeaders() throws Exception {
+        GatewayFilter outer = (context, next) -> {
+            CompletableFuture<GatewayResponse> first = next.next();
+            next.next();
+            return first;
+        };
+        AtomicInteger forwarded = new AtomicInteger();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(),
+                successfulClient(forwarded), forwarded, List.of(outer), List.of());
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(errorCode(response)).isEqualTo("INTERNAL_ERROR");
+        assertThat(fixture.forwarded).hasValue(1);
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+    }
+
+    @Test
+    void outerFailureAfterRejectedDecisionStillCarriesTheRejectedRateLimitHeaders() throws Exception {
+        GatewayFilter outer = (context, next) -> {
+            next.next();
+            throw new IllegalStateException("test-only-outer");
+        };
+        FakeChecker checker = new FakeChecker(() -> CompletableFuture.completedFuture(
+                new RateLimitDecision(false, 0, 2500, 1300)));
+        AtomicInteger forwarded = new AtomicInteger();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, checker, successfulClient(forwarded),
+                forwarded, List.of(outer), List.of());
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(errorCode(response)).isEqualTo("INTERNAL_ERROR");
+        assertThat(checker.calls).hasValue(1);
+        assertThat(fixture.forwarded).hasValue(0);
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("0"))
+                .containsEntry("X-RateLimit-Reset", List.of("1300"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+    }
+
+    @Test
+    void failingFilterAfterRateLimitFilterStillCarriesRateLimitHeaders() throws Exception {
+        List<GatewayFilter> failures = List.of((context, next) -> {
+            throw new IllegalStateException("test-only-after");
+        }, (context, next) -> CompletableFuture.failedFuture(new IllegalStateException("test-only-after")));
+        for (GatewayFilter failure : failures) {
+            AtomicInteger forwarded = new AtomicInteger();
+            Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(),
+                    successfulClient(forwarded), forwarded, List.of(), List.of(failure));
+
+            GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                    .get(1, TimeUnit.SECONDS);
+
+            assertThat(response.status()).isEqualTo(500);
+            assertThat(errorCode(response)).isEqualTo("INTERNAL_ERROR");
+            assertThat(fixture.forwarded).hasValue(0);
+            assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                    .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                    .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                    .containsEntry("X-Trace-Id", List.of("trace"));
+            assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+            assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("test-only-after");
+        }
+    }
+
+    @Test
+    void filterAfterRateLimitFilterFailingAfterUpstreamCompletionStillCarriesRateLimitHeaders() throws Exception {
+        GatewayFilter failing = (context, next) -> {
+            next.next();
+            throw new IllegalStateException("test-only-after");
+        };
+        AtomicInteger forwarded = new AtomicInteger();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(),
+                successfulClient(forwarded), forwarded, List.of(), List.of(failing));
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(fixture.forwarded).hasValue(1);
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+    }
+
+    @Test
+    void outerErrorHeadersArePreservedWhileRateLimitHeadersAreReplacedWithoutDuplicates() throws Exception {
+        GatewayFilter failure = (context, next) -> {
+            throw new GatewayException(GatewayErrorCode.SERVICE_UNAVAILABLE, Map.of(
+                    "Retry-After", "7",
+                    "X-RateLimit-Limit", "999",
+                    "x-ratelimit-remaining", "999",
+                    "X-RATELIMIT-RESET", "1"));
+        };
+        AtomicInteger forwarded = new AtomicInteger();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(),
+                successfulClient(forwarded), forwarded, List.of(), List.of(failure));
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(503);
+        assertThat(errorCode(response)).isEqualTo("SERVICE_UNAVAILABLE");
+        assertThat(response.headers()).containsEntry("Retry-After", List.of("7"))
+                .containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+    }
+
+    @Test
+    void cancellationBeforeDecisionReachesTheRateLimitChecker() {
+        CompletableFuture<RateLimitDecision> pending = new CompletableFuture<>();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, new FakeChecker(() -> pending));
+        CompletableFuture<GatewayResponse> output = fixture.processor.process(
+                request("/api/limited/echo", TEST_KEY));
+
+        assertThat(output.isDone()).isFalse();
+        output.cancel(true);
+
+        assertThat(output).isCancelled();
+        assertThat(pending).isCancelled();
+        assertThat(fixture.forwarded).hasValue(0);
+    }
+
+    @Test
+    void cancellationAfterAllowedReachesTheUpstreamExchange() {
+        CompletableFuture<HttpResponse<byte[]>> exchange = new CompletableFuture<>();
+        AtomicInteger forwarded = new AtomicInteger();
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(),
+                pendingClient(exchange, forwarded), forwarded);
+        CompletableFuture<GatewayResponse> output = fixture.processor.process(
+                request("/api/limited/echo", TEST_KEY));
+
+        assertThat(fixture.forwarded).hasValue(1);
+        assertThat(output.isDone()).isFalse();
+        output.cancel(true);
+
+        assertThat(output).isCancelled();
+        assertThat(exchange).isCancelled();
+    }
+
+    @Test
     void inFlightRequestKeepsItsPolicyWhileLaterRequestsSeeTheHotUpdate() throws Exception {
         CompletableFuture<RateLimitDecision> firstDecision = new CompletableFuture<>();
         List<CompletableFuture<RateLimitDecision>> decisions = new ArrayList<>();
@@ -241,19 +430,28 @@ class RateLimitIntegrationTest {
 
     private static Fixture fixture(RateLimitFailureMode mode, FakeChecker checker) {
         AtomicInteger forwarded = new AtomicInteger();
-        return fixture(mode, checker, successfulClient(forwarded), forwarded);
+        return fixture(mode, checker, successfulClient(forwarded), forwarded, List.of(), List.of());
     }
 
     private static Fixture fixture(RateLimitFailureMode mode, FakeChecker checker, HttpClient client,
                                    AtomicInteger forwarded) {
+        return fixture(mode, checker, client, forwarded, List.of(), List.of());
+    }
+
+    private static Fixture fixture(RateLimitFailureMode mode, FakeChecker checker, HttpClient client,
+                                   AtomicInteger forwarded, List<GatewayFilter> beforeRateLimit,
+                                   List<GatewayFilter> afterRateLimit) {
         GatewayConfigStore store = new GatewayConfigStore(candidate(POLICY), Clock.systemUTC(),
                 new GatewayConfigCapabilities(true, true), null);
         HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(client, Duration.ofSeconds(1),
                 new HttpHeaderPolicy());
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
-                List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter(),
-                        new RateLimitFilter(checker, true, mode)),
-                invoker, new GatewayErrors(MAPPER));
+        List<GatewayFilter> filters = new ArrayList<>(List.of(new AccessLogFilter(), new RouteFilter(),
+                new ApiKeyFilter()));
+        filters.addAll(beforeRateLimit);
+        filters.add(new RateLimitFilter(checker, true, mode));
+        filters.addAll(afterRateLimit);
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(store, filters, invoker,
+                new GatewayErrors(MAPPER));
         return new Fixture(processor, store, checker, forwarded);
     }
 
@@ -288,8 +486,25 @@ class RateLimitIntegrationTest {
         return client;
     }
 
+    private static HttpClient pendingClient(CompletableFuture<HttpResponse<byte[]>> exchange,
+                                            AtomicInteger forwarded) {
+        HttpClient client = mock(HttpClient.class);
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenAnswer(invocation -> {
+                    forwarded.incrementAndGet();
+                    return exchange;
+                });
+        return client;
+    }
+
     private static FakeChecker allowedChecker() {
         return new FakeChecker(() -> CompletableFuture.completedFuture(new RateLimitDecision(true, 2, 0, 1234)));
+    }
+
+    private static long rateLimitHeaderCount(GatewayResponse response) {
+        return response.headers().keySet().stream()
+                .filter(name -> name.toLowerCase(java.util.Locale.ROOT).startsWith("x-ratelimit-"))
+                .count();
     }
 
     private static GatewayConfigCandidate candidate(RateLimitPolicy policy) {
