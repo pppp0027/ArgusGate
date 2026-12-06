@@ -1,0 +1,142 @@
+package com.pppp.argusgate.core.config;
+
+import java.util.Map;
+import java.util.Set;
+
+import org.springframework.boot.convert.ApplicationConversionService;
+import org.springframework.boot.convert.DurationStyle;
+import org.springframework.core.convert.ConversionException;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.yaml.snakeyaml.nodes.MappingNode;
+import org.yaml.snakeyaml.nodes.Node;
+import org.yaml.snakeyaml.nodes.ScalarNode;
+import org.yaml.snakeyaml.nodes.SequenceNode;
+import org.yaml.snakeyaml.nodes.Tag;
+
+/**
+ * Validates extracted route YAML AST nodes against the canonical route schema, enforcing object
+ * shape, required policy fields, and native scalar tags while reusing Spring conversion for
+ * placeholder-backed integers and durations.
+ */
+final class RouteYamlNodeValidator {
+
+    private RouteYamlNodeValidator() {
+    }
+
+    static void validateRoutes(Node routesNode, ConfigurableEnvironment environment) {
+        if (!(routesNode instanceof SequenceNode routes)) {
+            throw RouteYamlSchema.invalid(RouteYamlSchema.ROOT, "must be a list");
+        }
+        if (routes.getValue().isEmpty()) {
+            throw RouteYamlSchema.invalid(RouteYamlSchema.ROOT, "must not be empty");
+        }
+        for (int index = 0; index < routes.getValue().size(); index++) {
+            String path = RouteYamlSchema.ROOT + "[" + index + "]";
+            Map<String, Node> route = requireObject(routes.getValue().get(index), path,
+                    RouteYamlSchema.ROUTE_FIELDS, false);
+            for (var entry : route.entrySet()) {
+                String field = path + "." + entry.getKey();
+                switch (entry.getKey()) {
+                    case "resilience" -> validateResilience(entry.getValue(), field, environment);
+                    case "rate-limit" -> validatePolicy(entry.getValue(), field,
+                            RouteYamlSchema.RATE_LIMIT_FIELDS, environment);
+                    case "methods" -> validateMethods(entry.getValue(), field);
+                    case "strip-prefix" -> requireInteger(entry.getValue(), field, environment);
+                    default -> requireScalar(entry.getValue(), field, Tag.STR);
+                }
+            }
+        }
+    }
+
+    private static void validateResilience(Node value, String path, ConfigurableEnvironment environment) {
+        Map<String, Node> policy = requireObject(value, path, RouteYamlSchema.RESILIENCE_FIELDS, false);
+        for (var entry : policy.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "retry" -> validatePolicy(entry.getValue(), field, RouteYamlSchema.RETRY_FIELDS, environment);
+                case "circuit-breaker" -> validatePolicy(entry.getValue(), field,
+                        RouteYamlSchema.CIRCUIT_BREAKER_FIELDS, environment);
+                case "timeout" -> requireDuration(entry.getValue(), field, environment);
+                default -> throw RouteYamlSchema.invalid(field, "is unsupported");
+            }
+        }
+    }
+
+    private static void validatePolicy(Node value, String path, Set<String> fields,
+                                       ConfigurableEnvironment environment) {
+        Map<String, Node> policy = requireObject(value, path, fields, true);
+        for (var entry : policy.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "initial-backoff", "max-backoff", "wait-duration-in-open-state", "refill-period" ->
+                        requireDuration(entry.getValue(), field, environment);
+                case "dimension" -> requireScalar(entry.getValue(), field, Tag.STR);
+                default -> requireInteger(entry.getValue(), field, environment);
+            }
+        }
+    }
+
+    private static Map<String, Node> requireObject(Node value, String path, Set<String> allowed, boolean required) {
+        if (!(value instanceof MappingNode mapping)) {
+            throw RouteYamlSchema.invalid(path, "must be an object");
+        }
+        Map<String, Node> result = RouteYamlTree.resolveMapping(mapping, path, RouteYamlTree.MappingScope.STRICT);
+        if (result.isEmpty()) {
+            throw RouteYamlSchema.invalid(path, "must not be empty");
+        }
+        for (String key : result.keySet()) {
+            if (!allowed.contains(key)) {
+                throw RouteYamlSchema.invalid(path + "." + key, "is unsupported");
+            }
+        }
+        if (required) {
+            for (String key : allowed) {
+                if (!result.containsKey(key)) {
+                    throw RouteYamlSchema.invalid(path + "." + key, "must be set");
+                }
+            }
+        }
+        return result;
+    }
+
+    private static void validateMethods(Node value, String path) {
+        if (!(value instanceof SequenceNode sequence)) {
+            throw RouteYamlSchema.invalid(path, "must be a list");
+        }
+        for (int index = 0; index < sequence.getValue().size(); index++) {
+            requireScalar(sequence.getValue().get(index), path + "[" + index + "]", Tag.STR);
+        }
+    }
+
+    private static void requireScalar(Node value, String path, Tag tag) {
+        if (!(value instanceof ScalarNode scalar) || !tag.equals(scalar.getTag())) {
+            throw RouteYamlSchema.invalid(path, Tag.INT.equals(tag) ? "must be an integer" : "must be a string");
+        }
+    }
+
+    private static void requireInteger(Node value, String path, ConfigurableEnvironment environment) {
+        if (!(value instanceof ScalarNode scalar)
+                || !(Tag.INT.equals(scalar.getTag()) || Tag.STR.equals(scalar.getTag())
+                && scalar.getValue().contains("${"))) {
+            throw RouteYamlSchema.invalid(path, "must be an integer");
+        }
+        try {
+            ApplicationConversionService.getSharedInstance().convert(
+                    environment.resolveRequiredPlaceholders(scalar.getValue()), Integer.class);
+        } catch (IllegalArgumentException | ConversionException exception) {
+            throw RouteYamlSchema.invalid(path, "must be an integer in the supported range");
+        }
+    }
+
+    private static void requireDuration(Node value, String path, ConfigurableEnvironment environment) {
+        if (!(value instanceof ScalarNode scalar)
+                || !(Tag.STR.equals(scalar.getTag()) || Tag.INT.equals(scalar.getTag()))) {
+            throw RouteYamlSchema.invalid(path, "must be a duration");
+        }
+        try {
+            DurationStyle.detectAndParse(environment.resolveRequiredPlaceholders(scalar.getValue()));
+        } catch (IllegalArgumentException | ArithmeticException exception) {
+            throw RouteYamlSchema.invalid(path, "must be a duration");
+        }
+    }
+}

@@ -310,6 +310,19 @@ class GatewayPropertiesTest {
         });
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "argusgate.routes[0].resilience.retry.maxAttempts=3",
+            "argusgate.routes[0].resilience.retry.max_attempts=3",
+            "argusgate.routes[0].resilience="
+    })
+    void singleValidatorEntryPointRejectsRelaxedAliasesAndEmptyObjectsInContextRunner(String property) {
+        runner.withPropertyValues(property).run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).hasStackTraceContaining("argusgate.routes[0].resilience");
+        });
+    }
+
     private ApplicationContextRunner keyRunner() {
         return runner.withPropertyValues(KEY_PROPERTIES);
     }

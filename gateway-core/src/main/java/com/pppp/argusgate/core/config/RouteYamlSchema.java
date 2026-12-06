@@ -1,0 +1,93 @@
+package com.pppp.argusgate.core.config;
+
+import java.util.HashSet;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Canonical route configuration schema, flattened key grammar, and sanitized error builder. */
+final class RouteYamlSchema {
+
+    static final String ROOT = "argusgate.routes";
+    static final Set<String> ROUTE_FIELDS = Set.of(
+            "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy",
+            "rate-limit", "resilience");
+    static final Set<String> RATE_LIMIT_FIELDS = Set.of("capacity", "refill-tokens",
+            "refill-period", "dimension");
+    static final Set<String> RESILIENCE_FIELDS = Set.of("timeout", "retry", "circuit-breaker");
+    static final Set<String> RETRY_FIELDS = Set.of("max-attempts", "initial-backoff", "max-backoff");
+    static final Set<String> CIRCUIT_BREAKER_FIELDS = Set.of("sliding-window-size", "minimum-calls",
+            "failure-rate-threshold", "wait-duration-in-open-state", "permitted-calls-in-half-open");
+    static final Set<String> OBJECT_PATHS = Set.of(
+            "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker");
+
+    private static final Set<String> ALLOWED = allAllowed();
+    private static final Pattern ROUTE_PROPERTY = Pattern.compile(
+            "argusgate\\.routes\\[(0|[1-9][0-9]*)](?:\\.(.+))?");
+    private static final Pattern METHOD_PROPERTY = Pattern.compile("methods\\[(0|[1-9][0-9]*)]");
+
+    private RouteYamlSchema() {
+    }
+
+    record RoutePropertyKey(int index, String fieldPath) {
+    }
+
+    static boolean isUnderRoutes(String name) {
+        return name.equals(ROOT) || name.startsWith(ROOT + ".") || name.startsWith(ROOT + "[");
+    }
+
+    static boolean isObjectPath(String fieldPath) {
+        return OBJECT_PATHS.contains(fieldPath);
+    }
+
+    static RoutePropertyKey parseRouteProperty(String name) {
+        Matcher matcher = ROUTE_PROPERTY.matcher(name);
+        if (!matcher.matches() || matcher.group(2) == null) {
+            throw invalid(name, "must name a route field using a numeric list index");
+        }
+        String fieldPath = matcher.group(2);
+        if (!ALLOWED.contains(fieldPath) && !METHOD_PROPERTY.matcher(fieldPath).matches()) {
+            throw invalid(name, "is unsupported");
+        }
+        return new RoutePropertyKey(parseIndex(matcher.group(1), ROOT), fieldPath);
+    }
+
+    static Integer matchMethodIndex(String fieldName, String routePath) {
+        Matcher matcher = METHOD_PROPERTY.matcher(fieldName);
+        if (!matcher.matches()) {
+            return null;
+        }
+        return parseIndex(matcher.group(1), routePath + ".methods");
+    }
+
+    static int parseIndex(String value, String path) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException exception) {
+            throw invalid(path, "has an unsupported list index");
+        }
+    }
+
+    static IllegalArgumentException invalid(String path, String reason) {
+        String safe = path.replaceAll("[^A-Za-z0-9._\\[\\]-]", "_");
+        return new IllegalArgumentException("configuration field "
+                + (safe.length() <= 200 ? safe : safe.substring(0, 200)) + " " + reason);
+    }
+
+    private static Set<String> allAllowed() {
+        Set<String> allowed = new HashSet<>(ROUTE_FIELDS);
+        for (String field : RATE_LIMIT_FIELDS) {
+            allowed.add("rate-limit." + field);
+        }
+        for (String field : RESILIENCE_FIELDS) {
+            allowed.add("resilience." + field);
+        }
+        for (String field : RETRY_FIELDS) {
+            allowed.add("resilience.retry." + field);
+        }
+        for (String field : CIRCUIT_BREAKER_FIELDS) {
+            allowed.add("resilience.circuit-breaker." + field);
+        }
+        return Set.copyOf(allowed);
+    }
+}
