@@ -88,7 +88,7 @@ unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 
 路由通过可选 `resilience` 配置单次完整响应超时、最多 3 次尝试和按路由隔离的计数窗口熔断；实例健康启动参数默认是连续失败 3 次、首次摘除 30 秒、最长摘除 5 分钟。配置格式、范围、缺省行为、错误码与日志字段见 [配置参考](docs/config-reference.md)，状态机、并发边界与取舍见 [架构](docs/architecture.md)。
 
-使用本地 Nacos、Redis 和两个 demo 实例的操作步骤、需要收集的证据及实际执行状态见 [故障演练](docs/fault-drills.md)。任务 007 已尝试本地依赖准备，但配置发布被接口兼容性与写操作审批阻塞，尚未完成双实例故障演练；文档中的预期结果不能作为实测结论。既有 Nacos、Redis 历史演练保留在各自部署文档中。仓库默认 YAML 和 Nacos 主示例的 demo 路由均不加入 `resilience`，演练配置只写入本地临时副本并发布。
+使用真实 Nacos 3.3.0、Redis 8.12.0 和两个 `demo-provider` 实例的操作步骤、实测证据与验证边界见 [故障演练](docs/fault-drills.md)。任务 007.1 已于 2026-12-06 完成全部 10 项手动故障演练（正常双实例路由与热更新、GET 换实例重试与限流单次扣减、被动摘除与退避翻倍恢复、静态死目标熔断打开与半开恢复、POST 单次尝试、全部下线返回 `503 SERVICE_UNAVAILABLE` 且不计熔断、以及全量清理），并将脱敏证据归档在 [故障演练](docs/fault-drills.md)；既有 Nacos、Redis 历史演练继续保留在各自部署文档中。仓库默认 YAML 和 Nacos 主示例的 demo 路由均不加入 `resilience`，演练配置只写入本地临时副本并发布。
 
 ### Redis 令牌桶限流
 

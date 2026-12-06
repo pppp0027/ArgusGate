@@ -429,7 +429,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 - `rateLimitDimension` 使用枚举大写值 `ROUTE`、`API_KEY`、`OWNER`、`CLIENT_IP`，未配置限流或维度未知时为 `-`；
 - `rateLimitRemaining` 记录向下取整后的剩余令牌，未配置限流或降级时为 `-`；
 - `FAIL_OPEN` 放行和 `FAIL_CLOSED` 返回 503 都记录 `degraded`；`FAIL_CLOSED` 同时记录 `errorCode=RATE_LIMIT_UNAVAILABLE`；`rejected` 只表示令牌不足导致的 429，不把 Redis 故障混入超限口径；
-- 降级时只要维度已知就记录维度，但不记录原始维度值、Redis Key、密码或完整脚本参数。静态目标或尚未选择实例时 `upstreamService`、`upstreamInstance` 为 `-`；已选择实例后即使连接失败也记录服务名与实例稳定标识。`upstreamInstance` 只写入 1～256 个字母、数字、点、下划线、连字符或冒号组成的稳定实例标识；不满足的实例在目录层被单独过滤，不参与选择，过滤日志只记录拒绝数量，以保证 `key=value` 日志字段可稳定解析。拒绝请求也经过同一日志过滤器。耗时以单调时钟计算，覆盖请求处理与上游响应接收，不包括响应写回完成后的网络耗时。
+- 降级时只要维度已知就记录维度，但不记录原始维度值、Redis Key、密码或完整脚本参数。静态目标或尚未选择实例时 `upstreamService`、`upstreamInstance` 为 `-`；已选择实例后即使连接失败也记录服务名与实例稳定标识。`upstreamInstance` 只写入 1～256 个字母、数字、点、下划线、连字符、冒号、`#` 或 `@` 组成的稳定实例标识（兼容 `service:cluster:ip:port` 回退标识与 Nacos 默认 `ip#port#cluster#group@@service` 标识）；不满足的实例在目录层被单独过滤，不参与选择，过滤日志只记录拒绝数量，以保证 `key=value` 日志字段可稳定解析。拒绝请求也经过同一日志过滤器。耗时以单调时钟计算，覆盖请求处理与上游响应接收，不包括响应写回完成后的网络耗时。
 
 日志不记录完整上游 URL、请求头、查询参数、请求体、响应体、实例列表、API Key 或完整哈希。鉴权失败（包括 403）只记录失败类别，不记录 `apiKeyId`、`owner`；未认证时也不会记录客户端伪造的身份。失败类别仅为 `missing`、`invalid`、`disabled`、`expired`、`forbidden`。下游自身错误的 `errorCode` 为 `-`。
 

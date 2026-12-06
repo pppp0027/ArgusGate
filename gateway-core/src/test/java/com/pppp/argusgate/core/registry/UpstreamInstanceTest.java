@@ -14,6 +14,7 @@ class UpstreamInstanceTest {
         assertThat(instance("abc.DEF_123-xyz:45").selectable()).isTrue();
         assertThat(instance("demo:DEFAULT:127.0.0.1:8082").selectable()).isTrue();
         assertThat(instance("demo:DEFAULT:fe80::1:8082").selectable()).isTrue();
+        assertThat(instance("127.0.0.1#8082#DEFAULT#DEFAULT_GROUP@@demo-provider").selectable()).isTrue();
         assertThat(instance("a".repeat(256)).selectable()).isTrue();
     }
 

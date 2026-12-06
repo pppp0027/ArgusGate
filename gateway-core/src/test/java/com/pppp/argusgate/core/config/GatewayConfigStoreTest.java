@@ -9,6 +9,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -19,12 +20,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import ch.qos.logback.core.read.ListAppender;
+import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
+import com.pppp.argusgate.core.resilience.CircuitDecision;
+import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
+import com.pppp.argusgate.model.route.ResiliencePolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -293,6 +300,188 @@ class GatewayConfigStoreTest {
         } finally {
             threads.shutdownNow();
             assertThat(threads.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void slowReconciliationDoesNotBlockCurrentReadsAndKeepsNewSnapshotHiddenUntilReconciled() throws Exception {
+        GatewayConfigStore store = new GatewayConfigStore(resilientCandidate("v1"), CLOCK);
+        CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
+        store.onReconcile(circuits::reconcile);
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        store.onReconcile(snapshot -> {
+            if (snapshot.version() == 2) {
+                entered.countDown();
+                awaitLatch(resume, "reconciliation listener");
+            }
+        });
+
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<GatewayConfigUpdateResult> update = threads.submit(() -> store.update(resilientCandidate("v2")));
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            GatewayConfigSnapshot whileReconciling = threads.submit(store::current).get(1, TimeUnit.SECONDS);
+            assertThat(whileReconciling.version()).isEqualTo(1);
+            assertSnapshot(whileReconciling, "v1");
+
+            resume.countDown();
+            assertThat(update.get(2, TimeUnit.SECONDS).newVersion()).isEqualTo(2);
+
+            GatewayConfigSnapshot published = store.current();
+            assertThat(published.version()).isEqualTo(2);
+            assertSnapshot(published, "v2");
+            CircuitDecision decision = circuits.admit(published, "v2", NOW);
+            assertThat(decision).isInstanceOf(CircuitDecision.Allowed.class);
+            assertThat(decision.state()).isEqualTo(CircuitState.CLOSED);
+        } finally {
+            resume.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void slowReconciliationAndPublicationLoggingDoNotBlockCurrentReads() throws Exception {
+        GatewayConfigStore store = new GatewayConfigStore(resilientCandidate("v1"), CLOCK);
+        CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
+        store.onReconcile(circuits::reconcile);
+
+        Logger circuitLogger = (Logger) LoggerFactory.getLogger(CircuitBreakerRegistry.class);
+        Logger storeLogger = (Logger) LoggerFactory.getLogger(GatewayConfigStore.class);
+        BlockingAppender circuitLogBlocker = new BlockingAppender("routeId=v2");
+        BlockingAppender storeLogBlocker = new BlockingAppender("newVersion=2");
+        circuitLogBlocker.start();
+        storeLogBlocker.start();
+        circuitLogger.addAppender(circuitLogBlocker);
+        storeLogger.addAppender(storeLogBlocker);
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<GatewayConfigUpdateResult> update = threads.submit(() -> store.update(resilientCandidate("v2")));
+            assertThat(circuitLogBlocker.entered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Slow reconciliation logging happens before snapshot swap: readers stay lock-free on v1.
+            GatewayConfigSnapshot duringReconcileLog = threads.submit(store::current).get(1, TimeUnit.SECONDS);
+            assertThat(duringReconcileLog.version()).isEqualTo(1);
+            assertSnapshot(duringReconcileLog, "v1");
+
+            circuitLogBlocker.resume.countDown();
+            assertThat(storeLogBlocker.entered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Slow publication logging happens after snapshot swap: readers stay lock-free on v2 with reconciled circuit.
+            GatewayConfigSnapshot duringPublishLog = threads.submit(store::current).get(1, TimeUnit.SECONDS);
+            assertThat(duringPublishLog.version()).isEqualTo(2);
+            assertSnapshot(duringPublishLog, "v2");
+            assertThat(circuits.admit(duringPublishLog, "v2", NOW)).isInstanceOf(CircuitDecision.Allowed.class);
+
+            storeLogBlocker.resume.countDown();
+            assertThat(update.get(2, TimeUnit.SECONDS).newVersion()).isEqualTo(2);
+        } finally {
+            circuitLogBlocker.resume.countDown();
+            storeLogBlocker.resume.countDown();
+            circuitLogger.detachAppender(circuitLogBlocker);
+            storeLogger.detachAppender(storeLogBlocker);
+            circuitLogBlocker.stop();
+            storeLogBlocker.stop();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void concurrentUpdatesPreserveMonotonicReaderVersionsAndOrderedNotifications() throws Exception {
+        int writers = 4;
+        int readers = 4;
+        int rounds = 10;
+        GatewayConfigStore store = new GatewayConfigStore(resilientCandidate("initial"), CLOCK);
+        CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
+        List<Long> reconciledVersions = new CopyOnWriteArrayList<>();
+        List<Long> publishedVersions = new CopyOnWriteArrayList<>();
+        store.onReconcile(snapshot -> {
+            circuits.reconcile(snapshot);
+            reconciledVersions.add(snapshot.version());
+        });
+        store.onPublish(snapshot -> publishedVersions.add(snapshot.version()));
+
+        CyclicBarrier barrier = new CyclicBarrier(writers + readers);
+        ExecutorService threads = Executors.newFixedThreadPool(writers + readers);
+        List<Future<?>> tasks = new ArrayList<>();
+        try {
+            for (int writer = 0; writer < writers; writer++) {
+                int id = writer;
+                tasks.add(threads.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    for (int round = 0; round < rounds; round++) {
+                        store.update(resilientCandidate("w-" + id + "-" + round));
+                    }
+                    return null;
+                }));
+            }
+            for (int reader = 0; reader < readers; reader++) {
+                tasks.add(threads.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    long lastVersion = 0;
+                    for (int i = 0; i < 200; i++) {
+                        GatewayConfigSnapshot snapshot = store.current();
+                        assertThat(snapshot.version()).isGreaterThanOrEqualTo(lastVersion);
+                        lastVersion = snapshot.version();
+                        String routeId = snapshot.routes().match("GET", "/api/item").route().routeId();
+                        assertSnapshot(snapshot, routeId);
+                        CircuitDecision decision = circuits.admit(snapshot, routeId, NOW);
+                        assertThat(decision).isNotNull();
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> task : tasks) {
+                task.get(15, TimeUnit.SECONDS);
+            }
+            List<Long> expected = java.util.stream.LongStream.rangeClosed(1, 1L + (long) writers * rounds)
+                    .boxed().toList();
+            assertThat(reconciledVersions).containsExactlyElementsOf(expected);
+            assertThat(publishedVersions).containsExactlyElementsOf(expected);
+        } finally {
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    private static void awaitLatch(CountDownLatch latch, String name) {
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError(name + " was not released");
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(exception);
+        }
+    }
+
+    private static GatewayConfigCandidate resilientCandidate(String id) {
+        Route route = new Route(id, "/api/**", Set.of("GET"), URI.create("http://localhost:12345"),
+                0, AuthPolicy.API_KEY, null, new ResiliencePolicy(Duration.ofSeconds(1), null,
+                new CircuitBreakerPolicy(5, 2, 50, Duration.ofSeconds(10), 1)));
+        return new GatewayConfigCandidate(List.of(route), List.of(key(id, id)));
+    }
+
+    private static final class BlockingAppender extends AppenderBase<ILoggingEvent> {
+        private final String match;
+        private final AtomicBoolean armed = new AtomicBoolean(true);
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch resume = new CountDownLatch(1);
+
+        private BlockingAppender(String match) {
+            this.match = match;
+        }
+
+        @Override
+        protected void append(ILoggingEvent event) {
+            if (event.getFormattedMessage().contains(match) && armed.compareAndSet(true, false)) {
+                entered.countDown();
+                awaitLatch(resume, "log appender " + match);
+            }
         }
     }
 

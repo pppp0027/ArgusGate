@@ -4,12 +4,14 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.Banner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
@@ -19,7 +21,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.MapPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -44,8 +46,26 @@ class GatewayRouteYamlStartupTest {
         String yaml = GatewayRouteYamlValidatorTest.routeYaml("resilience: {timeout: 1s, timeout: test-only-secret-value}");
         Throwable failure = catchThrowable(() -> start(yaml));
         assertThat(failure).isNotNull();
-        assertThat(stackTrace(failure) + output).contains("argusgate.routes")
+        assertThat(stackTrace(failure) + output)
+                .contains("YAML configuration resource application.yml at line 8 column ")
+                .contains("invalid YAML")
                 .doesNotContain("test-only-secret-value");
+    }
+
+    @Test
+    void unrelatedYamlSyntaxErrorDoesNotBlameRoutesOrLeakSecrets(CapturedOutput output) throws Exception {
+        String yaml = """
+                spring:
+                  datasource:
+                    password: [test-only-db-password
+                """ + GatewayRouteYamlValidatorTest.routeYaml("resilience: {timeout: 1s}");
+        Throwable failure = catchThrowable(() -> start(yaml));
+        assertThat(failure).isNotNull();
+        assertThat(stackTrace(failure) + output)
+                .contains("YAML configuration resource application.yml")
+                .contains("invalid YAML")
+                .doesNotContain("argusgate.routes")
+                .doesNotContain("test-only-db-password");
     }
 
     @ParameterizedTest
@@ -164,10 +184,48 @@ class GatewayRouteYamlStartupTest {
         }
     }
 
+    @Test
+    void productionGatewayConfigurationValidatesBeforeBindingWithoutEchoingSecrets(CapturedOutput output)
+            throws Exception {
+        String yaml = GatewayRouteYamlValidatorTest.routeYaml("""
+                resilience:
+                  retry:
+                    max-attempts: test-only-secret-value
+                    initial-backoff: 0ms
+                    max-backoff: 0ms
+                """.stripTrailing().replace("\n", "\n      "));
+        Throwable failure = catchThrowable(() -> startWith(GatewayConfiguration.class, yaml, "--argusgate.server.port=0"));
+        assertThat(failure).isNotNull();
+        assertThat(stackTrace(failure) + output)
+                .contains("argusgate.routes[0].resilience.retry.max-attempts")
+                .doesNotContain("test-only-secret-value");
+    }
+
+    @Test
+    void initializerPropertyOverridesAreValidatedBeforeBinding() throws Exception {
+        Path file = directory.resolve("application.yml");
+        Files.writeString(file, GatewayRouteYamlValidatorTest.routeYaml("resilience: {timeout: 1s}"));
+        SpringApplication application = new SpringApplication(BindingApplication.class);
+        application.setWebApplicationType(WebApplicationType.NONE);
+        application.setBannerMode(Banner.Mode.OFF);
+        application.setLogStartupInfo(false);
+        application.addInitializers(context -> context.getEnvironment().getPropertySources().addFirst(
+                new MapPropertySource("initializer-override",
+                        Map.of("argusgate.routes[0].resilience.retry.maxAttempts", "3"))));
+        Throwable failure = catchThrowable(() -> application.run("--spring.config.location=" + file.toUri()));
+        assertThat(failure).isNotNull();
+        assertThat(stackTrace(failure)).contains("argusgate.routes[0].resilience.retry.maxAttempts");
+    }
+
     private ConfigurableApplicationContext start(String yaml, String... extraArguments) throws Exception {
+        return startWith(BindingApplication.class, yaml, extraArguments);
+    }
+
+    private ConfigurableApplicationContext startWith(Class<?> primarySource, String yaml,
+                                                     String... extraArguments) throws Exception {
         Path file = directory.resolve("application.yml");
         Files.writeString(file, yaml);
-        SpringApplication application = new SpringApplication(BindingApplication.class);
+        SpringApplication application = new SpringApplication(primarySource);
         application.setWebApplicationType(WebApplicationType.NONE);
         application.setBannerMode(Banner.Mode.OFF);
         application.setLogStartupInfo(false);
@@ -187,9 +245,12 @@ class GatewayRouteYamlStartupTest {
     @EnableConfigurationProperties(GatewayProperties.class)
     static class BindingApplication {
         @Bean
-        Object configuredRoutes(GatewayProperties properties, ConfigurableEnvironment environment) {
-            // Preserve the current production ordering: the bean argument binds before validation.
-            GatewayRouteYamlValidator.validate(environment);
+        static BeanFactoryPostProcessor gatewayRouteConfigValidator() {
+            return GatewayConfiguration.gatewayRouteConfigValidator();
+        }
+
+        @Bean
+        Object configuredRoutes(GatewayProperties properties) {
             return properties.toCandidate();
         }
     }

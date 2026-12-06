@@ -246,6 +246,46 @@ class GatewayRouteYamlValidatorTest {
     }
 
     @Test
+    void invalidOrUnresolvedPlaceholdersFailWithoutEchoingResolvedSecrets() throws Exception {
+        var badInt = yamlEnvironment(routeYaml("""
+                resilience:
+                  retry:
+                    max-attempts: ${TEST_SECRET_ATTEMPTS}
+                    initial-backoff: 50ms
+                    max-backoff: 500ms
+                """.stripTrailing().replace("\n", "\n      ")));
+        badInt.getPropertySources().addFirst(new MapPropertySource("secrets",
+                Map.of("TEST_SECRET_ATTEMPTS", "test-only-secret-int")));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayRouteYamlValidator.validate(badInt))
+                .withMessageContaining("argusgate.routes[0].resilience.retry.max-attempts")
+                .withMessageNotContaining("test-only-secret-int");
+
+        var badDuration = yamlEnvironment(routeYaml("resilience: {timeout: '${TEST_SECRET_TIMEOUT}'}"));
+        badDuration.getPropertySources().addFirst(new MapPropertySource("secrets",
+                Map.of("TEST_SECRET_TIMEOUT", "test-only-secret-duration")));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayRouteYamlValidator.validate(badDuration))
+                .withMessageContaining("argusgate.routes[0].resilience.timeout")
+                .withMessageNotContaining("test-only-secret-duration");
+
+        var unresolved = yamlEnvironment(routeYaml("resilience: {timeout: '${UNSET_ROUTE_TIMEOUT}'}"));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayRouteYamlValidator.validate(unresolved))
+                .withMessageContaining("argusgate.routes[0].resilience.timeout")
+                .withMessageNotContaining("UNSET_ROUTE_TIMEOUT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "argusgate.routes[1].route-id: demo\n",
+            "argusgate.routes: [{route-id: demo}]\nargusgate.routes[0].path-pattern: /api/**\n",
+            "argusgate.routes[0].route-id: demo\nargusgate.routes[0].methods[1]: GET\n",
+            "argusgate.routes[0].route-id: demo\nargusgate.routes[0].resilience.timeout: 1s\nargusgate.routes[0].resilience: 2\n"
+    })
+    void rejectsMalformedOrMixedFlattenedYamlRouteShapes(String yaml) {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(yaml))
+                .withMessageContaining("argusgate.routes");
+    }
+
+    @Test
     void leavesUnrelatedApplicationPropertiesAndRelaxedNamesAlone() throws Exception {
         var environment = yamlEnvironment("""
                 another-app:

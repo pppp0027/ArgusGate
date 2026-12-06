@@ -25,7 +25,9 @@ import com.pppp.argusgate.core.resilience.ExecutorDelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.server.NettyHttpServer;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
@@ -35,6 +37,21 @@ import org.springframework.core.env.ConfigurableEnvironment;
 @EnableConfigurationProperties(GatewayProperties.class)
 @Import({NacosGatewayConfiguration.class, RedisRateLimitConfiguration.class})
 public class GatewayConfiguration {
+
+    /**
+     * Single authoritative route-config validation hook. Runs during BeanFactory post-processing,
+     * after ConfigData and test/initializer property overrides are installed and before
+     * ConfigurationPropertiesBindingPostProcessor binds GatewayProperties.
+     */
+    @Bean
+    static BeanFactoryPostProcessor gatewayRouteConfigValidator() {
+        return beanFactory -> {
+            Object environment = beanFactory.getBean(ConfigurableApplicationContext.ENVIRONMENT_BEAN_NAME);
+            if (environment instanceof ConfigurableEnvironment configurableEnvironment) {
+                GatewayRouteYamlValidator.validate(configurableEnvironment);
+            }
+        };
+    }
 
     @Bean
     Clock authClock() {
@@ -78,9 +95,7 @@ public class GatewayConfiguration {
 
     @Bean
     GatewayConfigStore gatewayConfigStore(GatewayProperties properties, Clock authClock,
-                                          ConfigurableEnvironment environment,
                                           ObjectProvider<NacosConfigSource> nacosSource) {
-        GatewayRouteYamlValidator.validate(environment);
         properties.validateStartup();
         boolean rateLimitEnabled = properties.getRedis().isEnabled();
         NacosConfigSource source = nacosSource.getIfAvailable();

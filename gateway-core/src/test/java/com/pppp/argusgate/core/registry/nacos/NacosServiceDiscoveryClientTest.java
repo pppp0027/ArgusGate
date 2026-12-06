@@ -49,6 +49,23 @@ class NacosServiceDiscoveryClientTest {
     }
 
     @Test
+    void retainsNacosDefaultEphemeralInstanceIdentifierFormat() throws Exception {
+        Instance ephemeral = sdk("127.0.0.1", 8082, 5, true, true, Map.of("scheme", "http"));
+        ephemeral.setClusterName("DEFAULT");
+        ephemeral.setInstanceId("127.0.0.1#8082#DEFAULT#DEFAULT_GROUP@@demo-provider");
+        when(naming.getAllInstances("demo-provider", "DEFAULT_GROUP", false)).thenReturn(List.of(ephemeral));
+        NacosServiceDiscoveryClient client = new NacosServiceDiscoveryClient(naming, "DEFAULT_GROUP");
+        try {
+            assertThat(client.instances("demo-provider")).singleElement().satisfies(instance -> {
+                assertThat(instance.instanceId()).isEqualTo("127.0.0.1#8082#DEFAULT#DEFAULT_GROUP@@demo-provider");
+                assertThat(instance.selectable()).isTrue();
+            });
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
     void subscribeAndUnsubscribeReuseTheSameSdkListenerAndDeliverConvertedLists() throws Exception {
         NacosServiceDiscoveryClient client = new NacosServiceDiscoveryClient(naming, "DEFAULT_GROUP");
         Consumer<List<UpstreamInstance>> consumer = mockConsumer();

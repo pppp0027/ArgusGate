@@ -8,8 +8,9 @@ import java.util.regex.Pattern;
 public record UpstreamInstance(String serviceName, String instanceId, String host, int port, double weight,
                                boolean healthy, boolean enabled, String scheme) {
 
-    // Keeps colon so the service:cluster:ip:port fallback (including IPv6) stays usable.
-    private static final Pattern SAFE_INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:-]{1,256}");
+    // Keeps : for the service:cluster:ip:port fallback (including IPv6) and #/@ for Nacos's
+    // default ip#port#cluster#group@@service instanceId while keeping key=value access logs safe.
+    private static final Pattern SAFE_INSTANCE_ID = Pattern.compile("[A-Za-z0-9._:#@-]{1,256}");
 
     public boolean selectable() {
         if (!healthy || !enabled || !Double.isFinite(weight) || weight <= 0 || port < 1 || port > 65535

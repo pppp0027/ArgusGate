@@ -4,9 +4,9 @@
 
 ## 执行状态与证据边界
 
-**任务 007 手动故障演练已尝试环境准备，但未完成配置发布和请求采样；以下步骤是操作说明与预期观察，不是实际结果。** 自动化测试不能替代本地真实 Nacos、Redis 与双实例演练。
+**任务 007.1 已于 2026-12-06 完成真实 Nacos 3.3.0、Redis 8.12.0 与本地双 `demo-provider` 实例的手动故障演练，全部 10 项必检证据已归档至文末“任务 007.1 真实故障演练记录（2026-12-06）”，任务 007 可关闭。**
 
-2026-12-06 初始检查没有运行容器，`8848`、`6379`、`8082`、`8083` 未监听。随后使用缓存镜像启动了本轮独立的 Nacos 3.3.0 与 Redis 8.12.0 容器，并完成 Nacos 初始化及内存中的登录验证。演练脚本调用旧 `/nacos/v1/cs/configs` 发布接口返回 HTTP 404；尝试切换 v3 管理接口写入配置、注册实例时，权限检查要求明确批准该写操作，因此没有继续。未启动网关或 demo，也没有请求分布与恢复实测。两个本轮临时容器已检查名称后删除，原有停止容器与数据卷未改动。
+第 1～6 节继续保留为可复现的操作步骤与预期观察，不与实际结果混写；自动化测试不替代真实环境演练。文末按时间顺序保留 2026-12-06 首轮受阻尝试（801 项）与后续优化自动化验收（824 项）的历史记录，不改写历史；本轮演练未直接覆盖的高并发竞态、慢响应 `504` 与请求取消边界，继续明确标注由确定性自动化测试证明。
 
 ## 1. 准备本地服务与安全证据目录
 
@@ -20,10 +20,14 @@
 
 持久条目用于在停止 demo 后保留一个仍可选择的故障端点。如果当前控制台不支持这项操作，应先通过本机 Nacos 对应版本的已鉴权 API 完成注册，并记录实际使用的接口；若无法维持目录中的坏实例，暂停该步骤并标为未完成，不能用“正常注销后目录为空”代替被动健康证据。演练时同时确认 Nacos 没有把持久条目标记为不健康或禁用；否则网关会先过滤该条目。
 
-定义请求函数，Key 通过标准输入传给 curl，不进入命令行或输出：
+定义请求函数，Key 只从本地环境变量读取并通过标准输入传给 `curl --config -`，不进入命令行或输出；变量为空时直接失败，避免发送空 Key 后把 401 误记为演练结果：
 
 ```bash
 argusgate_request() {
+  if [ -z "${ARGUSGATE_LOCAL_KEY:-}" ]; then
+    printf 'ARGUSGATE_LOCAL_KEY is not set; generate it before running fault drills\n' >&2
+    return 1
+  fi
   printf 'header = "X-API-Key: %s"\n' "$ARGUSGATE_LOCAL_KEY" |
     curl --silent --show-error --config - "$@"
 }
@@ -238,3 +242,54 @@ docker inspect --format '{{.Name}} image={{.Config.Image}} created={{.Created}}'
 docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 # 仅删除已核对的本轮两个临时容器。
 ```
+
+### 任务 007.1 真实故障演练记录（2026-12-06）
+
+#### 环境版本与混合拓扑
+
+- **本地运行环境（WSL2）**：Java `17.0.21.1`、Maven `3.9.12`、Spring Boot `3.5.16`，运行两个 `demo-provider` 实例（A：`SERVER_PORT=8082`、`DEMO_NACOS_WEIGHT=5`；B：`SERVER_PORT=8083`、`DEMO_NACOS_WEIGHT=1`）与 `gateway-core`（监听 `8080`）。
+- **远端临时依赖（Tailscale 内网主机 `<tailscale-host>`）**：经用户明确确认后，在云主机临时启动独立容器：
+  - `argusgate-drill-nacos`：`nacos/nacos-server:v3.3.0`（`MODE=standalone`、`PREFER_HOST_MODE=hostname`、`NACOS_AUTH_ENABLE=true`、`JVM_XMS=256m`、`JVM_XMX=512m`、`--memory=768m`，映射 `8848`/`9848`/`18080`）。
+  - `argusgate-drill-redis`：`redis:8.12.0-alpine`（`--memory=64m`、`--save ""`、`--appendonly no`、随机 `--requirepass`，映射 `16379`）。
+- **网关关键启动参数**：`ARGUSGATE_NACOS_ENABLED=true`、`NACOS_SERVER_ADDR=<tailscale-host>:8848`、`ARGUSGATE_REDIS_ENABLED=true`、`REDIS_HOST=<tailscale-host>`、`REDIS_PORT=16379`、`ARGUSGATE_REDIS_FAILURE_MODE=FAIL_OPEN`；第一轮重试演练附加 `--argusgate.instance-health.failure-threshold=100`，第二轮健康/熔断/POST/全下线演练使用默认健康参数（`failure-threshold=3`、`ejection-duration=30s`、`max-ejection-duration=5m`）。所有密码、Token 与本地 API Key 仅通过环境变量或临时 `0600` 文件注入，不写入仓库或日志。
+- **实际使用的 Nacos 3.3.0 v3 接口**：
+  - 状态与鉴权：`GET /v3/console/server/state`、`POST /v3/auth/user/admin`、`POST /v3/auth/user/login`、`POST /nacos/v3/auth/user/login`。
+  - 配置管理：`POST /nacos/v3/admin/cs/config`、`DELETE /nacos/v3/admin/cs/config`。
+  - 持久实例与健康设置：`POST /nacos/v3/admin/ns/instance`、`GET /nacos/v3/admin/ns/instance/list`、`DELETE /nacos/v3/admin/ns/instance`、`PUT /nacos/v3/admin/ns/cluster`（将 `drill-provider` 的 `DEFAULT` 集群 `healthChecker` 设为 `{"type":"NONE"}`）、`PUT /nacos/v3/admin/ns/health/instance`（设为 `healthy=true`，避免容器内默认 TCP 探活把指向宿主机回环地址 `127.0.0.1:8082/8083` 的持久条目标为不健康；设置后等待 8 秒复查保持健康）。
+- **演练暴露并修复的真实缺陷**：Nacos 3.3.0 为临时 SDK 注册实例生成的默认 `instanceId` 格式为 `127.0.0.1#8082#DEFAULT#DEFAULT_GROUP@@demo-provider`，原有 `UpstreamInstance.SAFE_INSTANCE_ID` 正则未包含 `#` 与 `@`，导致网关过滤全部 `demo-provider` 实例并返回 `503 SERVICE_UNAVAILABLE`。已在 `UpstreamInstance.java` 将允许字符集修正为 `[A-Za-z0-9._:#@-]{1,256}`（继续拒绝空格、控制字符、`=`、`/`），补充 `UpstreamInstanceTest` 与 `NacosServiceDiscoveryClientTest` 回归测试并重新打包后，完成以下全部演练。
+
+#### 10 项必检实测结果
+
+| # | 演练项目 | 实测结果与脱敏证据 |
+|---|---|---|
+| 1 | 正常 200、容错策略加载与热更新 | 启动加载 `configVersion=1`（`source=NACOS revision=2e57d905b1f0 routeCount=4 keyCount=1`）。热更新验证：非法字段 `routes[0].resilience.unknown-field` 被拒（`currentVersion=1 reason=invalid configuration field $.routes[0].resilience at line 28, column 29`）；合法修改 `timeout-ms` `2000->2500` 升级至 `configVersion=2`（`revision=3cdf92dc8ec6`）；恢复标准演练配置升至 `configVersion=3`（`revision=2e57d905b1f0`）。双实例基线：`demo-http`（权重 5:1）6 次 GET `/api/demo/echo/dual-1..6` 全部 `200`、`upstreamAttempts=1`，命中 `127.0.0.1#8082#DEFAULT#DEFAULT_GROUP@@demo-provider` 5 次 + `127.0.0.1#8083#DEFAULT#DEFAULT_GROUP@@demo-provider` 1 次（`dual-4`, `traceId=c6964bf3-8485-4e6e-93ab-0c4a6d773aac`）；`drill-lb`（持久实例 1:1）4 次 GET `/api/drill/echo/dual-1..4` 全部 `200`、`upstreamAttempts=1`，命中 `drill-provider:DEFAULT:127.0.0.1:8082` 2 次 + `drill-provider:DEFAULT:127.0.0.1:8083` 2 次。 |
+| 2 | GET 换实例重试 | 网关阈值设为 `100`，停止 B（`8083`）并保持 `drill-provider` 两个持久条目健康。连续 12 次 GET `/api/drill/echo/retry-1..12`：**12/12 返回 `200`，0 次非 200**；尝试次数分布为 **6 次 `upstreamAttempts=1`**（奇数请求）+ **6 次 `upstreamAttempts=2`**（偶数请求，如 `retry-4` `traceId=37506b50-0b61-4337-9175-820bf808f9ba`、`retry-12` `traceId=b9c99afc-0e75-44b7-b353-933d5b90dafb`）；12 次最终 `upstreamInstance` 均为 `drill-provider:DEFAULT:127.0.0.1:8082`。 |
+| 3 | 重试只消耗 1 次限流令牌 | 在上述 `retry-1..12`（`capacity=1000`、`refill-period-ms=86400000`、`dimension=OWNER`）期间，响应头 `X-RateLimit-Remaining` 与访问日志 `rateLimitRemaining` 严格逐次减 1：`978 -> 977 -> 976 -> 975 -> 974 -> 973 -> 972 -> 971 -> 970 -> 969 -> 968 -> 967`，6 次 `upstreamAttempts=2` 的重试请求同样只扣 1 个令牌。 |
+| 4 | 连续失败 3 次被动摘除 | 重启网关恢复默认健康参数（`failure-threshold=3`、`ejection-duration=30s`、`max-ejection-duration=5m`）。预热 `warmup-1..4` 均 `200`（交替命中 `8082`/`8083`）。停止 B 后连续 24 次 GET `/api/drill/echo/health-1..24`：**24/24 返回 `200`**，最终实例均为 `8082`。其中 `health-2`、`health-4`、`health-6` 为 `upstreamAttempts=2`（`8083` 累计第 3 次连续失败）；在 `2026-12-06T22:19:30.852+08:00` 记录摘除日志 `state=ejected reason=failure_threshold nextProbeAt=2026-12-06T14:20:00.852107851Z`（+30s）；随后 `health-7..24` 共 18 次全部 `upstreamAttempts=1` 直达 `8082`（24 次合计：3 次 2 尝试、21 次 1 尝试）。 |
+| 5 | 恢复探测失败时长翻倍与恢复成功 | 保持 B 停止，等待越过 `14:20:00.852Z` 后发送 GET `/api/drill/echo/probe-fail-1`（`traceId=37e142d8-39dc-42a0-ab4d-842898b4d562`）：于 `2026-12-06T22:20:02.404+08:00` 记录 `state=ejected reason=probe_failed nextProbeAt=2026-12-06T14:21:02.404191689Z`（退避由 30s 翻倍为 60s），该请求随后切到 `8082` 成功（`upstreamAttempts=2`、`status=200`）。重新启动 B（`8083`）并等待越过 `14:21:02.404Z`，发送 GET `/api/drill/echo/probe-recover-1`（`traceId=f0fa2c23-ab8d-4b27-a236-94b4740f3c7c`）：于 `2026-12-06T22:21:03.974+08:00` 记录 `state=recovered reason=probe_succeeded nextProbeAt=-`，由 `8083` 直接返回 `200`（`upstreamAttempts=1`）；后续 `after-recover-1..4` 按 `8082`、`8083`、`8082`、`8083` 交替返回 `200`（均 `upstreamAttempts=1`）。 |
+| 6 | 静态死目标打开熔断 | 停止 B 使静态 `drill-circuit`（`http://127.0.0.1:8083`）连接失败，发送 7 次 GET `/api/circuit/echo/open-1..7`：`open-1..5` 返回 `502 BAD_GATEWAY`，每次 `upstreamAttempts=3`、`upstreamInstance=-`、`circuitState=closed`、`circuitOutcome=failure`；第 5 次后于 `2026-12-06T22:22:13.995+08:00` 记录 `circuit state changed routeId=drill-circuit from=closed to=open reason=failure_rate_threshold nextProbeAt=2026-12-06T14:22:43.995625500Z`（+30s）。`open-6`（`traceId=6a469969-2048-4e92-a492-19b9fe03ba58`）与 `open-7`（`traceId=6b7189cf-7e79-4397-9d30-b7c5c68fc14c`）均返回 `503 Service Unavailable`、`Retry-After: 30`、`X-Trace-Id` 与 `{"code":"CIRCUIT_OPEN",...}`，日志 `upstreamAttempts=0`、`circuitState=open`、`circuitOutcome=rejected`、`durationMs=1`/`0`，未延长 `nextProbeAt`。 |
+| 7 | 熔断半开恢复至关闭 | 重启 B（`8083`）并等待越过 `14:22:43.995Z`，连续发送 4 次 GET `/api/circuit/echo/recover-1..4`：于 `22:22:45.505+08:00` 记录 `from=open to=half_open reason=wait_elapsed nextProbeAt=-`；`recover-1..3` 均返回 `200`、`upstreamAttempts=1`、`circuitState=half_open`、`circuitOutcome=success`；第 3 次后于 `22:22:45.534+08:00` 记录 `from=half_open to=closed reason=probe_succeeded nextProbeAt=-`；`recover-4`（`traceId=cbef0ae4-56f5-4a7c-8d06-add09d211f9d`）返回 `200`、`upstreamAttempts=1`、`circuitState=closed`、`circuitOutcome=success`。 |
+| 8 | POST 失败只尝试一次 | 停止 B 后向无熔断的 `drill-post`（`http://127.0.0.1:8083`）发送 POST：`POST /api/post/echo/unsafe`（`traceId=2b0d9676-bb1f-4ee3-8987-916362c8e7ee`）返回 `502 BAD_GATEWAY`、`upstreamAttempts=1`；携带测试占位头 `Idempotency-Key: drill-fixed-key-001` 发送 `POST /api/post/echo/unsafe-idemp`（`traceId=bf9950fe-2873-4481-a268-30ecc04472b7`）同样返回 `502 BAD_GATEWAY`、`upstreamAttempts=1`。 |
+| 9 | 全部正常实例下线返回 503 且不计熔断 | 从本地副本暂时移除 `demo-http.resilience.circuit-breaker` 并发布（`configVersion=2`），停止 A 与 B 并确认 Nacos `demo-provider` 实例数降至 `0`：GET `/api/demo/echo/no-instances`（`traceId=935cd4c6-15ae-447d-ab32-2a5fa5d80e43`）返回 `503 SERVICE_UNAVAILABLE`、`upstreamService=demo-provider`、`upstreamInstance=-`、`upstreamAttempts=0`、`circuitState=disabled`、`circuitOutcome=not_applicable`。随后恢复 `demo-http` 熔断策略（`configVersion=3`，日志 `circuit state initialized routeId=demo-http state=closed`），在 `demo-provider` 仍为 0 实例下连续发送 6 次 GET `/api/demo/echo/no-instances-cb-1..6`（>= `minimum-calls=5`）：6/6 均返回 `503 SERVICE_UNAVAILABLE`、`upstreamAttempts=0`、`circuitState=closed`、`circuitOutcome=not_applicable`，熔断器始终保持 `closed` 未打开。 |
+| 10 | 演练后清理 | 通过 Nacos v3 DELETE 接口删除 `drill-provider` 两个持久实例（`8082`/`8083`）与 `argusgate-gateway.json` 配置（均返回 200）；停止本机全部 `gateway-core` 与 `demo-provider` 进程（`8080`/`8082`/`8083` 端口释放），删除本机临时演练目录；经 `docker inspect` 核对后仅删除远端 `argusgate-drill-nacos` 与 `argusgate-drill-redis`（`docker rm -f -v`）及远端临时目录，确认演练端口释放、原有 10 个业务容器与数据卷未受影响。 |
+
+#### 脱敏关键事件日志摘录
+
+```text
+2026-12-06T22:17:13.601+08:00 ... config update succeeded oldVersion=0 newVersion=1 configVersion=1 source=NACOS revision=2e57d905b1f0 routeCount=4 keyCount=1
+2026-12-06T22:17:18.790+08:00 ... config update failed currentVersion=1 sourceRevision=9d6b6c9c411d reason=invalid configuration field $.routes[0].resilience at line 28, column 29
+2026-12-06T22:19:30.852+08:00 ... instance health changed service=drill-provider instanceId=drill-provider:DEFAULT:127.0.0.1:8083 state=ejected reason=failure_threshold nextProbeAt=2026-12-06T14:20:00.852107851Z
+2026-12-06T22:20:02.404+08:00 ... instance health changed service=drill-provider instanceId=drill-provider:DEFAULT:127.0.0.1:8083 state=ejected reason=probe_failed nextProbeAt=2026-12-06T14:21:02.404191689Z
+2026-12-06T22:21:03.974+08:00 ... instance health changed service=drill-provider instanceId=drill-provider:DEFAULT:127.0.0.1:8083 state=recovered reason=probe_succeeded nextProbeAt=-
+2026-12-06T22:22:13.995+08:00 ... circuit state changed routeId=drill-circuit from=closed to=open reason=failure_rate_threshold nextProbeAt=2026-12-06T14:22:43.995625500Z
+2026-12-06T22:22:45.505+08:00 ... circuit state changed routeId=drill-circuit from=open to=half_open reason=wait_elapsed nextProbeAt=-
+2026-12-06T22:22:45.534+08:00 ... circuit state changed routeId=drill-circuit from=half_open to=closed reason=probe_succeeded nextProbeAt=-
+```
+
+#### 验证边界与自动化补充
+
+- 本轮手动演练以串行采样验证了真实 Nacos 3.3.0、Redis 8.12.0、双实例与静态目标的端到端链路；以下高并发或受控慢响应边界继续由确定性自动化测试（`mvn test` 全模块 **847** 项通过，0 失败、0 错误、0 跳过，不依赖外部容器或固定端口）提供时序证据，不混写为手动实测：
+  - 半开并发许可超额返回 `503 CIRCUIT_OPEN` 与固定 `Retry-After: 1`；
+  - 单次慢响应触发 `504 GATEWAY_TIMEOUT` 及总时限硬上限截断；
+  - 同一实例并发到期时仅允许单个在途恢复探测、单个逻辑请求最多承担一次探测；
+  - 客户端取消与上游完成竞态下的单次结算权、迟到结果隔离、以及热更新期间在途策略固定。

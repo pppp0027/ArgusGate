@@ -55,38 +55,49 @@ public final class GatewayRequestProcessor {
 
     /**
      * Single request boundary: the final response, however it was produced, receives the
-     * rate-limit headers of the decision already made for this request.
+     * rate-limit headers of the decision already made for this request. The context monitor
+     * only guards settlement/cancellation ownership; completion and cancellation propagation
+     * always execute outside the monitor.
      */
     private CompletableFuture<GatewayResponse> execute(RequestContext context) {
         CompletableFuture<GatewayResponse> stage = chain.execute(context);
-        CompletableFuture<GatewayResponse> output = new CompletableFuture<>() {
+        final class RequestFuture extends CompletableFuture<GatewayResponse> {
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
                 synchronized (context) {
-                    if (isDone()) {
+                    if (isDone() || context.settled()) {
                         return isCancelled();
                     }
-                    context.markCancelled();
-                    return super.cancel(mayInterruptIfRunning);
+                    context.claimCancel();
                 }
+                if (!stage.isDone()) {
+                    stage.cancel(mayInterruptIfRunning);
+                }
+                return super.cancel(mayInterruptIfRunning);
             }
-        };
+
+            boolean finishCancel() {
+                return super.cancel(false);
+            }
+        }
+        RequestFuture output = new RequestFuture();
         stage.whenComplete((response, failure) -> {
+            boolean cancelOutcome;
             synchronized (context) {
-                if (failure != null) {
-                    if (GatewayErrors.unwrap(failure) instanceof CancellationException) {
-                        output.cancel(false);
-                    } else {
-                        output.completeExceptionally(failure);
-                    }
-                    return;
+                if (context.cancelled() || (failure != null && GatewayErrors.unwrap(failure) instanceof CancellationException)) {
+                    context.claimCancel();
+                    cancelOutcome = true;
+                } else {
+                    context.claimSettlement();
+                    cancelOutcome = false;
                 }
-                output.complete(withRateLimitHeaders(context, response));
             }
-        });
-        output.whenComplete((response, failure) -> {
-            if (output.isCancelled() && !stage.isDone()) {
-                stage.cancel(true);
+            if (cancelOutcome) {
+                output.finishCancel();
+            } else if (failure != null) {
+                output.completeExceptionally(failure);
+            } else {
+                output.complete(withRateLimitHeaders(context, response));
             }
         });
         return output;
