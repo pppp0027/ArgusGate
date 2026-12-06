@@ -11,6 +11,7 @@ import java.util.concurrent.TimeoutException;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.ratelimit.RateLimitHeaders;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
 
@@ -28,6 +29,8 @@ public final class GatewayErrors {
             GatewayResponse response = response(context, exception.code());
             Map<String, List<String>> headers = new LinkedHashMap<>(response.headers());
             exception.headers().forEach((name, value) -> headers.put(name, List.of(value)));
+            // The current decision wins over any same-named headers the error itself carries.
+            RateLimitHeaders.replaceIn(headers, context.rateLimitResponseHeaders());
             return new GatewayResponse(response.status(), headers, response.body());
         }
         GatewayErrorCode code = GatewayErrorCode.INTERNAL_ERROR;
@@ -54,6 +57,7 @@ public final class GatewayErrors {
             if (code == GatewayErrorCode.UNAUTHORIZED) {
                 headers.put("WWW-Authenticate", List.of("ApiKey realm=\"ArgusGate\""));
             }
+            RateLimitHeaders.replaceIn(headers, context.rateLimitResponseHeaders());
             return new GatewayResponse(code.status(), headers, body);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Cannot serialize gateway error", exception);

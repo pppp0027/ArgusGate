@@ -34,7 +34,7 @@ argusgate:
     connect-timeout: 2s
     command-timeout: 200ms
     max-in-flight: 256
-    failure-mode: FAIL_OPEN
+    failure-mode: ${ARGUSGATE_REDIS_FAILURE_MODE:FAIL_OPEN}
   routes:
     - route-id: demo-http
       path-pattern: /api/demo/**

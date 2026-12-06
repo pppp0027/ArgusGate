@@ -2,10 +2,8 @@ package com.pppp.argusgate.core.ratelimit;
 
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 
@@ -22,9 +20,6 @@ import com.pppp.argusgate.model.route.RateLimitPolicy;
  * filter never builds Redis keys or executes scripts itself; those stay behind the checker.
  */
 public final class RateLimitFilter implements GatewayFilter {
-
-    private static final Set<String> RATE_LIMIT_HEADERS = Set.of(
-            "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset");
 
     private final RateLimitChecker checker;
     private final RateLimitDimensionResolver resolver = new RateLimitDimensionResolver();
@@ -91,6 +86,9 @@ public final class RateLimitFilter implements GatewayFilter {
             }
             context.rateLimitOutcome(RateLimitOutcome.ALLOWED);
             context.rateLimitRemaining(decision.remainingTokens());
+            Map<String, String> rateLimitHeaders = headers(policy, decision);
+            // Errors mapped outside this filter still render these headers through GatewayErrors.
+            context.rateLimitResponseHeaders(rateLimitHeaders);
             CompletableFuture<GatewayResponse> downstream;
             try {
                 downstream = chain.next();
@@ -108,7 +106,7 @@ public final class RateLimitFilter implements GatewayFilter {
                 } else if (response == null) {
                     output.completeExceptionally(new IllegalStateException("terminal returned no response"));
                 } else {
-                    output.complete(withHeaders(response, policy, decision));
+                    output.complete(withHeaders(response, rateLimitHeaders));
                 }
             });
         });
@@ -164,17 +162,9 @@ public final class RateLimitFilter implements GatewayFilter {
         return headers;
     }
 
-    private static GatewayResponse withHeaders(GatewayResponse response, RateLimitPolicy policy,
-                                               RateLimitDecision decision) {
-        Map<String, List<String>> headers = new LinkedHashMap<>();
-        response.headers().forEach((name, values) -> {
-            if (!RATE_LIMIT_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {
-                headers.put(name, values);
-            }
-        });
-        headers.put("X-RateLimit-Limit", List.of(Integer.toString(policy.capacity())));
-        headers.put("X-RateLimit-Remaining", List.of(Long.toString(Math.max(0, decision.remainingTokens()))));
-        headers.put("X-RateLimit-Reset", List.of(Long.toString(decision.resetEpochSecond())));
+    private static GatewayResponse withHeaders(GatewayResponse response, Map<String, String> rateLimitHeaders) {
+        Map<String, List<String>> headers = new LinkedHashMap<>(response.headers());
+        RateLimitHeaders.replaceIn(headers, rateLimitHeaders);
         return new GatewayResponse(response.status(), headers, response.body());
     }
 
