@@ -79,15 +79,17 @@ public final class RateLimitFilter implements GatewayFilter {
             if (!decision.allowed()) {
                 context.rateLimitOutcome(RateLimitOutcome.REJECTED);
                 context.rateLimitRemaining(decision.remainingTokens());
-                Map<String, String> headers = headers(policy, decision);
-                headers.put("Retry-After", Long.toString(retrySeconds(decision.retryAfterMillis())));
-                output.completeExceptionally(new GatewayException(GatewayErrorCode.RATE_LIMITED, headers));
+                Map<String, String> rateLimitHeaders = headers(policy, decision);
+                context.rateLimitResponseHeaders(rateLimitHeaders);
+                Map<String, String> errorHeaders = new LinkedHashMap<>(rateLimitHeaders);
+                errorHeaders.put("Retry-After", Long.toString(retrySeconds(decision.retryAfterMillis())));
+                output.completeExceptionally(new GatewayException(GatewayErrorCode.RATE_LIMITED, errorHeaders));
                 return;
             }
             context.rateLimitOutcome(RateLimitOutcome.ALLOWED);
             context.rateLimitRemaining(decision.remainingTokens());
             Map<String, String> rateLimitHeaders = headers(policy, decision);
-            // Errors mapped outside this filter still render these headers through GatewayErrors.
+            // Errors mapped outside this filter receive these headers at the request boundary.
             context.rateLimitResponseHeaders(rateLimitHeaders);
             CompletableFuture<GatewayResponse> downstream;
             try {
