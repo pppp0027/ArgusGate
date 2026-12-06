@@ -22,6 +22,7 @@ import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
@@ -43,11 +44,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class GatewayHttpHandlerTest {
 
-    private final GatewayRequestProcessor service = new GatewayRequestProcessor(
+    private final GatewayRequestProcessor service = GatewayTestProcessors.create(
             new GatewayConfigStore(new GatewayConfigCandidate(List.of(new Route("known", "/known", Set.of("GET"),
                     URI.create("http://localhost"), 0, AuthPolicy.NONE)), List.of()), Clock.systemUTC()),
             List.of(new AccessLogFilter(), new RouteFilter()),
             new HttpUpstreamInvoker(HttpClient.newHttpClient(), java.time.Duration.ofSeconds(1), new HttpHeaderPolicy()),
+            java.time.Duration.ofSeconds(1),
             new GatewayErrors(new ObjectMapper()));
 
     @Test
@@ -130,12 +132,13 @@ class GatewayHttpHandlerTest {
         GatewayConfigStore store = new GatewayConfigStore(candidate, Clock.systemUTC());
         CompletableFuture<Void> resume = new CompletableFuture<>();
         AtomicReference<RequestContext> pinned = new AtomicReference<>();
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
+        GatewayRequestProcessor processor = GatewayTestProcessors.create(store,
                 List.of(new AccessLogFilter(), (context, next) -> {
                     pinned.set(context);
                     return resume.thenCompose(ignored -> next.next());
                 }, new RouteFilter()),
                 new HttpUpstreamInvoker(HttpClient.newHttpClient(), java.time.Duration.ofSeconds(1), new HttpHeaderPolicy()),
+                java.time.Duration.ofSeconds(1),
                 new GatewayErrors(new ObjectMapper()));
         Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
         ListAppender<ILoggingEvent> logs = new ListAppender<>();

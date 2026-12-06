@@ -14,8 +14,7 @@ import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.FilterChain;
 import com.pppp.argusgate.core.filter.GatewayFilter;
-import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
-import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.ratelimit.RateLimitHeaders;
 
 public final class GatewayRequestProcessor {
@@ -25,18 +24,10 @@ public final class GatewayRequestProcessor {
     private final GatewayErrors errors;
 
     public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
-                                   HttpUpstreamInvoker invoker, GatewayErrors errors) {
-        this(configStore, filters, invoker, errors, new UpstreamTargetResolver(null));
-    }
-
-    public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
-                                   HttpUpstreamInvoker invoker, GatewayErrors errors,
-                                   UpstreamTargetResolver resolver) {
+                                   ResilientUpstreamExecutor executor, GatewayErrors errors) {
         this.configStore = configStore;
         this.errors = errors;
-        this.chain = new FilterChain(filters,
-                context -> invoker.invoke(context.routeMatch(), context.request(), context.identity(),
-                        resolver.resolve(context.routeMatch().route(), context)), errors);
+        this.chain = new FilterChain(filters, executor::execute, errors);
     }
 
     public CompletableFuture<GatewayResponse> process(GatewayRequest request) {
@@ -68,17 +59,30 @@ public final class GatewayRequestProcessor {
      */
     private CompletableFuture<GatewayResponse> execute(RequestContext context) {
         CompletableFuture<GatewayResponse> stage = chain.execute(context);
-        CompletableFuture<GatewayResponse> output = new CompletableFuture<>();
-        stage.whenComplete((response, failure) -> {
-            if (failure != null) {
-                if (GatewayErrors.unwrap(failure) instanceof CancellationException) {
-                    output.cancel(false);
-                } else {
-                    output.completeExceptionally(failure);
+        CompletableFuture<GatewayResponse> output = new CompletableFuture<>() {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                synchronized (context) {
+                    if (isDone()) {
+                        return isCancelled();
+                    }
+                    context.markCancelled();
+                    return super.cancel(mayInterruptIfRunning);
                 }
-                return;
             }
-            output.complete(withRateLimitHeaders(context, response));
+        };
+        stage.whenComplete((response, failure) -> {
+            synchronized (context) {
+                if (failure != null) {
+                    if (GatewayErrors.unwrap(failure) instanceof CancellationException) {
+                        output.cancel(false);
+                    } else {
+                        output.completeExceptionally(failure);
+                    }
+                    return;
+                }
+                output.complete(withRateLimitHeaders(context, response));
+            }
         });
         output.whenComplete((response, failure) -> {
             if (output.isCancelled() && !stage.isDone()) {

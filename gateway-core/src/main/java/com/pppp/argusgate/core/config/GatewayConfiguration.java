@@ -12,12 +12,16 @@ import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.config.nacos.NacosConfigSource;
 import com.pppp.argusgate.core.config.nacos.NacosGatewayConfiguration;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
 import com.pppp.argusgate.core.ratelimit.RateLimitFilter;
 import com.pppp.argusgate.core.ratelimit.redis.RedisRateLimitConfiguration;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.resilience.BackoffCalculator;
+import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
+import com.pppp.argusgate.core.resilience.ExecutorDelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.server.NettyHttpServer;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,6 +29,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.ConfigurableEnvironment;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(GatewayProperties.class)
@@ -37,13 +42,45 @@ public class GatewayConfiguration {
     }
 
     @Bean
-    ServiceDirectory serviceDirectory() {
-        return new ServiceDirectory();
+    ServiceDirectory serviceDirectory(GatewayProperties properties, Clock authClock) {
+        return new ServiceDirectory(properties.toInstanceHealthSettings(), authClock);
+    }
+
+    @Bean
+    CircuitBreakerRegistry circuitBreakerRegistry(GatewayConfigStore configStore) {
+        CircuitBreakerRegistry registry = new CircuitBreakerRegistry();
+        configStore.onReconcile(registry::reconcile);
+        return registry;
+    }
+
+    @Bean(destroyMethod = "close")
+    ExecutorDelayScheduler retryDelayScheduler() {
+        return new ExecutorDelayScheduler();
+    }
+
+    @Bean
+    UpstreamTargetResolver upstreamTargetResolver(ServiceDirectory directory) {
+        return new UpstreamTargetResolver(directory);
+    }
+
+    @Bean
+    ResilientUpstreamExecutor resilientUpstreamExecutor(HttpUpstreamInvoker invoker,
+                                                         UpstreamTargetResolver resolver,
+                                                         ServiceDirectory directory,
+                                                         CircuitBreakerRegistry circuits,
+                                                         ExecutorDelayScheduler delays,
+                                                         GatewayProperties properties,
+                                                         Clock authClock) {
+        return new ResilientUpstreamExecutor(invoker, resolver, directory, circuits, delays,
+                properties.getUpstream().getResponseTimeout(), authClock,
+                System::nanoTime, new BackoffCalculator(() -> java.util.concurrent.ThreadLocalRandom.current().nextDouble()));
     }
 
     @Bean
     GatewayConfigStore gatewayConfigStore(GatewayProperties properties, Clock authClock,
+                                          ConfigurableEnvironment environment,
                                           ObjectProvider<NacosConfigSource> nacosSource) {
+        GatewayRouteYamlValidator.validate(environment);
         properties.validateStartup();
         boolean rateLimitEnabled = properties.getRedis().isEnabled();
         NacosConfigSource source = nacosSource.getIfAvailable();
@@ -66,12 +103,11 @@ public class GatewayConfiguration {
 
     @Bean
     GatewayRequestProcessor gatewayRequestProcessor(GatewayProperties properties, GatewayConfigStore configStore,
-                                                    HttpUpstreamInvoker invoker, ServiceDirectory directory,
+                                                    ResilientUpstreamExecutor executor,
                                                     RateLimitChecker rateLimitChecker) {
         return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(), new RouteFilter(),
                 new ApiKeyFilter(), new RateLimitFilter(rateLimitChecker, properties.getRedis().isEnabled(),
-                        properties.getRedis().resolveFailureMode())), invoker, new GatewayErrors(new ObjectMapper()),
-                new UpstreamTargetResolver(directory));
+                        properties.getRedis().resolveFailureMode())), executor, new GatewayErrors(new ObjectMapper()));
     }
 
     @Bean

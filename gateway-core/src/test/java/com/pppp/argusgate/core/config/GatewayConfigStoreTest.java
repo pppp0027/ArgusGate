@@ -78,6 +78,40 @@ class GatewayConfigStoreTest {
     }
 
     @Test
+    void slowPublicationObserverDoesNotBlockRequestsReadingTheCommittedSnapshot() throws Exception {
+        GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        store.onPublish(snapshot -> {
+            if (snapshot.version() == 2) {
+                entered.countDown();
+                try {
+                    if (!resume.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("publication observer was not released");
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(exception);
+                }
+            }
+        });
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> publication = threads.submit(() -> store.update(candidate("new")));
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            GatewayConfigSnapshot visible = threads.submit(store::current).get(1, TimeUnit.SECONDS);
+            assertThat(visible.version()).isEqualTo(2);
+            assertSnapshot(visible, "new");
+            resume.countDown();
+            publication.get(2, TimeUnit.SECONDS);
+        } finally {
+            resume.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
     void disabledDiscoveryRejectsLbUpdateWithoutChangingTheSnapshot() {
         GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK, false, null);
         GatewayConfigSnapshot previous = store.current();

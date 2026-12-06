@@ -1,0 +1,5 @@
+org.springframework.boot.env.PropertySourceLoader=\
+com.pppp.argusgate.core.config.GatewayYamlPropertySourceLoader
+
+org.springframework.boot.env.EnvironmentPostProcessor=\
+com.pppp.argusgate.core.config.GatewayRouteEnvironmentPostProcessor

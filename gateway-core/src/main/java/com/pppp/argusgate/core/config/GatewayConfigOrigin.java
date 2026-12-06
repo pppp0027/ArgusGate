@@ -48,6 +48,34 @@ public record GatewayConfigOrigin(String source, String revision) {
                 field(digest, rateLimit.refillPeriod().toString());
                 field(digest, rateLimit.dimension().name());
             }
+            var resilience = route.resiliencePolicy();
+            if (resilience == null) {
+                field(digest, "resilience:none");
+            } else {
+                field(digest, "resilience:present");
+                field(digest, resilience.timeout() == null ? "timeout:none"
+                        : "timeout:" + resilience.timeout());
+                var retry = resilience.retry();
+                if (retry == null) {
+                    field(digest, "retry:none");
+                } else {
+                    field(digest, "retry:present");
+                    field(digest, Integer.toString(retry.maxAttempts()));
+                    field(digest, retry.initialBackoff().toString());
+                    field(digest, retry.maxBackoff().toString());
+                }
+                var circuit = resilience.circuitBreaker();
+                if (circuit == null) {
+                    field(digest, "circuit-breaker:none");
+                } else {
+                    field(digest, "circuit-breaker:present");
+                    field(digest, Integer.toString(circuit.slidingWindowSize()));
+                    field(digest, Integer.toString(circuit.minimumCalls()));
+                    field(digest, Integer.toString(circuit.failureRateThreshold()));
+                    field(digest, circuit.waitDurationInOpenState().toString());
+                    field(digest, Integer.toString(circuit.permittedCallsInHalfOpen()));
+                }
+            }
         }
         field(digest, Integer.toString(candidate.apiKeys().size()));
         for (var key : candidate.apiKeys()) {

@@ -16,6 +16,8 @@
 | `argusgate.upstream.connect-timeout`、`response-timeout` | 否 | 修改启动配置并重启 |
 | `argusgate.nacos.*` | 否 | 修改启动配置并重启 |
 | `argusgate.redis.*`、`failure-mode` | 否 | 修改启动配置并重启；路由限流策略随完整配置热更新 |
+| 路由 `resilience` | 是 | 随全部路由与 Key 原子发布；在途请求的超时/重试固定旧快照，熔断共享状态使用当前已发布策略 |
+| `argusgate.instance-health.*` | 否 | 修改启动配置并重启，不从 Nacos JSON 热更新 |
 
 静态模式下的进程内入口为 `GatewayConfigStore.update(GatewayConfigCandidate)`，接收结构化的全部路由与全部 Key，不解析 YAML/JSON、不合并增量。领域模型校验单项字段，编译器统一校验路由冲突、重复标识和路由权限引用。调用方原始列表在构造候选后或提交后被修改，不会影响已发布快照。
 
@@ -41,9 +43,31 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `connect-timeout` | Duration | `2s` | 建立上游连接的超时时间；连接超时返回 `502 BAD_GATEWAY` |
-| `response-timeout` | Duration | `3s` | 从发起请求到完整接收响应体的总时限，超时返回 `504 GATEWAY_TIMEOUT` |
+| `response-timeout` | Duration | `3s` | 未声明路由 `resilience.timeout` 时的单次完整响应时限，超时返回 `504 GATEWAY_TIMEOUT` |
 
-两个超时都必须至少为 `1ms`。
+两个超时都必须至少为 `1ms`。`connect-timeout` 继续控制 TCP 连接建立；路由超时不替换它。响应时限覆盖响应头和完整响应体，不以收到响应头为完成。
+
+## argusgate.instance-health
+
+只适用于 `lb://` 实例，始终执行被动健康判断，不要求路由声明 `resilience`。以下参数为启动配置；整块或单个字段省略时使用相应默认值，默认 `application.yml` 显式列出此块。
+
+| 配置项 | 类型 | 默认值 | 范围 / 说明 |
+|---|---|---|---|
+| `failure-threshold` | int | `3` | `1`～`100`，达到连续失败次数后摘除 |
+| `ejection-duration` | Duration | `30s` | `100ms`～`10m`，首次摘除时长 |
+| `max-ejection-duration` | Duration | `5m` | 不小于 `ejection-duration` 且不超过 `1h`，失败恢复探测的指数摘除上限 |
+
+```yaml
+argusgate:
+  instance-health:
+    failure-threshold: 3
+    ejection-duration: 30s
+    max-ejection-duration: 5m
+```
+
+每次真实尝试分别记结果：连接失败、连接超时、响应超时、任意上游 5xx 为失败；状态码小于 500 为成功，并清零连续失败。客户端取消不记失败，并释放恢复探测许可。Nacos 的 `healthy=false`、`enabled=false` 实例仍先由目录过滤。
+
+摘除期间实例不参与轮询。到期后优先用一个真实请求探测最早到期的实例；单个实例同时只允许一个探测，探测选择不推进正常平滑加权轮询。探测成功恢复并清零失败和摘除退避，失败后摘除时长翻倍并封顶。其他请求选择其余可用实例；没有可选实例返回 `503 SERVICE_UNAVAILABLE`。状态键包含服务名、实例 ID、scheme、host、port；目录删除时清理状态，同一端点重新加入从新状态开始。没有主动探活流量，低流量时要等真实请求才能发现恢复。
 
 ## argusgate.redis
 
@@ -103,6 +127,7 @@ Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，
 | `strip-prefix` | int | 否（默认 `0`） | 转发前移除的路径段数，必须非负且不超过路径模式字面部分的段数 |
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
+| `resilience` | object | 否 | 路由容错策略；至少包含 `timeout`、`retry`、`circuit-breaker` 之一，不接受空对象 |
 
 同一路径模式的方法集合不得重叠，方法按大写归一化后比较。例如两条 `/api/demo/**` 路由分别允许 GET 和 POST 可以共存；都允许 GET 则拒绝配置。精确路径与前缀模式、不同长度前缀可按优先级共存。`strip-prefix` 上限示例：`/api/demo/**` 为 `2`，`/**` 和 `/` 为 `0`。
 
@@ -115,7 +140,7 @@ Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，
 - `NONE` 路由允许公开访问，即使客户端提交了无效 Key，也不据此建立身份。
 - `API_KEY` 路由要求凭据有效且该路由 ID 在凭据的 `allowed-routes` 中。
 
-`lb://` 服务名只允许字母、数字、点、下划线或连字符，不允许端口、用户信息、查询参数和片段；可选基础路径必须以 `/` 开头。静态目标与 `lb://` 目标都不能携带用户名密码或查询参数。请求转发前先按路由 `strip-prefix` 改写路径，再与服务目标的基础路径拼接；每次请求按服务目录选择实例，服务名和实例稳定标识写入访问日志。目录为空或没有可选中实例时返回 `503 SERVICE_UNAVAILABLE`；已经选中实例后的连接失败仍为 `502`、响应超时仍为 `504`，不会因为目录中还有其他实例而自动重试。
+`lb://` 服务名只允许字母、数字、点、下划线或连字符，不允许端口、用户信息、查询参数和片段；可选基础路径必须以 `/` 开头。静态目标与 `lb://` 目标都不能携带用户名密码或查询参数。请求转发前先按路由 `strip-prefix` 改写路径，再与服务目标的基础路径拼接；每次请求按服务目录选择实例，服务名和实例稳定标识写入访问日志。首次尝试前目录为空或没有可选实例时返回 `503 SERVICE_UNAVAILABLE`；连接失败映射为 `502`、响应超时映射为 `504`。是否重试由路由策略、方法与失败类别共同决定；重试找不到未尝试实例时保留最后一次失败结果，不改写为无实例 503。
 
 从任务 002 升级时，每条已有路由必须补充 `auth-policy`；配置不再兼容省略该字段的旧格式。
 
@@ -142,6 +167,93 @@ YAML 使用时长字符串，Nacos JSON 使用整数毫秒字段 `refill-period-
 `API_KEY` 和 `OWNER` 只能用于 `auth-policy: API_KEY` 的路由；公开路由使用这两种维度会在配置编译阶段被拒绝，不会等到请求到达才发现没有身份。
 
 限流策略属于完整配置候选和运行时快照。静态来源修订摘要包含策略字段；Nacos 来源继续使用完整内容摘要。热更新只影响后续请求，在途请求继续使用进入处理器时的旧快照。策略热更新后的现有令牌先按新容量截断；容量或补充速率变化不会把新速率追溯应用到策略变更前的 elapsed 时间。维度变化会形成新桶；只改容量或补充速率不换 Key、不清零已有令牌。Redis Key 不包含配置版本。
+
+### 路由 resilience 策略
+
+`resilience` 缺失时：单次尝试使用全局 `argusgate.upstream.response-timeout`、只调用一次、不启用熔断；`lb://` 被动健康仍生效。三个子项独立可选，`retry` 或 `circuit-breaker` 出现时其内部字段全部必填，没有隐含默认值。
+
+| YAML 字段（相对于 `resilience`） | Nacos JSON 字段 | 类型 | 范围 / 缺省行为 |
+|---|---|---|---|
+| `timeout` | `timeout-ms` | Duration / 整数毫秒 | `10ms`～`30s`（JSON `10`～`30000`）；省略使用全局响应超时 |
+| `retry.max-attempts` | 同名 | int | `1`～`3`，包含第一次调用；省略整个 `retry` 表示一次 |
+| `retry.initial-backoff` | `retry.initial-backoff-ms` | Duration / 整数毫秒 | `0`～`5s`（JSON `0`～`5000`） |
+| `retry.max-backoff` | `retry.max-backoff-ms` | Duration / 整数毫秒 | `0`～`10s`（JSON `0`～`10000`），不得小于 initial |
+| `circuit-breaker.sliding-window-size` | 同名 | int | `5`～`1000`，最近逻辑请求的计数窗口 |
+| `circuit-breaker.minimum-calls` | 同名 | int | `1`～`sliding-window-size` |
+| `circuit-breaker.failure-rate-threshold` | 同名 | int | `1`～`100` 的整数百分比，达到或超过即打开 |
+| `circuit-breaker.wait-duration-in-open-state` | `circuit-breaker.wait-duration-in-open-state-ms` | Duration / 整数毫秒 | `100ms`～`10m`（JSON `100`～`600000`） |
+| `circuit-breaker.permitted-calls-in-half-open` | 同名 | int | `1`～`20`，半开探测逻辑请求许可数 |
+
+以下 YAML 是演练路由片段；完整启动配置仍需提供相应 Key。静态模式可把 `upstream-uri` 换成 `http://127.0.0.1:8082`，`lb://` 要求启用 Nacos。
+
+```yaml
+argusgate:
+  routes:
+    - route-id: demo-http
+      path-pattern: /api/demo/**
+      methods: [GET, POST]
+      upstream-uri: lb://demo-provider
+      strip-prefix: 2
+      auth-policy: API_KEY
+      resilience:
+        timeout: 2s
+        retry:
+          max-attempts: 3
+          initial-backoff: 50ms
+          max-backoff: 500ms
+        circuit-breaker:
+          sliding-window-size: 20
+          minimum-calls: 10
+          failure-rate-threshold: 50
+          wait-duration-in-open-state: 30s
+          permitted-calls-in-half-open: 3
+```
+
+同一路由的 Nacos JSON 片段如下，必须放入完整配置的 `routes` 数组发布：
+
+```json
+{
+  "route-id": "demo-http",
+  "path-pattern": "/api/demo/**",
+  "methods": ["GET", "POST"],
+  "upstream-uri": "lb://demo-provider",
+  "strip-prefix": 2,
+  "auth-policy": "API_KEY",
+  "resilience": {
+    "timeout-ms": 2000,
+    "retry": {
+      "max-attempts": 3,
+      "initial-backoff-ms": 50,
+      "max-backoff-ms": 500
+    },
+    "circuit-breaker": {
+      "sliding-window-size": 20,
+      "minimum-calls": 10,
+      "failure-rate-threshold": 50,
+      "wait-duration-in-open-state-ms": 30000,
+      "permitted-calls-in-half-open": 3
+    }
+  }
+}
+```
+
+YAML 的定向严格绑定只覆盖 `argusgate.routes` 列表及其嵌套对象，不把整个应用改成严格模式。路由与容错字段只接受本文的 kebab-case 规范名；未知字段、重复字段、缺失必填字段、类型错误、越界和空策略对象都拒绝，`maxAttempts`、`max_attempts` 等 relaxed binding 字段别名也拒绝。嵌套写法、`argusgate.routes` 点分列表写法和 `argusgate.routes[0].resilience.retry.max-attempts` 完全平铺写法遵循相同类型与对象规则；整数不能写成带引号的 `'3'`，但允许使用解析后为合法整数的 Spring `${...}` 占位符。YAML anchor/alias 与 merge 继续支持，其他配置的 relaxed binding 保持原有行为。Nacos JSON 对嵌套对象执行相同严格校验；错误仅报告字段位置与安全原因。
+
+真实启动在 Spring ConfigData 加载之后、配置属性绑定之前检查生效路由列表，遵循 Spring 的 profile 激活、文档优先级与列表整体替换规则；未激活或被高优先级路由列表覆盖的文档不会解析其路由占位符。所有 YAML 文档仍须满足 Spring 加载器的语法与重复键要求，即使文档未激活。YAML 加载阶段的错误仅保留安全原因与行列位置，不输出 SnakeYAML 原文片段或底层异常；路由整数类型错误和溢出在绑定前安全拒绝，不回显配置原值。
+
+策略随完整候选原子发布，静态来源修订摘要包含容错字段，Nacos 摘要仍覆盖完整内容；`schemaVersion` 保持 `1`。请求超时与重试使用进入处理器时固定的快照。默认 `application.yml` 的 demo 路由与 `deploy/nacos/argusgate-gateway.json` 主示例均不加入 `resilience`。
+
+### 超时、重试与熔断的运行语义
+
+- 重试只允许 `GET`、`HEAD`、`OPTIONS`，且失败必须是连接失败/连接超时、响应超时或上游 `502`、`503`、`504`。其他 4xx/5xx（包括 `500`）、网关内部错误、无实例、熔断拒绝、路由/鉴权/限流失败和客户端取消均不重试。`POST`、`PUT`、`PATCH`、`DELETE` 及其他方法一律不自动重试，`Idempotency-Key` 不放宽此限制；字节能重发不代表业务能安全执行两次。
+- 第 `i` 次重试前的基础退避为 `base_i = min(initial-backoff × 2^(i-1), max-backoff)`；实际使用等抖动，在 `[base_i / 2, base_i]` 内均匀取值，base 为 0 时等待为 0。
+- 总时限从终端容错编排开始，以单调时钟计算，不含路由、鉴权和限流耗时：`timeout × max-attempts + Σ base_i`。例如 `2s`、3 次、50ms/500ms 的上界为 `6.15s`；不会把每次等待都按 `max-backoff` 重复放大。单次时限取 timeout 与剩余预算的较小值，退避计入预算；不足以退避并开始下一次尝试时返回最后一次失败。
+- 静态目标重试同一地址；`lb://` 重试排除本次已尝试实例，从其余未摘除实例选择，恢复探测按实例健康规则优先。没有新实例时停止并返回最后一次失败。只返回最终响应，不拼接中间失败，也不暴露实例列表。
+- 每次尝试重建 HTTP 请求，保留同一请求体、可信身份及 `X-Trace-Id`；鉴权和限流在终端前仅执行一次，重试不重复消耗令牌。超时取消当前 exchange，迟到响应不能覆盖已返回结果。客户端取消会停止当前调用及退避、不再重试、不计下游失败。
+- 熔断按 `routeId` 隔离，每个逻辑请求最多记录一次：最终状态 `<500` 为成功（包括 4xx），最终 5xx、连接失败或响应超时为失败；取消、无实例、熔断拒绝、路由/鉴权/限流及内部配置错误不记录。中间重试失败只进入实例健康判断。
+- 关闭状态保留最近窗口样本，达到最小样本数且失败率达到阈值时打开。打开时不选实例、不调用上游，返回 `503 CIRCUIT_OPEN`；`Retry-After` 是剩余打开秒数向上取整，至少为 1。拒绝不延长打开时间，也不计入窗口。
+- 打开等待到期，由下一请求触发半开；最多放入配置许可数的逻辑探测请求。任一失败立即重新打开并重新计时，达到许可数的成功后关闭且清空窗口；超额拒绝仍为 `CIRCUIT_OPEN`，`Retry-After: 1` 只表示最小间隔。取消释放许可且不计结果；旧代次结果不改变新状态。
+- 同一 `routeId` 热更新保留熔断状态与窗口，准入、记录和转换按当前已发布策略判断；窗口缩小时只保留最新样本。删除路由或禁用熔断会清理状态，在途迟到结果丢弃；再次启用从关闭开始。未经过熔断准入的旧请求不补记结果。熔断和健康状态都只在本进程维护，不写入 Redis 或 Nacos。
 
 ## argusgate.api-keys
 
@@ -227,7 +339,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 - 未知字段、重复字段、类型错误、尾随内容、空内容、超过大小上限、重复路由 ID、重复 Key 哈希和非法权限引用都会被拒绝。
 - 拒绝信息包含 JSON 路径（如 `$.routes[0].upstream-uri`）和安全原因，不回显完整配置、Key 哈希或凭据。
 - Nacos 内容是唯一候选来源，不做 YAML 与 JSON 的字段合并；每次发布都必须是完整配置。
-- `schemaVersion` 保持为 `1`；`rate-limit` 是可选新增字段，旧 JSON 无需迁移并继续有效，不因限流升级到版本 2。
+- `schemaVersion` 保持为 `1`；`rate-limit` 和 `resilience` 都是可选新增字段，旧 JSON 无需迁移并继续有效。时长字段按对应策略使用 `*-ms` 整数毫秒名，不接受 YAML Duration 字符串。
 
 带限流策略的完整 JSON 片段：
 
@@ -289,15 +401,27 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 | 令牌不足 | 429 | `RATE_LIMITED`；`Retry-After` 与限流头 |
 | 网关内部处理失败或重复执行下一步 | 500 | `INTERNAL_ERROR` |
 | 连接超时、连接失败或其他上游调用异常 | 502 | `BAD_GATEWAY` |
-| 服务目标没有可选实例，或实例列表为空 | 503 | `SERVICE_UNAVAILABLE` |
+| 服务目标首次尝试前没有可选实例、实例列表为空或全部被摘除 | 503 | `SERVICE_UNAVAILABLE`；不记熔断失败 |
+| 路由熔断打开或半开许可已满 | 503 | `CIRCUIT_OPEN`；`Retry-After` 与 `X-Trace-Id` |
 | Redis 故障且 `failure-mode=FAIL_CLOSED` | 503 | `RATE_LIMIT_UNAVAILABLE` |
-| 上游未在总时限内返回完整响应 | 504 | `GATEWAY_TIMEOUT` |
+| 上游未在本次尝试时限内返回完整响应，且重试未恢复 | 504 | `GATEWAY_TIMEOUT` |
 
 所有 401 使用相同错误内容，不通过响应区分凭据状态。鉴权失败不调用上游。下游正常返回的 4xx、5xx 状态码和响应体原样透传，也不会被标记为网关自身错误。
 
 ## 访问日志
 
-按请求记录字段 `traceId`、`configVersion`、`method`、无查询参数的 `path`、`routeId`、`upstreamService`、`upstreamInstance`、`status`、`durationMs`、`apiKeyId`、`owner`、`errorCode`、`authFailure`、`rateLimitOutcome`、`rateLimitDimension` 和 `rateLimitRemaining`；缺失值使用 `-`。
+按请求记录字段 `traceId`、`configVersion`、`method`、无查询参数的 `path`、`routeId`、`upstreamService`、`upstreamInstance`、`upstreamAttempts`、`circuitState`、`circuitOutcome`、`status`、`durationMs`、`apiKeyId`、`owner`、`errorCode`、`authFailure`、`rateLimitOutcome`、`rateLimitDimension` 和 `rateLimitRemaining`；缺失值使用 `-`。
+
+容错字段约定：
+
+| 字段 | 值 / 含义 |
+|---|---|
+| `upstreamAttempts` | 实际发起的上游尝试数；鉴权、限流、熔断拒绝或首次无实例为 `0` |
+| `circuitState` | 小写 `disabled`、`closed`、`open`、`half_open`；未参与熔断为 `disabled`，参与时反映编排记录的熔断状态 |
+| `circuitOutcome` | 小写 `not_applicable`、`success`、`failure`、`rejected`、`cancelled`；未参与或不应计数为 `not_applicable`，参与熔断的客户端取消为 `cancelled` |
+| `upstreamInstance` | 最后一次实际发起尝试的实例稳定标识；静态目标或未实际选择调用实例时为 `-`，不输出尝试实例列表 |
+
+熔断状态转换日志记录 `routeId`、`from`、`to`、`reason`、`nextProbeAt`，原因如 `failure_rate_threshold`、`wait_elapsed`、`probe_failed`、`probe_succeeded`、`policy_update`；初始化与移除另记安全状态日志。实例摘除/恢复日志记录 `service`、`instanceId`、`state=ejected|recovered`、`reason=failure_threshold|probe_failed|probe_succeeded` 和 `nextProbeAt`。这些日志在状态变化时产生，不按请求重复刷同一状态；无下次探测时间用 `-`。
 
 限流字段约定：
 
@@ -307,7 +431,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 - `FAIL_OPEN` 放行和 `FAIL_CLOSED` 返回 503 都记录 `degraded`；`FAIL_CLOSED` 同时记录 `errorCode=RATE_LIMIT_UNAVAILABLE`；`rejected` 只表示令牌不足导致的 429，不把 Redis 故障混入超限口径；
 - 降级时只要维度已知就记录维度，但不记录原始维度值、Redis Key、密码或完整脚本参数。静态目标或尚未选择实例时 `upstreamService`、`upstreamInstance` 为 `-`；已选择实例后即使连接失败也记录服务名与实例稳定标识。`upstreamInstance` 只写入 1～256 个字母、数字、点、下划线、连字符或冒号组成的稳定实例标识；不满足的实例在目录层被单独过滤，不参与选择，过滤日志只记录拒绝数量，以保证 `key=value` 日志字段可稳定解析。拒绝请求也经过同一日志过滤器。耗时以单调时钟计算，覆盖请求处理与上游响应接收，不包括响应写回完成后的网络耗时。
 
-日志不记录请求头、查询参数、请求体、API Key 或完整哈希。鉴权失败（包括 403）只记录失败类别，不记录 `apiKeyId`、`owner`；未认证时也不会记录客户端伪造的身份。失败类别仅为 `missing`、`invalid`、`disabled`、`expired`、`forbidden`。下游自身错误的 `errorCode` 为 `-`。
+日志不记录完整上游 URL、请求头、查询参数、请求体、响应体、实例列表、API Key 或完整哈希。鉴权失败（包括 403）只记录失败类别，不记录 `apiKeyId`、`owner`；未认证时也不会记录客户端伪造的身份。失败类别仅为 `missing`、`invalid`、`disabled`、`expired`、`forbidden`。下游自身错误的 `errorCode` 为 `-`。
 
 请求在处理期间取消时，访问日志以 `status=499` 标记取消，不向客户端生成 HTTP 499 响应。
 
@@ -315,4 +439,4 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 待后续任务补充
 
-熔断、上游失败重试、主动健康检查与 LLM 相关配置尚未实现；本任务只实现每请求固定消耗 1 个令牌的 Redis 令牌桶，不实现 LLM Token 配额、成本计量或本地限流兜底。上游响应体上限与完整优雅停机仍按任务 002 补充清单在后续任务落实。
+主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo、LLM 故障切换、灰度与配置回滚留待后续任务。上游响应体上限与完整优雅停机仍按任务 002 补充清单在后续任务落实。

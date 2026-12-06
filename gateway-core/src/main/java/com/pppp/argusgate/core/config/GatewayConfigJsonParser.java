@@ -19,8 +19,11 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
+import com.pppp.argusgate.model.route.ResiliencePolicy;
+import com.pppp.argusgate.model.route.RetryPolicy;
 import com.pppp.argusgate.model.route.Route;
 
 /**
@@ -147,6 +150,7 @@ public final class GatewayConfigJsonParser {
         Integer strip = null;
         String policy = null;
         RateLimitPolicy rateLimit = null;
+        ResiliencePolicy resilience = null;
         Set<String> fields = new HashSet<>();
         while (true) {
             JsonToken next = token(parser, path);
@@ -182,6 +186,10 @@ public final class GatewayConfigJsonParser {
                     duplicate(fields, name, field, parser);
                     rateLimit = parseRateLimit(parser, field);
                 }
+                case "resilience" -> {
+                    duplicate(fields, name, field, parser);
+                    resilience = parseResilience(parser, field);
+                }
                 default -> throw invalid(path, parser);
             }
         }
@@ -206,7 +214,7 @@ public final class GatewayConfigJsonParser {
         }
         try {
             return new Route(routeId, pattern, new LinkedHashSet<>(methods), uri,
-                    strip == null ? 0 : strip, authPolicy, rateLimit);
+                    strip == null ? 0 : strip, authPolicy, rateLimit, resilience);
         } catch (IllegalArgumentException exception) {
             throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
                     + routeField(exception.getMessage()) + location(parser.currentLocation()));
@@ -284,6 +292,203 @@ public final class GatewayConfigJsonParser {
             return "dimension";
         }
         return "capacity";
+    }
+
+    private static ResiliencePolicy parseResilience(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.START_OBJECT) {
+            throw invalid(path, parser);
+        }
+        Integer timeoutMs = null;
+        RetryPolicy retry = null;
+        CircuitBreakerPolicy circuitBreaker = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "timeout-ms" -> {
+                    duplicate(fields, name, field, parser);
+                    timeoutMs = readInt(parser, field);
+                }
+                case "retry" -> {
+                    duplicate(fields, name, field, parser);
+                    retry = parseRetry(parser, field);
+                }
+                case "circuit-breaker" -> {
+                    duplicate(fields, name, field, parser);
+                    circuitBreaker = parseCircuitBreaker(parser, field);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (timeoutMs == null && retry == null && circuitBreaker == null) {
+            throw new IllegalArgumentException("resilience must declare at least one of timeout, retry or "
+                    + "circuit-breaker at " + path + location(parser.currentLocation()));
+        }
+        try {
+            return new ResiliencePolicy(timeoutMs == null ? null : Duration.ofMillis(timeoutMs),
+                    retry, circuitBreaker);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
+                    + resilienceField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static RetryPolicy parseRetry(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.START_OBJECT) {
+            throw invalid(path, parser);
+        }
+        Integer maxAttempts = null;
+        Integer initialBackoffMs = null;
+        Integer maxBackoffMs = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "max-attempts" -> {
+                    duplicate(fields, name, field, parser);
+                    maxAttempts = readInt(parser, field);
+                }
+                case "initial-backoff-ms" -> {
+                    duplicate(fields, name, field, parser);
+                    initialBackoffMs = readInt(parser, field);
+                }
+                case "max-backoff-ms" -> {
+                    duplicate(fields, name, field, parser);
+                    maxBackoffMs = readInt(parser, field);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (maxAttempts == null) { throw missing(path + ".max-attempts", parser); }
+        if (initialBackoffMs == null) { throw missing(path + ".initial-backoff-ms", parser); }
+        if (maxBackoffMs == null) { throw missing(path + ".max-backoff-ms", parser); }
+        try {
+            return new RetryPolicy(maxAttempts, Duration.ofMillis(initialBackoffMs),
+                    Duration.ofMillis(maxBackoffMs));
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
+                    + retryField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static CircuitBreakerPolicy parseCircuitBreaker(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.START_OBJECT) {
+            throw invalid(path, parser);
+        }
+        Integer slidingWindowSize = null;
+        Integer minimumCalls = null;
+        Integer failureRateThreshold = null;
+        Integer waitDurationMs = null;
+        Integer permittedCalls = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "sliding-window-size" -> {
+                    duplicate(fields, name, field, parser);
+                    slidingWindowSize = readInt(parser, field);
+                }
+                case "minimum-calls" -> {
+                    duplicate(fields, name, field, parser);
+                    minimumCalls = readInt(parser, field);
+                }
+                case "failure-rate-threshold" -> {
+                    duplicate(fields, name, field, parser);
+                    failureRateThreshold = readInt(parser, field);
+                }
+                case "wait-duration-in-open-state-ms" -> {
+                    duplicate(fields, name, field, parser);
+                    waitDurationMs = readInt(parser, field);
+                }
+                case "permitted-calls-in-half-open" -> {
+                    duplicate(fields, name, field, parser);
+                    permittedCalls = readInt(parser, field);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (slidingWindowSize == null) { throw missing(path + ".sliding-window-size", parser); }
+        if (minimumCalls == null) { throw missing(path + ".minimum-calls", parser); }
+        if (failureRateThreshold == null) { throw missing(path + ".failure-rate-threshold", parser); }
+        if (waitDurationMs == null) { throw missing(path + ".wait-duration-in-open-state-ms", parser); }
+        if (permittedCalls == null) { throw missing(path + ".permitted-calls-in-half-open", parser); }
+        try {
+            return new CircuitBreakerPolicy(slidingWindowSize, minimumCalls, failureRateThreshold,
+                    Duration.ofMillis(waitDurationMs), permittedCalls);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
+                    + circuitBreakerField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static String resilienceField(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("timeout")) {
+            return "timeout-ms";
+        }
+        if (lower.contains("max-attempts") || lower.contains("initial-backoff")
+                || lower.contains("max-backoff")) {
+            return "retry." + (lower.contains("max-attempts") ? "max-attempts"
+                    : lower.contains("max-backoff") ? "max-backoff-ms" : "initial-backoff-ms");
+        }
+        if (lower.contains("sliding-window-size") || lower.contains("minimum-calls")
+                || lower.contains("failure-rate-threshold") || lower.contains("wait-duration")
+                || lower.contains("permitted-calls")) {
+            return "circuit-breaker." + circuitBreakerField(message);
+        }
+        return "timeout-ms";
+    }
+
+    private static String retryField(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("max-backoff")) {
+            return "max-backoff-ms";
+        }
+        if (lower.contains("initial-backoff")) {
+            return "initial-backoff-ms";
+        }
+        return "max-attempts";
+    }
+
+    private static String circuitBreakerField(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("minimum-calls")) {
+            return "minimum-calls";
+        }
+        if (lower.contains("failure-rate-threshold")) {
+            return "failure-rate-threshold";
+        }
+        if (lower.contains("wait-duration")) {
+            return "wait-duration-in-open-state-ms";
+        }
+        if (lower.contains("permitted-calls")) {
+            return "permitted-calls-in-half-open";
+        }
+        return "sliding-window-size";
     }
 
     private static String routeField(String message) {

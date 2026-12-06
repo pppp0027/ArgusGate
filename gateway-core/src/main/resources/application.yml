@@ -23,6 +23,10 @@ argusgate:
   upstream:
     connect-timeout: 2s
     response-timeout: 3s
+  instance-health:
+    failure-threshold: 3
+    ejection-duration: 30s
+    max-ejection-duration: 5m
   redis:
     enabled: ${ARGUSGATE_REDIS_ENABLED:false}
     host: ${REDIS_HOST:127.0.0.1}

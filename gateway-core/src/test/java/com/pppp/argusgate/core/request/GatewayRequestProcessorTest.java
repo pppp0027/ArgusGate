@@ -34,6 +34,7 @@ import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.route.RouteFilter;
+import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
@@ -95,10 +96,10 @@ class GatewayRequestProcessorTest {
                 .thenReturn(exchange);
         Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
                 2, AuthPolicy.NONE);
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(
+        GatewayRequestProcessor processor = GatewayTestProcessors.create(
                 new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC()),
                 List.of(new AccessLogFilter(), new RouteFilter()),
-                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), Duration.ofSeconds(3),
                 new GatewayErrors(new ObjectMapper()));
         GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
                 new byte[0], "127.0.0.1", "trace-cancel");
@@ -128,9 +129,9 @@ class GatewayRequestProcessorTest {
                     forwarded.add(invocation.getArgument(0));
                     return CompletableFuture.completedFuture(upstreamResponse);
                 });
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
+        GatewayRequestProcessor processor = GatewayTestProcessors.create(store,
                 List.of(new AccessLogFilter(), pauseFirstRequest, new RouteFilter(), new ApiKeyFilter()),
-                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), Duration.ofSeconds(3),
                 new GatewayErrors(new ObjectMapper()));
 
         CompletableFuture<GatewayResponse> inFlight = processor.process(authenticatedRequest(oldKey));
@@ -179,10 +180,11 @@ class GatewayRequestProcessorTest {
         Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
                 2, AuthPolicy.NONE);
         ObjectMapper mapper = new ObjectMapper();
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(
+        GatewayRequestProcessor processor = GatewayTestProcessors.create(
                 new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC()),
                 List.of(new AccessLogFilter(), new RouteFilter()),
-                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), new GatewayErrors(mapper));
+                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
+                Duration.ofSeconds(3), new GatewayErrors(mapper));
         GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
                 new byte[0], "127.0.0.1", "trace-timeout_1");
 

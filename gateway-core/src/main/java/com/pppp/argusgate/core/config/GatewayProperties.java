@@ -10,11 +10,15 @@ import java.util.List;
 import java.util.Set;
 
 import com.pppp.argusgate.core.ratelimit.RateLimitFailureMode;
+import com.pppp.argusgate.core.registry.InstanceHealthSettings;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
+import com.pppp.argusgate.model.route.ResiliencePolicy;
+import com.pppp.argusgate.model.route.RetryPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.util.unit.DataSize;
@@ -25,6 +29,7 @@ public class GatewayProperties {
     private final Server server = new Server();
     private final Upstream upstream = new Upstream();
     private final Redis redis = new Redis();
+    private final InstanceHealth instanceHealth = new InstanceHealth();
     private List<RouteProperties> routes = new ArrayList<>();
     private List<ApiKeyProperties> apiKeys = new ArrayList<>();
 
@@ -38,9 +43,14 @@ public class GatewayProperties {
         }
         validateTimeout(upstream.connectTimeout, "connect-timeout");
         validateTimeout(upstream.responseTimeout, "response-timeout");
+        instanceHealth.validate();
         if (redis.enabled) {
             redis.validate();
         }
+    }
+
+    public InstanceHealthSettings toInstanceHealthSettings() {
+        return instanceHealth.toSettings();
     }
 
     public GatewayConfigCandidate toCandidate() {
@@ -60,10 +70,11 @@ public class GatewayProperties {
             }
             AuthPolicy policy = parseAuthPolicy(item.authPolicy, index);
             RateLimitPolicy rateLimit = item.rateLimit == null ? null : item.rateLimit.toPolicy(prefix);
+            ResiliencePolicy resilience = item.resilience == null ? null : item.resilience.toPolicy(prefix);
             try {
                 result.add(new Route(item.routeId, item.pathPattern,
                         item.methods == null ? null : new LinkedHashSet<>(item.methods),
-                        item.upstreamUri, item.stripPrefix, policy, rateLimit));
+                        item.upstreamUri, item.stripPrefix, policy, rateLimit, resilience));
             } catch (IllegalArgumentException exception) {
                 throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
@@ -154,6 +165,7 @@ public class GatewayProperties {
     public Server getServer() { return server; }
     public Upstream getUpstream() { return upstream; }
     public Redis getRedis() { return redis; }
+    public InstanceHealth getInstanceHealth() { return instanceHealth; }
     public List<RouteProperties> getRoutes() { return routes; }
     public void setRoutes(List<RouteProperties> routes) { this.routes = routes; }
     public List<ApiKeyProperties> getApiKeys() { return apiKeys; }
@@ -276,6 +288,43 @@ public class GatewayProperties {
         public void setFailureMode(String failureMode) { this.failureMode = failureMode; }
     }
 
+    public static class InstanceHealth {
+        private Integer failureThreshold = 3;
+        private Duration ejectionDuration = Duration.ofSeconds(30);
+        private Duration maxEjectionDuration = Duration.ofMinutes(5);
+
+        public void validate() {
+            if (failureThreshold == null || failureThreshold < 1 || failureThreshold > 100) {
+                throw new IllegalArgumentException(
+                        "argusgate.instance-health.failure-threshold must be between 1 and 100");
+            }
+            if (ejectionDuration == null || ejectionDuration.compareTo(Duration.ofMillis(100)) < 0
+                    || ejectionDuration.compareTo(Duration.ofMinutes(10)) > 0) {
+                throw new IllegalArgumentException(
+                        "argusgate.instance-health.ejection-duration must be between 100ms and 10m");
+            }
+            if (maxEjectionDuration == null || maxEjectionDuration.compareTo(ejectionDuration) < 0
+                    || maxEjectionDuration.compareTo(Duration.ofHours(1)) > 0) {
+                throw new IllegalArgumentException(
+                        "argusgate.instance-health.max-ejection-duration must be between ejection-duration and 1h");
+            }
+        }
+
+        public InstanceHealthSettings toSettings() {
+            validate();
+            return new InstanceHealthSettings(failureThreshold, ejectionDuration, maxEjectionDuration);
+        }
+
+        public Integer getFailureThreshold() { return failureThreshold; }
+        public void setFailureThreshold(Integer failureThreshold) { this.failureThreshold = failureThreshold; }
+        public Duration getEjectionDuration() { return ejectionDuration; }
+        public void setEjectionDuration(Duration ejectionDuration) { this.ejectionDuration = ejectionDuration; }
+        public Duration getMaxEjectionDuration() { return maxEjectionDuration; }
+        public void setMaxEjectionDuration(Duration maxEjectionDuration) {
+            this.maxEjectionDuration = maxEjectionDuration;
+        }
+    }
+
     public static class RouteProperties {
         private String routeId;
         private String pathPattern;
@@ -284,6 +333,7 @@ public class GatewayProperties {
         private int stripPrefix;
         private String authPolicy;
         private RateLimitProperties rateLimit;
+        private ResilienceProperties resilience;
 
         public String getRouteId() { return routeId; }
         public void setRouteId(String routeId) { this.routeId = routeId; }
@@ -299,6 +349,119 @@ public class GatewayProperties {
         public void setAuthPolicy(String authPolicy) { this.authPolicy = authPolicy; }
         public RateLimitProperties getRateLimit() { return rateLimit; }
         public void setRateLimit(RateLimitProperties rateLimit) { this.rateLimit = rateLimit; }
+        public ResilienceProperties getResilience() { return resilience; }
+        public void setResilience(ResilienceProperties resilience) { this.resilience = resilience; }
+    }
+
+    public static class ResilienceProperties {
+        private Duration timeout;
+        private RetryProperties retry;
+        private CircuitBreakerProperties circuitBreaker;
+
+        public ResiliencePolicy toPolicy(String routePrefix) {
+            String prefix = routePrefix + ".resilience";
+            if (timeout == null && retry == null && circuitBreaker == null) {
+                throw new IllegalArgumentException(prefix
+                        + " must declare at least one of timeout, retry or circuit-breaker");
+            }
+            RetryPolicy retryPolicy = retry == null ? null : retry.toPolicy(prefix);
+            CircuitBreakerPolicy circuitPolicy = circuitBreaker == null ? null : circuitBreaker.toPolicy(prefix);
+            try {
+                return new ResiliencePolicy(timeout, retryPolicy, circuitPolicy);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + "." + exception.getMessage());
+            }
+        }
+
+        public Duration getTimeout() { return timeout; }
+        public void setTimeout(Duration timeout) { this.timeout = timeout; }
+        public RetryProperties getRetry() { return retry; }
+        public void setRetry(RetryProperties retry) { this.retry = retry; }
+        public CircuitBreakerProperties getCircuitBreaker() { return circuitBreaker; }
+        public void setCircuitBreaker(CircuitBreakerProperties circuitBreaker) {
+            this.circuitBreaker = circuitBreaker;
+        }
+    }
+
+    public static class RetryProperties {
+        private Integer maxAttempts;
+        private Duration initialBackoff;
+        private Duration maxBackoff;
+
+        public RetryPolicy toPolicy(String resiliencePrefix) {
+            String prefix = resiliencePrefix + ".retry";
+            if (maxAttempts == null) {
+                throw new IllegalArgumentException(prefix + ".max-attempts must be set");
+            }
+            if (initialBackoff == null) {
+                throw new IllegalArgumentException(prefix + ".initial-backoff must be set");
+            }
+            if (maxBackoff == null) {
+                throw new IllegalArgumentException(prefix + ".max-backoff must be set");
+            }
+            try {
+                return new RetryPolicy(maxAttempts, initialBackoff, maxBackoff);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + "." + exception.getMessage());
+            }
+        }
+
+        public Integer getMaxAttempts() { return maxAttempts; }
+        public void setMaxAttempts(Integer maxAttempts) { this.maxAttempts = maxAttempts; }
+        public Duration getInitialBackoff() { return initialBackoff; }
+        public void setInitialBackoff(Duration initialBackoff) { this.initialBackoff = initialBackoff; }
+        public Duration getMaxBackoff() { return maxBackoff; }
+        public void setMaxBackoff(Duration maxBackoff) { this.maxBackoff = maxBackoff; }
+    }
+
+    public static class CircuitBreakerProperties {
+        private Integer slidingWindowSize;
+        private Integer minimumCalls;
+        private Integer failureRateThreshold;
+        private Duration waitDurationInOpenState;
+        private Integer permittedCallsInHalfOpen;
+
+        public CircuitBreakerPolicy toPolicy(String resiliencePrefix) {
+            String prefix = resiliencePrefix + ".circuit-breaker";
+            if (slidingWindowSize == null) {
+                throw new IllegalArgumentException(prefix + ".sliding-window-size must be set");
+            }
+            if (minimumCalls == null) {
+                throw new IllegalArgumentException(prefix + ".minimum-calls must be set");
+            }
+            if (failureRateThreshold == null) {
+                throw new IllegalArgumentException(prefix + ".failure-rate-threshold must be set");
+            }
+            if (waitDurationInOpenState == null) {
+                throw new IllegalArgumentException(prefix + ".wait-duration-in-open-state must be set");
+            }
+            if (permittedCallsInHalfOpen == null) {
+                throw new IllegalArgumentException(prefix + ".permitted-calls-in-half-open must be set");
+            }
+            try {
+                return new CircuitBreakerPolicy(slidingWindowSize, minimumCalls, failureRateThreshold,
+                        waitDurationInOpenState, permittedCallsInHalfOpen);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + "." + exception.getMessage());
+            }
+        }
+
+        public Integer getSlidingWindowSize() { return slidingWindowSize; }
+        public void setSlidingWindowSize(Integer slidingWindowSize) { this.slidingWindowSize = slidingWindowSize; }
+        public Integer getMinimumCalls() { return minimumCalls; }
+        public void setMinimumCalls(Integer minimumCalls) { this.minimumCalls = minimumCalls; }
+        public Integer getFailureRateThreshold() { return failureRateThreshold; }
+        public void setFailureRateThreshold(Integer failureRateThreshold) {
+            this.failureRateThreshold = failureRateThreshold;
+        }
+        public Duration getWaitDurationInOpenState() { return waitDurationInOpenState; }
+        public void setWaitDurationInOpenState(Duration waitDurationInOpenState) {
+            this.waitDurationInOpenState = waitDurationInOpenState;
+        }
+        public Integer getPermittedCallsInHalfOpen() { return permittedCallsInHalfOpen; }
+        public void setPermittedCallsInHalfOpen(Integer permittedCallsInHalfOpen) {
+            this.permittedCallsInHalfOpen = permittedCallsInHalfOpen;
+        }
     }
 
     public static class RateLimitProperties {

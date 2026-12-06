@@ -18,6 +18,7 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
     private volatile boolean running;
     private boolean closed;
     private volatile boolean monitorFailureLogged;
+    private Runnable publicationRegistration = () -> { };
 
     public NacosGatewayRuntime(NacosConfigSource source, GatewayConfigStore store,
                               ServiceSubscriptionCoordinator subscriptions) {
@@ -37,7 +38,8 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
         if (running) { return; }
         if (closed) { throw new IllegalStateException("Nacos runtime has been closed"); }
         try {
-            store.onPublish(snapshot -> subscriptions.reconcile(snapshot.version(), snapshot.referencedServices()));
+            publicationRegistration = store.onPublish(
+                    snapshot -> subscriptions.reconcile(snapshot.version(), snapshot.referencedServices()));
             source.activate();
             monitor.scheduleWithFixedDelay(this::checkConnectionsOnce, 0, 1, TimeUnit.SECONDS);
             running = true;
@@ -76,6 +78,9 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
         if (closed) { return; }
         closed = true;
         running = false;
+        Runnable registration = publicationRegistration;
+        publicationRegistration = () -> { };
+        registration.run();
         monitor.shutdownNow();
         try { source.close(); }
         finally { subscriptions.close(); }

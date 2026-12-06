@@ -2,7 +2,9 @@
 
 ArgusGate 是独立重写的 Java API / LLM 网关，目标是实现可讲清、可测试、可压测的网关核心链路。
 
-当前状态：已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限控制、进程内配置快照原子更新、可选的 Nacos 配置来源与 `lb://` 服务发现，以及可选的 Redis Lua 令牌桶限流。每个请求固定一份路由与 Key 快照，更新只影响后续进入处理器的请求；非法候选保留旧配置且不消耗版本号。默认仍从 `application.yml` 加载静态配置；设置 `ARGUSGATE_NACOS_ENABLED=true` 后，网关从 Nacos 读取整份 JSON，并按通知热更新路由、Key 与路由限流策略。`lb://服务名` 目标按服务维护实例目录与平滑加权轮询，选不到实例返回 503。请求经访问日志、路由匹配、鉴权、限流后转发到 `demo-provider`，原始 Key 不传给下游。限流默认关闭；启用后多实例共享 Redis 桶，超限返回 429，Redis 故障按 `FAIL_OPEN`/`FAIL_CLOSED` 显式降级。熔断、上游失败重试、主动健康检查和 LLM 转发尚未实现。
+当前状态：已实现 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限、配置快照原子更新、可选 Nacos 配置与 `lb://` 服务发现、可选 Redis Lua 令牌桶限流，以及路由单次超时、有限重试、三态熔断和实例被动健康。请求经访问日志、路由、鉴权、限流后进入终端容错编排，原始 Key 不传给下游。默认从 `application.yml` 加载静态配置；启用 Nacos 后只读取完整 JSON，原子热更新路由、Key、限流与容错策略。非法候选保留旧配置且不消耗版本号；在途请求固定旧快照的超时和重试策略，熔断器共享状态使用当前已发布策略。
+
+只有 `GET`、`HEAD`、`OPTIONS` 会在明确的瞬时失败后有限重试；总尝试次数和从终端开始的总时限都有上界。`lb://` 重试排除已尝试实例，实例按每次真实调用结果摘除，并在到期后以单个真实请求探测恢复。熔断按路由、按逻辑请求记录一次最终结果，打开时返回 `503 CIRCUIT_OPEN`；没有可选实例返回 `503 SERVICE_UNAVAILABLE`。默认 demo 路由不配置 `resilience`，继续使用全局响应超时、不重试、不启用熔断；服务目标仍执行被动健康。限流默认关闭，启用后多实例共享 Redis 桶，超限返回 429，Redis 故障按 `FAIL_OPEN`/`FAIL_CLOSED` 降级。主动探活、Dubbo 和 LLM 转发留待后续任务。
 
 ## 技术基线
 
@@ -12,8 +14,8 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 
 | 部分 | 职责 | 项目内依赖 |
 |---|---|---|
-| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、限流策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；当前已实现 Netty 入口、配置快照与原子更新、Nacos 配置来源、服务发现与平滑加权轮询、路由、过滤器链、API Key 鉴权、Redis 令牌桶限流、访问日志与 HTTP 转发 | `gateway-model` |
+| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约 | 无 |
+| `gateway-core` | 流量治理；Netty 入口、配置快照、Nacos 配置与发现、平滑加权轮询、路由、鉴权、Redis 限流、超时重试、路由熔断、实例被动健康、访问日志与 HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、版本发布与回滚（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 示例下游应用，当前提供 `/echo/**` 回显接口 | `gateway-sdk` |
@@ -82,6 +84,12 @@ kill "$ARGUSGATE_GATEWAY_PID"
 unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 ```
 
+### 超时、重试、熔断与实例健康
+
+路由通过可选 `resilience` 配置单次完整响应超时、最多 3 次尝试和按路由隔离的计数窗口熔断；实例健康启动参数默认是连续失败 3 次、首次摘除 30 秒、最长摘除 5 分钟。配置格式、范围、缺省行为、错误码与日志字段见 [配置参考](docs/config-reference.md)，状态机、并发边界与取舍见 [架构](docs/architecture.md)。
+
+使用本地 Nacos、Redis 和两个 demo 实例的操作步骤、需要收集的证据及实际执行状态见 [故障演练](docs/fault-drills.md)。任务 007 已尝试本地依赖准备，但配置发布被接口兼容性与写操作审批阻塞，尚未完成双实例故障演练；文档中的预期结果不能作为实测结论。既有 Nacos、Redis 历史演练保留在各自部署文档中。仓库默认 YAML 和 Nacos 主示例的 demo 路由均不加入 `resilience`，演练配置只写入本地临时副本并发布。
+
 ### Redis 令牌桶限流
 
 本地 Redis 8.12.0 的 Compose、随机密码生成、网关启用方式、并发突发与维度隔离、Nacos 策略热更新、`FAIL_OPEN`/`FAIL_CLOSED` 断连演练和安全查看桶 Key，见 [deploy/redis/README.md](deploy/redis/README.md)。限流默认关闭，默认 `application.yml` 的 demo 路由不含 `rate-limit`，普通启动不依赖 Redis；需要演练时通过 Nacos 完整 JSON 为路由增加 `rate-limit`，并用环境变量启用 Redis。真实 Lua 语义以该手动演练记录为证据，自动化测试不连接 Redis。Redis 地址、用户名和密码只通过环境变量注入，不写入仓库或日志。
@@ -101,6 +109,7 @@ unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 - [任务 004：路由配置模型与原子更新](docs/tasks/004-route-config-atomic-update.md)
 - [任务 005：Nacos 配置与服务发现](docs/tasks/005-nacos-config-discovery.md)
 - [任务 006：Redis Lua 令牌桶限流](docs/tasks/006-redis-lua-rate-limit.md)
+- [任务 007：超时、重试、熔断与实例健康](docs/tasks/007-timeout-retry-circuit-breaker-instance-health.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [本地 Redis 限流演练](deploy/redis/README.md)
