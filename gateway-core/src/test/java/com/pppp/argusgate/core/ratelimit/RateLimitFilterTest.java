@@ -1,14 +1,19 @@
 package com.pppp.argusgate.core.ratelimit;
 
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
@@ -16,6 +21,7 @@ import com.pppp.argusgate.core.config.GatewayConfigCompiler;
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.filter.FilterChain;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
@@ -95,6 +101,87 @@ class RateLimitFilterTest {
         assertThat(context.rateLimitOutcome()).isEqualTo(RateLimitOutcome.ALLOWED);
         assertThat(context.rateLimitDimension()).isEqualTo(RateLimitDimension.OWNER);
         assertThat(context.rateLimitRemaining()).isEqualTo(4);
+        assertThat(context.rateLimitResponseHeaders())
+                .containsEntry("X-RateLimit-Limit", "10")
+                .containsEntry("X-RateLimit-Remaining", "4")
+                .containsEntry("X-RateLimit-Reset", "1234");
+    }
+
+    @Test
+    void asynchronousTerminalFailureAfterAllowedStillCarriesRateLimitHeaders() {
+        RequestContext context = context(POLICY);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+
+        GatewayResponse response = executeWithTerminal(filter, context,
+                () -> CompletableFuture.failedFuture(new HttpConnectTimeoutException("test-only-private"))).join();
+
+        assertThat(response.status()).isEqualTo(502);
+        assertThat(errorCode(response)).isEqualTo("BAD_GATEWAY");
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("10"))
+                .containsEntry("X-RateLimit-Remaining", List.of("4"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("test-only-private");
+        assertThat(context.rateLimitOutcome()).isEqualTo(RateLimitOutcome.ALLOWED);
+    }
+
+    @Test
+    void asynchronousTerminalTimeoutAfterAllowedStillCarriesRateLimitHeaders() {
+        RequestContext context = context(POLICY);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+
+        GatewayResponse response = executeWithTerminal(filter, context,
+                () -> CompletableFuture.failedFuture(new HttpTimeoutException("test-only-private"))).join();
+
+        assertThat(response.status()).isEqualTo(504);
+        assertThat(errorCode(response)).isEqualTo("GATEWAY_TIMEOUT");
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("10"))
+                .containsEntry("X-RateLimit-Remaining", List.of("4"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("test-only-private");
+    }
+
+    @Test
+    void synchronousTerminalGatewayExceptionAfterAllowedStillCarriesRateLimitHeaders() {
+        RequestContext context = context(POLICY);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+
+        GatewayResponse response = executeWithTerminal(filter, context,
+                () -> { throw new GatewayException(GatewayErrorCode.INTERNAL_ERROR); }).join();
+
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(errorCode(response)).isEqualTo("INTERNAL_ERROR");
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("10"))
+                .containsEntry("X-RateLimit-Remaining", List.of("4"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
+        assertThat(context.rateLimitOutcome()).isEqualTo(RateLimitOutcome.ALLOWED);
+    }
+
+    @Test
+    void terminalErrorHeadersArePreservedWhileRateLimitHeadersAreReplacedWithoutDuplicates() {
+        RequestContext context = context(POLICY);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+        GatewayException failure = new GatewayException(GatewayErrorCode.SERVICE_UNAVAILABLE, Map.of(
+                "Retry-After", "7",
+                "X-RateLimit-Limit", "999",
+                "x-ratelimit-remaining", "999",
+                "X-RATELIMIT-RESET", "1"));
+
+        GatewayResponse response = executeWithTerminal(filter, context,
+                () -> { throw failure; }).join();
+
+        assertThat(response.status()).isEqualTo(503);
+        assertThat(response.headers()).containsEntry("Retry-After", List.of("7"))
+                .containsEntry("X-RateLimit-Limit", List.of("10"))
+                .containsEntry("X-RateLimit-Remaining", List.of("4"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(rateLimitHeaderCount(response)).isEqualTo(3);
     }
 
     @Test
@@ -118,6 +205,7 @@ class RateLimitFilterTest {
         assertThat(context.rateLimitOutcome()).isEqualTo(RateLimitOutcome.REJECTED);
         assertThat(context.rateLimitDimension()).isEqualTo(RateLimitDimension.OWNER);
         assertThat(context.rateLimitRemaining()).isZero();
+        assertThat(context.rateLimitResponseHeaders()).isNull();
         assertThat(context.errorCode()).isEqualTo(GatewayErrorCode.RATE_LIMITED);
     }
 
@@ -261,6 +349,22 @@ class RateLimitFilterTest {
             return CompletableFuture.completedFuture(terminalResponse);
         }, new GatewayErrors(MAPPER));
         return chain.execute(context);
+    }
+
+    private static CompletableFuture<GatewayResponse> executeWithTerminal(RateLimitFilter filter, RequestContext context,
+                                                                          Supplier<CompletableFuture<GatewayResponse>> terminal) {
+        FilterChain chain = new FilterChain(List.of(filter), ignored -> terminal.get(), new GatewayErrors(MAPPER));
+        return chain.execute(context);
+    }
+
+    private static RateLimitChecker allowedChecker() {
+        return (routeId, policy, value) -> CompletableFuture.completedFuture(new RateLimitDecision(true, 4, 0, 1234));
+    }
+
+    private static long rateLimitHeaderCount(GatewayResponse response) {
+        return response.headers().keySet().stream()
+                .filter(name -> name.toLowerCase(Locale.ROOT).startsWith("x-ratelimit-"))
+                .count();
     }
 
     private static RequestContext context(RateLimitPolicy policy) {

@@ -41,7 +41,7 @@ export REDIS_PASSWORD
 export ARGUSGATE_REDIS_FAILURE_MODE=FAIL_OPEN
 ```
 
-`ARGUSGATE_REDIS_FAILURE_MODE` 可取 `FAIL_OPEN` 或 `FAIL_CLOSED`，默认 `FAIL_OPEN`。该变量只影响新启动的进程；切换模式必须重启网关。用户名留空时只发送 Redis 密码；需要 ACL 用户时再设置 `REDIS_USERNAME`。
+`ARGUSGATE_REDIS_FAILURE_MODE` 通过 `application.yml` 的显式占位符绑定到 `argusgate.redis.failure-mode`，可取 `FAIL_OPEN` 或 `FAIL_CLOSED`，默认 `FAIL_OPEN`。该变量只影响新启动的进程；切换模式必须重启网关。用户名留空时只发送 Redis 密码；需要 ACL 用户时再设置 `REDIS_USERNAME`。
 
 `enabled=true` 时网关在启动阶段完成一次连通性检查，Redis 不可达、鉴权失败或脚本加载失败都会使启动失败。`enabled=false` 不创建客户端；此时任何路由声明 `rate-limit` 都会被配置编译拒绝，不会静默忽略。
 
@@ -178,6 +178,8 @@ docker compose -f deploy/redis/docker-compose.yml start redis
 ARGUSGATE_REDIS_FAILURE_MODE=FAIL_OPEN java -jar gateway-core/target/gateway-core-0.1.0-SNAPSHOT.jar
 ARGUSGATE_REDIS_FAILURE_MODE=FAIL_CLOSED java -jar gateway-core/target/gateway-core-0.1.0-SNAPSHOT.jar
 ```
+
+**006.1 修正说明（2026-12-06）**：以上记录保持 2026-12-05 原样，不改写当时的观测。记录中的 `ARGUSGATE_REDIS_FAILURE_MODE=...` 启动命令在任务 006 的实现下不会绑定到 `argusgate.redis.failure-mode`：Spring Boot 的环境变量 relaxed binding 会删除属性名中的连字符，对应变量名是 `ARGUSGATE_REDIS_FAILUREMODE`，下划线不能替代连字符。因此该命令在 006.1 修复前不可复现，自 006.1 将 `application.yml` 改为显式占位符后才可复现。原始记录未说明当时实际通过哪种方式覆盖失败模式，本说明不推断未记录的操作。
 
 ### 9.1 并发突发与维度隔离
 

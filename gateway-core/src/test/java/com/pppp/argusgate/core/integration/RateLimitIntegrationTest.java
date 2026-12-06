@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core.integration;
 
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
@@ -177,6 +178,39 @@ class RateLimitIntegrationTest {
     }
 
     @Test
+    void asynchronousUpstreamFailureAfterAllowedStillCarriesRateLimitHeaders() throws Exception {
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(), failingClient(true),
+                new AtomicInteger());
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(502);
+        assertThat(errorCode(response)).isEqualTo("BAD_GATEWAY");
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"))
+                .containsEntry("X-Trace-Id", List.of("trace"));
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("test-only");
+    }
+
+    @Test
+    void synchronousUpstreamFailureAfterAllowedStillCarriesRateLimitHeaders() throws Exception {
+        Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(), failingClient(false),
+                new AtomicInteger());
+
+        GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
+                .get(1, TimeUnit.SECONDS);
+
+        assertThat(response.status()).isEqualTo(502);
+        assertThat(errorCode(response)).isEqualTo("BAD_GATEWAY");
+        assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
+                .containsEntry("X-RateLimit-Remaining", List.of("2"))
+                .containsEntry("X-RateLimit-Reset", List.of("1234"));
+        assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("test-only");
+    }
+
+    @Test
     void inFlightRequestKeepsItsPolicyWhileLaterRequestsSeeTheHotUpdate() throws Exception {
         CompletableFuture<RateLimitDecision> firstDecision = new CompletableFuture<>();
         List<CompletableFuture<RateLimitDecision>> decisions = new ArrayList<>();
@@ -206,9 +240,24 @@ class RateLimitIntegrationTest {
     }
 
     private static Fixture fixture(RateLimitFailureMode mode, FakeChecker checker) {
+        AtomicInteger forwarded = new AtomicInteger();
+        return fixture(mode, checker, successfulClient(forwarded), forwarded);
+    }
+
+    private static Fixture fixture(RateLimitFailureMode mode, FakeChecker checker, HttpClient client,
+                                   AtomicInteger forwarded) {
         GatewayConfigStore store = new GatewayConfigStore(candidate(POLICY), Clock.systemUTC(),
                 new GatewayConfigCapabilities(true, true), null);
-        AtomicInteger forwarded = new AtomicInteger();
+        HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(client, Duration.ofSeconds(1),
+                new HttpHeaderPolicy());
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
+                List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter(),
+                        new RateLimitFilter(checker, true, mode)),
+                invoker, new GatewayErrors(MAPPER));
+        return new Fixture(processor, store, checker, forwarded);
+    }
+
+    private static HttpClient successfulClient(AtomicInteger forwarded) {
         HttpClient client = mock(HttpClient.class);
         @SuppressWarnings("unchecked")
         HttpResponse<byte[]> upstream = mock(HttpResponse.class);
@@ -224,13 +273,23 @@ class RateLimitIntegrationTest {
                     forwarded.incrementAndGet();
                     return CompletableFuture.completedFuture(upstream);
                 });
-        HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(client, Duration.ofSeconds(1),
-                new HttpHeaderPolicy());
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
-                List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter(),
-                        new RateLimitFilter(checker, true, mode)),
-                invoker, new GatewayErrors(MAPPER));
-        return new Fixture(processor, store, checker, forwarded);
+        return client;
+    }
+
+    private static HttpClient failingClient(boolean asynchronous) {
+        HttpClient client = mock(HttpClient.class);
+        if (asynchronous) {
+            when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                    .thenReturn(CompletableFuture.failedFuture(new ConnectException("test-only")));
+        } else {
+            when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                    .thenThrow(new IllegalStateException("test-only"));
+        }
+        return client;
+    }
+
+    private static FakeChecker allowedChecker() {
+        return new FakeChecker(() -> CompletableFuture.completedFuture(new RateLimitDecision(true, 2, 0, 1234)));
     }
 
     private static GatewayConfigCandidate candidate(RateLimitPolicy policy) {

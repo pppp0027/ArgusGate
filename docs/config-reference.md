@@ -61,7 +61,7 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 | `connect-timeout` | Duration | `2s` | 启动连接和网络连接超时，范围 `1ms`～`5m` |
 | `command-timeout` | Duration | `200ms` | 单次脚本执行与脚本加载超时，范围 `1ms`～`5m`；超时后不自动重试 |
 | `max-in-flight` | int | `256` | 同时执行的限流检查上限，`1`～`65536`；达到上限立即按失败模式处理，不排队 |
-| `failure-mode` | string | `FAIL_OPEN` | 只允许 `FAIL_OPEN` 或 `FAIL_CLOSED`，是启动配置 |
+| `failure-mode` | string | `FAIL_OPEN` | 只允许 `FAIL_OPEN` 或 `FAIL_CLOSED`，是启动配置；通过 `ARGUSGATE_REDIS_FAILURE_MODE` 覆盖，未设置时为 `FAIL_OPEN` |
 
 `FAIL_OPEN` 在 Redis 不可用、命令超时、脚本返回非法或并发上限已满时放行请求，并记录 `rateLimitOutcome=degraded`；它优先保证可用性，但故障期间不能保证限流强度。`FAIL_CLOSED` 对同类故障返回 `503 RATE_LIMIT_UNAVAILABLE`，不调用上游；它优先保护下游，但会把 Redis 故障放大为限流路由不可用。未配置限流的路由不受 Redis 故障影响。Redis 恢复后后续请求自动恢复判断，不需要重启网关。
 
@@ -271,6 +271,8 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 - `X-RateLimit-Reset`：桶恢复满额的 Unix 秒时间。
 
 超限响应为 HTTP `429`，JSON code 为 `RATE_LIMITED`，带 `X-Trace-Id`；`Retry-After` 为向上取整后的秒数且最小为 1。下游若返回同名限流头，网关覆盖而不是重复追加。未配置限流、鉴权失败、路由失败或 Redis 故障降级放行时不伪造网关限流头。
+
+限流判断为放行的请求，若随后终端同步或异步失败、由网关生成 `500`、`502`、`503` 或 `504` 错误响应，该错误响应同样带本次判断的三个限流头；错误自身的状态码、code、消息、`Retry-After` 等既有错误头和 `X-Trace-Id` 保持不变，同名限流头以本次判断的值覆盖且不重复追加。客户端取消不产生响应。
 
 ## 转发与错误行为
 

@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core.request;
 
+import java.util.Map;
 import java.util.Objects;
 
 import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
@@ -24,6 +25,7 @@ public final class RequestContext {
     private RateLimitOutcome rateLimitOutcome = RateLimitOutcome.NOT_APPLICABLE;
     private RateLimitDimension rateLimitDimension;
     private Long rateLimitRemaining;
+    private Map<String, String> rateLimitResponseHeaders;
 
     private final GatewayConfigSnapshot snapshot;
 
@@ -60,4 +62,8 @@ public final class RequestContext {
     public void rateLimitDimension(RateLimitDimension dimension) { rateLimitDimension = dimension; }
     public Long rateLimitRemaining() { return rateLimitRemaining; }
     public void rateLimitRemaining(Long remaining) { rateLimitRemaining = remaining; }
+    public Map<String, String> rateLimitResponseHeaders() { return rateLimitResponseHeaders; }
+    public void rateLimitResponseHeaders(Map<String, String> headers) {
+        rateLimitResponseHeaders = headers == null ? null : Map.copyOf(headers);
+    }
 }
