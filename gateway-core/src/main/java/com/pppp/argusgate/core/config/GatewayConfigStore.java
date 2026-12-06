@@ -1,7 +1,11 @@
 package com.pppp.argusgate.core.config;
 
 import java.time.Clock;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import org.slf4j.Logger;
@@ -11,8 +15,10 @@ public final class GatewayConfigStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(GatewayConfigStore.class);
     private final GatewayConfigCompiler compiler;
+    private final Object publicationLock = new Object();
     private final AtomicReference<GatewayConfigSnapshot> current;
-    private java.util.function.Consumer<GatewayConfigSnapshot> publicationListener = ignored -> { };
+    private final List<Consumer<GatewayConfigSnapshot>> reconciliationListeners = new CopyOnWriteArrayList<>();
+    private final List<Consumer<GatewayConfigSnapshot>> publicationListeners = new CopyOnWriteArrayList<>();
 
     public GatewayConfigStore(GatewayConfigCandidate initial, Clock clock) {
         this(initial, clock, new GatewayConfigCapabilities(false, false), null);
@@ -38,12 +44,33 @@ public final class GatewayConfigStore {
     }
 
     public GatewayConfigSnapshot current() {
-        return current.get();
+        // Compilation and ordinary publication observers do not hold this lock. Readers only
+        // coordinate with runtime reconciliation, so new policy cannot precede its breaker state.
+        synchronized (publicationLock) {
+            return current.get();
+        }
     }
 
-    public synchronized void onPublish(java.util.function.Consumer<GatewayConfigSnapshot> listener) {
-        publicationListener = java.util.Objects.requireNonNull(listener);
-        notifyPublication(current.get());
+    /**
+     * Registers runtime state reconciliation that must finish before requests can read a new
+     * snapshot. Ordinary notifications belong in {@link #onPublish(Consumer)} instead.
+     */
+    public synchronized Runnable onReconcile(Consumer<GatewayConfigSnapshot> listener) {
+        Consumer<GatewayConfigSnapshot> checked = Objects.requireNonNull(listener);
+        reconciliationListeners.add(checked);
+        notifyListener(checked, current.get());
+        return () -> reconciliationListeners.remove(checked);
+    }
+
+    /**
+     * Observes the initial snapshot and committed updates in publication order, outside the
+     * request-reader lock. A slow observer may delay the next update, but never snapshot reads.
+     */
+    public synchronized Runnable onPublish(Consumer<GatewayConfigSnapshot> listener) {
+        Consumer<GatewayConfigSnapshot> checked = Objects.requireNonNull(listener);
+        publicationListeners.add(checked);
+        notifyListener(checked, current.get());
+        return () -> publicationListeners.remove(checked);
     }
 
     public synchronized GatewayConfigUpdateResult update(GatewayConfigCandidate candidate) {
@@ -62,18 +89,29 @@ public final class GatewayConfigStore {
             LOG.warn("config update failed currentVersion={} reason={}", previous.version(), exception.getMessage());
             throw exception;
         }
-        current.set(next);
-        logSuccess(previous.version(), next);
+        synchronized (publicationLock) {
+            current.set(next);
+            for (Consumer<GatewayConfigSnapshot> listener : reconciliationListeners) {
+                notifyListener(listener, next);
+            }
+        }
         notifyPublication(next);
+        logSuccess(previous.version(), next);
         return new GatewayConfigUpdateResult(previous.version(), next.version(), next.routeCount(), next.keyCount());
     }
 
     private void notifyPublication(GatewayConfigSnapshot snapshot) {
+        for (Consumer<GatewayConfigSnapshot> listener : publicationListeners) {
+            notifyListener(listener, snapshot);
+        }
+    }
+
+    private static void notifyListener(Consumer<GatewayConfigSnapshot> listener, GatewayConfigSnapshot snapshot) {
         try {
-            publicationListener.accept(snapshot);
+            listener.accept(snapshot);
         } catch (RuntimeException exception) {
-            // Publication has committed. Subscription recovery must not report a configuration rollback.
-            LOG.warn("config subscription coordination deferred configVersion={}", snapshot.version());
+            // Publication has committed. No listener may report a configuration rollback.
+            LOG.warn("config publication listener failed configVersion={}", snapshot.version());
         }
     }
 

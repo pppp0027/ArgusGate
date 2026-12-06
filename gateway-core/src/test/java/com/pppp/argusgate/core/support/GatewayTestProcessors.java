@@ -1,0 +1,52 @@
+package com.pppp.argusgate.core.support;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.GatewayFilter;
+import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
+import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.registry.ServiceDirectory;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
+import com.pppp.argusgate.core.resilience.DelayScheduler;
+
+/** Shares production terminal assembly for tests that do not configure retries. */
+public final class GatewayTestProcessors {
+
+    private static final DelayScheduler NO_RETRIES = new DelayScheduler() {
+        @Override
+        public CompletableFuture<Void> schedule(Duration delay) {
+            throw new AssertionError("retry scheduling requires a dedicated test fixture");
+        }
+
+        @Override
+        public void close() {
+        }
+    };
+
+    private GatewayTestProcessors() {
+    }
+
+    public static GatewayRequestProcessor create(GatewayConfigStore store, List<GatewayFilter> filters,
+                                                  HttpUpstreamInvoker invoker, Duration responseTimeout,
+                                                  GatewayErrors errors) {
+        return create(store, filters, invoker, responseTimeout, errors, new ServiceDirectory());
+    }
+
+    public static GatewayRequestProcessor create(GatewayConfigStore store, List<GatewayFilter> filters,
+                                                  HttpUpstreamInvoker invoker, Duration responseTimeout,
+                                                  GatewayErrors errors, ServiceDirectory directory) {
+        CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
+        store.onReconcile(circuits::reconcile);
+        ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(invoker,
+                new UpstreamTargetResolver(directory), directory, circuits, NO_RETRIES,
+                responseTimeout, Clock.systemUTC());
+        return new GatewayRequestProcessor(store, filters, executor, errors);
+    }
+}

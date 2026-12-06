@@ -7,22 +7,34 @@ import java.util.Set;
 
 public record Route(String routeId, String pathPattern, Set<String> methods,
                     UpstreamTarget target, int stripPrefix, AuthPolicy authPolicy,
-                    RateLimitPolicy rateLimitPolicy) {
+                    RateLimitPolicy rateLimitPolicy, ResiliencePolicy resiliencePolicy) {
 
     public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
                  int stripPrefix, AuthPolicy authPolicy) {
-        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, null);
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, null, null);
+    }
+
+    public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
+                 int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy) {
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, rateLimitPolicy, null);
     }
 
     public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
                  int stripPrefix, AuthPolicy authPolicy) {
-        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy, null);
+        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy, null, null);
     }
 
     public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
                  int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy) {
         this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy,
-                rateLimitPolicy);
+                rateLimitPolicy, null);
+    }
+
+    public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
+                 int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy,
+                 ResiliencePolicy resiliencePolicy) {
+        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy,
+                rateLimitPolicy, resiliencePolicy);
     }
 
     public URI upstreamUri() {

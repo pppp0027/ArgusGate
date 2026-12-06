@@ -7,10 +7,16 @@ import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
+import com.pppp.argusgate.core.resilience.CircuitOutcome;
+import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.route.RouteMatch;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 
+/**
+ * Per-request data. Its monitor orders processor cancellation and terminal dispatch/settlement;
+ * neither layer may publish cancellation or downstream accounting outside that ordering.
+ */
 public final class RequestContext {
 
     private final GatewayRequest request;
@@ -21,11 +27,15 @@ public final class RequestContext {
     private GatewayErrorCode errorCode;
     private ApiKeyAuthenticator.Failure authFailure;
     private String upstreamService;
-    private String upstreamInstance;
+    private volatile String upstreamInstance;
     private RateLimitOutcome rateLimitOutcome = RateLimitOutcome.NOT_APPLICABLE;
     private RateLimitDimension rateLimitDimension;
     private Long rateLimitRemaining;
     private Map<String, String> rateLimitResponseHeaders;
+    private volatile boolean cancelled;
+    private volatile int upstreamAttempts;
+    private volatile CircuitState circuitState = CircuitState.DISABLED;
+    private volatile CircuitOutcome circuitOutcome = CircuitOutcome.NOT_APPLICABLE;
 
     private final GatewayConfigSnapshot snapshot;
 
@@ -40,6 +50,8 @@ public final class RequestContext {
     }
 
     public GatewayConfigSnapshot snapshot() { return snapshot; }
+    public boolean cancelled() { return cancelled; }
+    void markCancelled() { cancelled = true; }
     public GatewayRequest request() { return request; }
     public String traceId() { return request.traceId(); }
     public GatewayErrorCode rejection() { return rejection; }
@@ -65,5 +77,15 @@ public final class RequestContext {
     public Map<String, String> rateLimitResponseHeaders() { return rateLimitResponseHeaders; }
     public void rateLimitResponseHeaders(Map<String, String> headers) {
         rateLimitResponseHeaders = headers == null ? null : Map.copyOf(headers);
+    }
+    public int upstreamAttempts() { return upstreamAttempts; }
+    public void upstreamAttempts(int attempts) { upstreamAttempts = attempts; }
+    public CircuitState circuitState() { return circuitState; }
+    public void circuitState(CircuitState state) {
+        circuitState = state == null ? CircuitState.DISABLED : state;
+    }
+    public CircuitOutcome circuitOutcome() { return circuitOutcome; }
+    public void circuitOutcome(CircuitOutcome outcome) {
+        circuitOutcome = outcome == null ? CircuitOutcome.NOT_APPLICABLE : outcome;
     }
 }

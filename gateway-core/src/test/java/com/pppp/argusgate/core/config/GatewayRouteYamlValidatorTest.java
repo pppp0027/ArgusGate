@@ -1,0 +1,299 @@
+package com.pppp.argusgate.core.config;
+
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.env.OriginTrackedMapPropertySource;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.boot.origin.OriginTrackedValue;
+import org.springframework.boot.origin.TextResourceOrigin;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.io.ByteArrayResource;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+
+class GatewayRouteYamlValidatorTest {
+
+    static final String ROUTE = """
+            route-id: demo
+            path-pattern: /api/**
+            methods: [GET]
+            upstream-uri: http://localhost:12345
+            auth-policy: NONE
+            """;
+    static final String RETRY = "{max-attempts: 3, initial-backoff: 50ms, max-backoff: 500ms}";
+    static final String CIRCUIT = "{sliding-window-size: 20, minimum-calls: 10, failure-rate-threshold: 50, "
+            + "wait-duration-in-open-state: 30s, permitted-calls-in-half-open: 3}";
+
+    @Test
+    void permitsAnchorsAliasesAndMergesAtEveryRelevantLevel() throws Exception {
+        String yaml = """
+                retry: &retry {max-attempts: 3, initial-backoff: 50ms, max-backoff: 500ms}
+                policy: &policy
+                  timeout: 2s
+                  retry: *retry
+                base: &base
+                  path-pattern: /api/**
+                  methods: &methods [GET]
+                  upstream-uri: http://localhost:12345
+                  auth-policy: NONE
+                  resilience: &resilience
+                    <<: *policy
+                    timeout: 1s
+                route-list: &routes
+                  - <<: *base
+                    route-id: first
+                  - <<: *base
+                    route-id: second
+                    path-pattern: /other/**
+                    methods: *methods
+                    resilience: *resilience
+                gateway: &gateway
+                  routes: *routes
+                defaults: &defaults
+                  argusgate:
+                    <<: *gateway
+                <<: *defaults
+                """;
+        var environment = yamlEnvironment(yaml);
+        assertThatCode(() -> GatewayRouteYamlValidator.validate(environment)).doesNotThrowAnyException();
+        var routes = org.springframework.boot.context.properties.bind.Binder.get(environment)
+                .bind("argusgate", GatewayProperties.class).get().toCandidate().routes();
+        assertThat(routes).hasSize(2);
+        assertThat(routes).allSatisfy(route -> assertThat(route.resiliencePolicy().timeout()).hasSeconds(1));
+    }
+
+    @Test
+    void keepsSpringPlaceholdersWorkingForRouteDurationAndIntegerValues() throws Exception {
+        var environment = yamlEnvironment(routeYaml("""
+                resilience:
+                  timeout: ${TEST_ROUTE_TIMEOUT:2s}
+                  retry:
+                    max-attempts: ${TEST_ROUTE_ATTEMPTS:3}
+                    initial-backoff: ${TEST_ROUTE_INITIAL_BACKOFF:50ms}
+                    max-backoff: 500ms
+                """.stripTrailing().replace("\n", "\n      ")));
+        environment.getPropertySources().addFirst(new MapPropertySource("test-overrides",
+                Map.of("TEST_ROUTE_TIMEOUT", "1500ms", "TEST_ROUTE_ATTEMPTS", "2")));
+        GatewayRouteYamlValidator.validate(environment);
+        var policy = org.springframework.boot.context.properties.bind.Binder.get(environment)
+                .bind("argusgate", GatewayProperties.class).get().toCandidate().routes().get(0).resiliencePolicy();
+        assertThat(policy.timeout()).hasMillis(1500);
+        assertThat(policy.retry().maxAttempts()).isEqualTo(2);
+        assertThat(policy.retry().initialBackoff()).hasMillis(50);
+    }
+
+    @Test
+    void permitsMergeSequencePrecedenceAndExplicitOverrides() throws Exception {
+        String yaml = """
+                first: &first {timeout: 1s}
+                second: &second {timeout: 2s, retry: %s}
+                argusgate:
+                  routes:
+                    - %s
+                      resilience:
+                        <<: [*first, *second]
+                """.formatted(RETRY, ROUTE.stripTrailing().replace("\n", "\n      "));
+        var environment = yamlEnvironment(yaml);
+        GatewayRouteYamlValidator.validate(environment);
+        var policy = org.springframework.boot.context.properties.bind.Binder.get(environment)
+                .bind("argusgate", GatewayProperties.class).get().toCandidate().routes().get(0).resiliencePolicy();
+        assertThat(policy.timeout()).hasSeconds(1);
+        assertThat(policy.retry().maxAttempts()).isEqualTo(3);
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidShapes")
+    void rejectsEmptyObjectsUnknownFieldsDuplicatesMissingFieldsAndWrongTypes(String policy, String field) {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(routeYaml("resilience: " + policy)))
+                .withMessageContaining("argusgate.routes[0].resilience" + field)
+                .withMessageNotContaining("test-only-secret-value");
+    }
+
+    static Stream<Arguments> invalidShapes() {
+        return Stream.of(
+                Arguments.of("{}", ""),
+                Arguments.of("null", ""), Arguments.of("[]", ""), Arguments.of("false", ""),
+                Arguments.of("{timeout: {}}", ".timeout"),
+                Arguments.of("{timeout: [2s]}", ".timeout"),
+                Arguments.of("{timeout: null}", ".timeout"),
+                Arguments.of("{timeout: false}", ".timeout"),
+                Arguments.of("{timeout: test-only-secret-value}", ".timeout"),
+                Arguments.of("{timeout: 1s, timeout: 2s}", ".timeout"),
+                Arguments.of("{timeOut: 2s}", ".timeOut"),
+                Arguments.of("{unknown: test-only-secret-value}", ".unknown"),
+                Arguments.of("{retry: {}}", ".retry"),
+                Arguments.of("{retry: []}", ".retry"),
+                Arguments.of("{retry: null}", ".retry"),
+                Arguments.of("{retry: {max-attempts: 3, initial-backoff: 50ms}}", ".retry.max-backoff"),
+                Arguments.of("{retry: {max-attempts: 3, initial-backoff: 50ms, max-backoff: 500ms, extra: 1}}", ".retry.extra"),
+                Arguments.of("{retry: {max-attempts: 2, max-attempts: 3, initial-backoff: 0ms, max-backoff: 0ms}}", ".retry.max-attempts"),
+                Arguments.of("{retry: {max-attempts: '3', initial-backoff: 0ms, max-backoff: 0ms}}", ".retry.max-attempts"),
+                Arguments.of("{retry: {max-attempts: 2.5, initial-backoff: 0ms, max-backoff: 0ms}}", ".retry.max-attempts"),
+                Arguments.of("{retry: {max-attempts: true, initial-backoff: 0ms, max-backoff: 0ms}}", ".retry.max-attempts"),
+                Arguments.of("{circuit-breaker: {}}", ".circuit-breaker"),
+                Arguments.of("{circuit-breaker: null}", ".circuit-breaker"),
+                Arguments.of("{circuit-breaker: []}", ".circuit-breaker"),
+                Arguments.of("{circuit-breaker: {sliding-window-size: 20}}", ".circuit-breaker."),
+                Arguments.of("{circuit-breaker: " + CIRCUIT.replace("50,", "50.5,") + "}", ".circuit-breaker.failure-rate-threshold"),
+                Arguments.of("{circuit-breaker: " + CIRCUIT.replace("30s", "[30s]") + "}", ".circuit-breaker.wait-duration-in-open-state"),
+                Arguments.of("{circuit-breaker: " + CIRCUIT.replace("20,", "20, sliding-window-size: 30,") + "}", ".circuit-breaker.sliding-window-size"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"maxAttempts", "max_attempts", "Max-Attempts", "maxattempts"})
+    void rejectsRelaxedFieldAliasesIncludingThoseInsideMergedMappings(String alias) {
+        String yaml = "defaults: &defaults {" + alias + ": 3, initial-backoff: 0ms, max-backoff: 0ms}\n"
+                + routeYaml("resilience: {retry: {<<: *defaults}}");
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(yaml))
+                .withMessageContaining("argusgate.routes[0].resilience.retry." + alias);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "resilience: {<<: {}}",
+            "resilience: {retry: {<<: {}}}",
+            "resilience: {circuit-breaker: {<<: {}}}",
+            "resilience: {<<: {timeout: 1s, timeout: 2s}}",
+            "resilience: {<<: {extra: 1}}",
+            "resilience: {<<: [{timeout: 1s}, {extra: 1}]}",
+            "resilience: {<<: 1}",
+            "resilience: {<<: [1]}",
+            "resilience: &cycle {<<: *cycle}",
+            "resilience: {<<: {timeout: 1s}, <<: {timeout: 2s}}"})
+    void validatesMergedContentAndRejectsInvalidOrRecursiveMerges(String field) {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(routeYaml(field)))
+                .withMessageContaining("argusgate.routes[0].resilience");
+    }
+
+    @Test
+    void aliasToAnEmptyObjectIsRejectedEvenWhenAnotherRouteHasACompletePolicy() {
+        String yaml = "empty: &empty {}\n" + routeYaml("resilience: {timeout: 2s}")
+                + "    - route-id: other\n      resilience: *empty\n";
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(yaml))
+                .withMessageContaining("argusgate.routes[1].resilience");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"argusgate.routes: {}", "argusgate.routes: 3", "argusgate:\n  routes: null",
+            "argusgate:\n  routes: []", "argusgate:\n  routes: [3]"})
+    void rejectsInvalidRouteListShapes(String yaml) {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(yaml))
+                .withMessageContaining("argusgate.routes");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"route-id: first\n      route-id: second", "routeId: demo", "path_pattern: /api/**",
+            "methods: GET", "methods: [3]", "route-id: 3", "strip-prefix: 1.5",
+            "rate-limit: {}", "rate-limit: {capacity: 1, capacity: 2, refill-tokens: 1, refill-period: 1s, dimension: ROUTE}"})
+    void validatesAllRouteObjectsAndScalarTypes(String field) {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw("argusgate:\n  routes:\n    - " + field + "\n"))
+                .withMessageContaining("argusgate.routes[0]");
+    }
+
+    @Test
+    void dottedRouteListKeepsTheSameObjectValidation() throws Exception {
+        String yaml = routeYaml("resilience: {timeout: 1s}")
+                .replace("argusgate:\n  routes:", "argusgate.routes:");
+        GatewayRouteYamlValidator.validate(yamlEnvironment(yaml));
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(yaml.replace("{timeout: 1s}", "{}")))
+                .withMessageContaining("argusgate.routes[0].resilience");
+    }
+
+    @Test
+    void rejectsDuplicateRouteListsWithoutMakingUnrelatedMappingsStrict() {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw("""
+                argusgate:
+                  routes: [{route-id: first}]
+                  routes: [{route-id: second}]
+                """))
+                .withMessageContaining("argusgate.routes");
+        assertThatCode(() -> validateRaw("unrelated: {setting: 1, setting: 2}\n"
+                + routeYaml("resilience: {timeout: 1s}"))).doesNotThrowAnyException();
+    }
+
+    @Test
+    void keepsEmptyObjectChecksScopedToEachRouteAndPropertySource() {
+        Map<String, Object> values = new LinkedHashMap<>();
+        values.put("argusgate.routes[0].resilience", "");
+        values.put("argusgate.routes[1].resilience.timeout", "1s");
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("test", values));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayRouteYamlValidator.validate(environment))
+                .withMessageContaining("argusgate.routes[0].resilience");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"argusgate.routes[0].resilience.retry.maxAttempts",
+            "argusgate.routes[0].resilience.retry.max_attempts", "argusgate.routes[0].routeId",
+            "argusgate.routes[0].methods[bad]", "argusgate.routes[0].resilience.timeout[0]",
+            "argusgate.routes[0][0].resilience.timeout", "argusgate.routes[bad].resilience.timeout"})
+    void rejectsMalformedFlattenedRouteFieldNames(String name) {
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("test", Map.of(name, "1")));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayRouteYamlValidator.validate(environment))
+                .withMessageContaining("argusgate.routes");
+    }
+
+    @Test
+    void leavesUnrelatedApplicationPropertiesAndRelaxedNamesAlone() throws Exception {
+        var environment = yamlEnvironment("""
+                another-app:
+                  unknown: {any-shape: [1, true]}
+                argusgate:
+                  server:
+                    maxRequestSize: 2KB
+                    ignored-setting: true
+                  upstream:
+                    response_timeout: 150ms
+                """ + routeYaml("resilience: {timeout: 1s}").replace("argusgate:\n", ""));
+        GatewayRouteYamlValidator.validate(environment);
+        var properties = org.springframework.boot.context.properties.bind.Binder.get(environment)
+                .bind("argusgate", GatewayProperties.class).get();
+        assertThat(properties.getServer().getMaxRequestSize().toBytes()).isEqualTo(2048);
+        assertThat(properties.getUpstream().getResponseTimeout()).hasMillis(150);
+    }
+
+    static String routeYaml(String field) {
+        return "argusgate:\n  routes:\n    - " + ROUTE.stripTrailing().replace("\n", "\n      ")
+                + "\n      " + field + "\n";
+    }
+
+    static StandardEnvironment yamlEnvironment(String yaml) throws Exception {
+        StandardEnvironment environment = new StandardEnvironment();
+        for (var source : new YamlPropertySourceLoader().load("test-yaml", resource(yaml))) {
+            environment.getPropertySources().addLast(source);
+        }
+        return environment;
+    }
+
+    private static void validateRaw(String yaml) {
+        var resource = resource(yaml);
+        var origin = new TextResourceOrigin(resource, new TextResourceOrigin.Location(0, 0));
+        StandardEnvironment environment = new StandardEnvironment();
+        // A real origin-backed source preserves the original text even for duplicate keys that
+        // Spring's loader would reject before producing flattened properties.
+        environment.getPropertySources().addFirst(new OriginTrackedMapPropertySource("raw-yaml",
+                Map.of("argusgate.routes[0].route-id", OriginTrackedValue.of("demo", origin))));
+        GatewayRouteYamlValidator.validate(environment);
+    }
+
+    private static ByteArrayResource resource(String yaml) {
+        return new ByteArrayResource(yaml.getBytes(StandardCharsets.UTF_8), "in-memory route YAML") {
+            @Override
+            public String getFilename() {
+                return "routes.yml";
+            }
+        };
+    }
+}

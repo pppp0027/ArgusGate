@@ -1,6 +1,6 @@
 # 本地 Nacos 配置与服务发现
 
-本目录用于任务 005 的本地演练：Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
+本目录保留任务 005 的 Nacos 操作步骤与历史演练记录；当前网关已支持任务 007 的路由超时、有限重试、熔断及实例被动健康，新的故障演练入口为 [docs/fault-drills.md](../../docs/fault-drills.md)。Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
 
 Nacos 只能运行在可信内网。本 Compose 仅供本机开发，缺少生产所需的 TLS、集群、外部存储和安全运维配置，不可直接用于生产。不要打印 `docker compose config`、容器环境或客户端 Properties，它们可能包含凭据；不要开启 shell 的 `set -x`。以下步骤是操作说明，**不是已执行的验收结果**。
 
@@ -59,7 +59,7 @@ PY
 
 在控制台 `public` 命名空间的配置管理中，新建 `Data ID=argusgate-gateway.json`、`Group=ARGUSGATE`、格式 JSON；将临时文件中的完整 JSON 填入并发布。保持文件本地，不把真实哈希粘贴进验收记录、聊天或仓库。路由 `demo-http` 将 `/api/demo/**` 去掉前两段后转发到 `lb://demo-provider`，仅允许 GET/POST，使用 `API_KEY`。
 
-网关启用 Nacos 后仅从 Nacos 加载路由与 Key。配置缺失、空、非法、读取失败或服务端不可达都使网关启动失败；不得依赖 YAML 或 SDK 磁盘缓存兜底。JSON 必须整份发布，含 `schemaVersion=1`、`routes`、`api-keys`，未知字段和重复字段会被拒绝。
+网关启用 Nacos 后仅从 Nacos 加载路由与 Key。配置缺失、空、非法、读取失败或服务端不可达都使网关启动失败；不得依赖 YAML 或 SDK 磁盘缓存兜底。JSON 必须整份发布，含 `schemaVersion=1`、`routes`、`api-keys`，未知字段和重复字段会被拒绝。路由可选的 `resilience` 与限流策略随完整配置热更新；时长用 `timeout-ms`、`initial-backoff-ms` 等整数毫秒字段，具体必填项和范围见 [配置参考](../../docs/config-reference.md)。仓库主示例不加入 `resilience`，此时全局超时、一次调用、不启用熔断的行为保持；`lb://` 实例仍受默认被动健康约束。
 
 ## 3. 启动网关和两个 demo 实例
 
@@ -139,7 +139,7 @@ kill -TERM "$ARGUSGATE_DEMO_A_PID"
 argusgate_request -i http://127.0.0.1:8080/api/demo/echo/no-instances
 ```
 
-应得到 `503`、JSON `code=SERVICE_UNAVAILABLE` 和 `X-Trace-Id`，错误响应不包含 Nacos 地址或实例列表。尚未传播下线但已经选中不可达实例时，连接失败仍为 502、响应超时仍为 504；本任务没有上游失败重试或主动健康检查。
+应得到 `503`、JSON `code=SERVICE_UNAVAILABLE` 和 `X-Trace-Id`，错误响应不包含 Nacos 地址或实例列表。尚未传播下线但实际调用不可达实例时，连接失败仍映射为 502、响应超时仍映射为 504；未配置 `resilience.retry` 不重试，但被动健康会按连续失败摘除实例。配置重试后也仅限安全方法与明确的瞬时失败。全部正常注销使目录变空，没有真实调用，不记熔断失败，不能据此证明 `CIRCUIT_OPEN`；静态死目标或持久假实例的专门演练见 [故障演练](../../docs/fault-drills.md)。不实现主动探活。
 
 ## 6. 合法、非法、重复配置与收敛
 
@@ -161,7 +161,7 @@ argusgate_request -i http://127.0.0.1:8080/api/demo/echo/disconnected
 argusgate_request -i http://127.0.0.1:8080/api/static/echo/disconnected
 ```
 
-网关应继续运行，保留旧配置和最后一次健康实例列表；上游仍在线时两个请求应成功。记录配置监听与发现订阅各自的断连状态及最后成功同步时间，确认没有高频重复错误。在 Nacos 离线期间停止一个 demo，旧目录可能仍选中该地址并得到 502/504，这是陈旧状态的边界，不能清空目录或误报 503；保留一个存活 demo 继续演练。
+网关应继续运行，保留旧配置和最后一次健康实例列表；上游仍在线时两个请求应成功。记录配置监听与发现订阅各自的断连状态及最后成功同步时间，确认没有高频重复错误。在 Nacos 离线期间停止一个 demo，旧目录可能仍选中该地址；当前版本未配置重试时先得到 502/504，达到被动健康阈值后摘除该实例，其他可用实例继续承接。配置安全重试后也可能由其他实例恢复为 200，应结合 `upstreamAttempts` 与健康变化日志判断。目录列表不能因注册中心断连而清空；首次尝试确实没有可选实例时才返回 `SERVICE_UNAVAILABLE`。保留一个存活 demo 继续演练。第 9 节的 15/9 分布是任务 005 当时的历史观测，不用新行为改写它。
 
 ```bash
 docker compose -f deploy/nacos/docker-compose.yml start nacos

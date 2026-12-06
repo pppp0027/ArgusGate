@@ -31,6 +31,19 @@ public final class HttpUpstreamInvoker {
 
     public CompletableFuture<GatewayResponse> invoke(RouteMatch match, GatewayRequest request,
                                                      ApiKeyIdentity identity, URI base) {
+        return invoke(match, request, identity, base, responseTimeout);
+    }
+
+    /**
+     * One upstream attempt with a per-attempt deadline. The deadline covers the complete response
+     * body, not only the response headers.
+     */
+    public CompletableFuture<GatewayResponse> invoke(RouteMatch match, GatewayRequest request,
+                                                     ApiKeyIdentity identity, URI base,
+                                                     Duration attemptTimeout) {
+        if (attemptTimeout == null || attemptTimeout.isNegative() || attemptTimeout.isZero()) {
+            throw new IllegalArgumentException("attempt timeout must be positive");
+        }
         String basePath = base.getRawPath() == null ? "" : base.getRawPath();
         if (basePath.endsWith("/")) {
             basePath = basePath.substring(0, basePath.length() - 1);
@@ -38,7 +51,7 @@ public final class HttpUpstreamInvoker {
         String query = request.target().getRawQuery();
         URI target = URI.create(base.getScheme() + "://" + base.getRawAuthority() + basePath + match.path()
                 + (query == null ? "" : "?" + query));
-        HttpRequest.Builder builder = HttpRequest.newBuilder(target).timeout(responseTimeout)
+        HttpRequest.Builder builder = HttpRequest.newBuilder(target).timeout(attemptTimeout)
                 .method(request.method(), request.body().length == 0
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(request.body()));
         headerPolicy.requestHeaders(request, identity).forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
@@ -54,7 +67,7 @@ public final class HttpUpstreamInvoker {
             }
         });
         // The full-body deadline also covers peers that send headers then stall mid-body.
-        result.orTimeout(responseTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        result.orTimeout(attemptTimeout.toNanos(), TimeUnit.NANOSECONDS);
         result.whenComplete((response, error) -> {
             if (error != null) {
                 exchange.cancel(true);

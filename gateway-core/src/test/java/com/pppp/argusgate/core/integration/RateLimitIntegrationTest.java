@@ -42,6 +42,7 @@ import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.route.RouteFilter;
+import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
@@ -206,15 +207,17 @@ class RateLimitIntegrationTest {
     }
 
     @Test
-    void synchronousUpstreamFailureAfterAllowedStillCarriesRateLimitHeaders() throws Exception {
+    void synchronousClientInternalFailureAfterAllowedStillCarriesRateLimitHeaders() throws Exception {
         Fixture fixture = fixture(RateLimitFailureMode.FAIL_OPEN, allowedChecker(), failingClient(false),
                 new AtomicInteger());
 
         GatewayResponse response = fixture.processor.process(request("/api/limited/echo", TEST_KEY))
                 .get(1, TimeUnit.SECONDS);
 
-        assertThat(response.status()).isEqualTo(502);
-        assertThat(errorCode(response)).isEqualTo("BAD_GATEWAY");
+        // IllegalStateException is a gateway/client implementation error, not evidence that the
+        // upstream connection failed. The resilient terminal deliberately maps it to INTERNAL_ERROR.
+        assertThat(response.status()).isEqualTo(500);
+        assertThat(errorCode(response)).isEqualTo("INTERNAL_ERROR");
         assertThat(response.headers()).containsEntry("X-RateLimit-Limit", List.of("3"))
                 .containsEntry("X-RateLimit-Remaining", List.of("2"))
                 .containsEntry("X-RateLimit-Reset", List.of("1234"));
@@ -450,8 +453,8 @@ class RateLimitIntegrationTest {
         filters.addAll(beforeRateLimit);
         filters.add(new RateLimitFilter(checker, true, mode));
         filters.addAll(afterRateLimit);
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(store, filters, invoker,
-                new GatewayErrors(MAPPER));
+        GatewayRequestProcessor processor = GatewayTestProcessors.create(store, filters, invoker,
+                Duration.ofSeconds(1), new GatewayErrors(MAPPER));
         return new Fixture(processor, store, checker, forwarded);
     }
 

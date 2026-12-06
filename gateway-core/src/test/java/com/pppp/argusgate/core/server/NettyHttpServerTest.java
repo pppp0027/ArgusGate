@@ -18,6 +18,7 @@ import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
@@ -33,8 +34,8 @@ class NettyHttpServerTest {
         properties.getServer().setPort(0);
         HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(HttpClient.newHttpClient(),
                 Duration.ofSeconds(1), new HttpHeaderPolicy());
-        GatewayRequestProcessor service = new GatewayRequestProcessor(
-                store(), List.of(new AccessLogFilter(), new RouteFilter()), invoker,
+        GatewayRequestProcessor service = GatewayTestProcessors.create(
+                store(), List.of(new AccessLogFilter(), new RouteFilter()), invoker, Duration.ofSeconds(1),
                 new GatewayErrors(new ObjectMapper()));
         NettyHttpServer server = new NettyHttpServer(properties, service);
         server.start();
@@ -58,10 +59,10 @@ class NettyHttpServerTest {
     void stopIsSafeBeforeStartAndCanBeRepeated() {
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
-        NettyHttpServer server = new NettyHttpServer(properties, new GatewayRequestProcessor(
+        NettyHttpServer server = new NettyHttpServer(properties, GatewayTestProcessors.create(
                 store(), List.of(new AccessLogFilter(), new RouteFilter()),
                 new HttpUpstreamInvoker(HttpClient.newHttpClient(), Duration.ofSeconds(1), new HttpHeaderPolicy()),
-                new GatewayErrors(new ObjectMapper())));
+                Duration.ofSeconds(1), new GatewayErrors(new ObjectMapper())));
         server.stop();
         assertThat(server.isRunning()).isFalse();
     }

@@ -20,6 +20,11 @@ public final class RouteTable {
         this.routes = List.copyOf(ordered);
     }
 
+    /** Immutable routes in matching order; used to reconcile per-route state on publication. */
+    public List<Route> routes() {
+        return routes;
+    }
+
     public RouteMatch match(String method, String rawPath) {
         List<Route> candidates = routes.stream().filter(route -> matchesPath(route, rawPath)).toList();
         if (candidates.isEmpty()) {

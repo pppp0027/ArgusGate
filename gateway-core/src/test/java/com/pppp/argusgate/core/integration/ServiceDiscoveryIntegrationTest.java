@@ -25,10 +25,9 @@ import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
-import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
-import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.server.NettyHttpServer;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
@@ -89,9 +88,9 @@ class ServiceDiscoveryIntegrationTest {
                 new GatewayConfigCandidate(properties.toCandidate().routes(), List.of()),
                 Clock.systemUTC(), true, null);
         GatewayErrors errors = new GatewayErrors(MAPPER);
-        gateway = new NettyHttpServer(properties, new GatewayRequestProcessor(store,
-                List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()), invoker, errors,
-                new UpstreamTargetResolver(directory)));
+        gateway = new NettyHttpServer(properties, GatewayTestProcessors.create(store,
+                List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()), invoker,
+                properties.getUpstream().getResponseTimeout(), errors, directory));
         Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
         LOGS.start();
         logger.addAppender(LOGS);
@@ -125,7 +124,7 @@ class ServiceDiscoveryIntegrationTest {
         assertThat(LOGS.list.stream().map(ILoggingEvent::getFormattedMessage)
                 .filter(message -> message.contains("routeId=good ")))
                 .anySatisfy(message -> assertThat(message)
-                        .contains("upstreamService=good-service", "upstreamInstance=good-1"));
+                        .contains("upstreamService=good-service", "upstreamInstance=good-1", "upstreamAttempts=1"));
     }
 
     @Test
@@ -147,6 +146,10 @@ class ServiceDiscoveryIntegrationTest {
         assertThat(error.get("traceId").asText()).isNotBlank();
         assertThat(response.headers().firstValue("X-Trace-Id")).contains(error.get("traceId").asText());
         assertThat(response.body()).doesNotContain("empty-service", "nacos", "127.0.0.1");
+        assertThat(LOGS.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.contains("routeId=empty ")))
+                .anySatisfy(message -> assertThat(message)
+                        .contains("upstreamService=empty-service", "upstreamInstance=-", "upstreamAttempts=0"));
     }
 
     @Test

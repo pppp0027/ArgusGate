@@ -11,6 +11,7 @@ public enum GatewayErrorCode {
     BAD_GATEWAY(502, "bad gateway"),
     GATEWAY_TIMEOUT(504, "gateway timeout"),
     INTERNAL_ERROR(500, "internal server error"),
+    CIRCUIT_OPEN(503, "circuit open"),
     SERVICE_UNAVAILABLE(503, "service unavailable"),
     RATE_LIMIT_UNAVAILABLE(503, "rate limit unavailable");
 
