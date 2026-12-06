@@ -179,7 +179,7 @@ Netty 产生的 400、413 拒绝请求也在进入处理器时固定快照。访
 
 Route 的上游目标区分静态 HTTP(S) 目标和服务目标（`lb://服务名/基础路径`）；服务目标只描述服务名与可选基础路径，不携带 Nacos 类型。实例目录保存 UpstreamInstance 的不可变列表，服务发现适配器负责把注册中心事件转换为列表。当前实例类型只被流量治理上下文消费，因此保留在 `gateway-core.registry`。
 
-可选中实例的稳定标识必须为 1～256 个字母、数字、点、下划线、连字符或冒号，否则只过滤该实例，不让整个服务目录失效；冒号用于兼容无 SDK 实例 ID 时生成的 `service:cluster:ip:port` 回退标识（含 IPv6）。标识不改写、不截断，过滤日志只记录拒绝数量，因此访问日志的 `upstreamInstance` 字段保持 `key=value` 可稳定解析。
+可选中实例的稳定标识必须为 1～256 个字母、数字、点、下划线、连字符、冒号、`#` 或 `@`，否则只过滤该实例，不让整个服务目录失效；冒号用于兼容无 SDK 实例 ID 时生成的 `service:cluster:ip:port` 回退标识（含 IPv6），`#` 与 `@` 用于兼容 Nacos 3.3.0 临时实例默认生成的 `ip#port#cluster#group@@service` 标识。标识不改写、不截断，过滤日志只记录拒绝数量，因此访问日志的 `upstreamInstance` 字段保持 `key=value` 可稳定解析。
 
 配置来源修订标识（source revision）描述实际输入内容，与进程内 ConfigVersion 分开：来源、修订和编译结果在同一份快照中发布。Nacos 通知由有界单线程更新器串行处理，允许用最后通知替换未处理的中间内容。最近处理摘要用于抑制重复非法输入，当前生效摘要用于避免重复发布；A→非法B→A 保持版本，A→合法C→A 可以重新发布。去重发生在串行处理阶段，不能丢弃用于替换待处理B的最新A。
 
@@ -253,9 +253,31 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 
 目录先过滤 Nacos 不健康、禁用或非法实例，再按服务名、实例 ID、scheme、host、port 维护本地健康状态。每次尝试的连接失败、响应超时和任意 5xx 递增连续失败；`<500` 清零。达到启动阈值后摘除，到期后恢复探测优先于普通轮询；多个实例到期时先探测最早到期者，每个逻辑请求最多承担一个恢复探测。每个实例同时最多一个真实请求探测，探测不推进正常轮询状态；其他请求选择其余健康实例，没有候选时返回 503 `SERVICE_UNAVAILABLE`。
 
-探测成功清零连续失败和退避，失败后摘除时长翻倍并封顶；客户端取消释放探测许可且不记失败。服务级临界区协调列表替换、选择与探测领取，实例状态在短临界区内更新。删除实例、服务或变更具体端点时退休旧状态，迟到结果不得复活它；状态表随当前目录清理，不积累历史端点。熔断是逻辑请求口径，而这一层保留每次实际尝试的故障证据，即使重试最终恢复成功，坏实例仍可被摘除。
+探测成功清零连续失败和退避，失败后摘除时长翻倍并封顶；客户端取消释放探测许可且不记失败。服务级临界区协调列表替换、选择与探测领取，实例状态在短临界区内更新，健康事件日志在退出 `ConcurrentHashMap.computeIfPresent` 后记录，不拖住同服务或无关服务的目录操作。删除实例、服务或变更具体端点时退休旧状态，迟到结果不得复活它；状态表随当前目录清理，不积累历史端点。熔断是逻辑请求口径，而这一层保留每次实际尝试的故障证据，即使重试最终恢复成功，坏实例仍可被摘除。
 
-延迟调度使用有界执行器与待执行许可，不在 EventLoop 中 sleep；时钟、随机源与调度器可注入，测试可确定推进时序。处理器返回的 Future 与终端使用同一个 `RequestContext` 监视器协调取消、尝试派发和结果结算。取消先取得结算权时，先标记请求取消，终止在途调用和未执行退避，不提交后续失败统计；最终完成先取得结算权时，结算与结果传播保持同一顺序；处理器 Future 已完成后取消返回失败，不回溯改写先前结果。这样不会出现外层已宣布取消成功而内层随后仍提交失败的情况。关闭时拒绝新重试、取消待执行退避并关闭执行器，关闭后不重建。访问日志补充 `upstreamAttempts`、`circuitState` 和 `circuitOutcome`，最后实例只记录最后一次真实尝试；熔断转换与实例摘除/恢复只记状态变化，字段和枚举见 [配置参考](config-reference.md)。
+延迟调度使用有界执行器与待执行许可，不在 EventLoop 中 sleep；时钟、随机源与调度器可注入，测试可确定推进时序。处理器返回的 Future 与终端使用同一个 `RequestContext` 监视器协调状态判定、所有权转移、尝试派发与尝试级健康反馈；取消或最终完成在锁内通过 `SettlementState`（`ACTIVE` / `SETTLED` / `CANCELLED`）取得唯一结算权，随后在锁外执行熔断记账/许可释放、在途操作取消、`CompletableFuture` 结果传播、过滤器链收尾与访问日志。取消先取得结算权时，标记取消并在锁外终止在途调用与未执行退避，不提交后续失败统计；最终完成先取得结算权时，并发取消在锁内看到已结算并立即返回 `false`，不回溯改写结果。关闭时拒绝新重试、取消待执行退避并关闭执行器，关闭后不重建。访问日志补充 `upstreamAttempts`、`circuitState` 和 `circuitOutcome`，最后实例只记录最后一次真实尝试；熔断转换与实例摘除/恢复只记状态变化，字段和枚举见 [配置参考](config-reference.md)。
+
+### 锁与回调边界
+
+| 组件 | 锁范围与保护的不变量 | 锁内禁止事项与慢回调边界 |
+|---|---|---|
+| `GatewayConfigStore` | `current()` 无锁读取 `AtomicReference`；`update()` / `onReconcile()` / `onPublish()` 使用写侧同步，保证版本号单调递增、`reconcile -> current.set(next) -> publish` 顺序及有序通知 | 新快照在 `onReconcile`（如 `CircuitBreakerRegistry::reconcile`）完成后才通过 `current.set(next)` 发布，确保读者看到新快照时熔断状态已协调完成；慢编译、慢协调、慢普通观察者和发布日志均不阻塞 `current()` 读取旧快照或已提交新快照 |
+| `CircuitBreakerRegistry` | 全局锁仅保护生命周期协调与弱快照映射查找；单个 `CircuitBreaker` 锁保护计数窗口与状态转换 | `reconcile` 先在锁外构建目标策略映射，锁内完成状态更新与快照绑定，锁外输出日志；`admit`/`record` 取得实例并释放全局锁后再执行准入与日志 |
+| `ServiceDirectory` | `ConcurrentHashMap.compute*` 与服务级 `Entry` 锁保护实例列表替换、SWRR 与被动健康状态 | 健康事件日志在退出 `computeIfPresent` 后输出，慢日志不阻塞同服务或无关服务的替换与选择 |
+| `RequestContext` / `GatewayRequestProcessor` / `ResilientUpstreamExecutor` | `RequestContext` 监视器保护单次请求的 `SettlementState` 所有权转移、尝试派发（`invoker.invoke`）与尝试级健康更新，防止取消滑入派发窗口或与完成重复结算 | 熔断 `admit`/`record`/`release`、在途 Future 取消、监听注册、`output.complete`/`cancel`、过滤器链与 `AccessLogFilter` 均在锁外执行 |
+
+### 路由 YAML 定向严格校验
+
+`GatewayYamlPropertySourceLoader` 仅负责接管 YAML 加载阶段并对 SnakeYAML 解析异常做错误脱敏（只报告安全资源标识与行列号，不泄露源文本、凭据或原始 cause，且不把无关配置段的语法错误误归因到 `argusgate.routes`）。
+
+路由字段的语义与结构严格校验则由单权威入口 `GatewayConfiguration.gatewayRouteConfigValidator()`（静态 `BeanFactoryPostProcessor`）统一触发：它在 `ConfigData`、`@SpringBootTest` / `ApplicationContextInitializer` / `ApplicationContextRunner` 覆写全部生效之后、且在 `ConfigurationPropertiesBindingPostProcessor` 绑定 `GatewayProperties` 之前执行，既消除了 `EnvironmentPostProcessor` 与 `gatewayConfigStore` 的重复校验与双次解析，也能阻止 Spring `Binder` 在类型转换失败时回显敏感值。
+
+之所以仍保留面向 `argusgate.routes` 的 SnakeYAML AST 校验、而不完全依赖 Spring Boot 默认 relaxed binding，是因为 Spring 的属性平铺与宽松绑定会抹平空对象（如 `resilience: {}`）、重复键、原生标量类型标签（如 `'3'` 与 `3`），并静默接受拼写别名（如 `maxAttempts`、`max_attempts`）或未知字段。校验器拆分为四个单一职责协作类，同时保持其余配置段继续使用 Spring 默认宽松绑定：
+
+- `GatewayRouteYamlValidator`：薄入口，按 Spring 列表覆盖优先级定位最高优先级的 `argusgate.routes` `PropertySource`，执行平铺属性名与空对象检查，并通过 `OriginLookup` 找到来源 YAML 资源。
+- `RouteYamlSchema`：集中定义规范路由字段白名单、对象路径、平铺属性语法解析与脱敏异常构造。
+- `RouteYamlTree`：基于 SnakeYAML AST 仅提取生效文档行范围内的路由节点，通过 `MappingScope`（`ROOT` / `ARGUSGATE` / `STRICT`）实现定向严格边界、YAML `<<` 合并/环检测/重复键校验，以及保留标量标签的平铺路由还原。
+- `RouteYamlNodeValidator`：校验路由列表、嵌套对象、必填策略字段和原生标量类型，整数与时长占位符复用 Spring `ApplicationConversionService` 与 `DurationStyle`。
 
 ### 七个设计取舍
 
