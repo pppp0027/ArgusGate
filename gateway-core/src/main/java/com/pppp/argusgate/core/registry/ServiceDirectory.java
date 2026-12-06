@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,11 +92,15 @@ public final class ServiceDirectory {
         if (selection == null || selection.health() == null) {
             return;
         }
+        AtomicReference<InstanceHealthEvent> event = new AtomicReference<>();
         services.computeIfPresent(selection.instance().serviceName(), (service, entry) -> {
-            entry.record(selection, outcome, clock.instant(), healthSettings)
-                    .ifPresent(ServiceDirectory::logHealthEvent);
+            entry.record(selection, outcome, clock.instant(), healthSettings).ifPresent(event::set);
             return entry;
         });
+        InstanceHealthEvent recorded = event.get();
+        if (recorded != null) {
+            logHealthEvent(recorded);
+        }
     }
 
     public void releaseAttempt(InstanceSelection selection) {

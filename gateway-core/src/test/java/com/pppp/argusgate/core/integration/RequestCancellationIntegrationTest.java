@@ -11,12 +11,22 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
@@ -26,6 +36,7 @@ import com.pppp.argusgate.core.registry.UpstreamInstance;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
@@ -38,6 +49,7 @@ import com.pppp.argusgate.model.route.ResiliencePolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -97,6 +109,141 @@ class RequestCancellationIntegrationTest {
         assertThat(fixture.directory.select("demo")).isPresent();
     }
 
+    @Test
+    void completionCallbacksAndAccessLogRunOutsideRequestContextMonitor() throws Exception {
+        Fixture fixture = new Fixture(true);
+        Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        CountDownLatch logEntered = new CountDownLatch(1);
+        CountDownLatch logResume = new CountDownLatch(1);
+        AtomicBoolean logHeldContextLock = new AtomicBoolean(true);
+        AtomicBoolean callbackHeldContextLock = new AtomicBoolean(true);
+        AppenderBase<ILoggingEvent> blockingAppender = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("traceId=cancel-race")) {
+                    RequestContext ctx = fixture.capturedContext.get();
+                    logHeldContextLock.set(ctx == null || Thread.holdsLock(ctx));
+                    logEntered.countDown();
+                    try {
+                        if (!logResume.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("access log appender was not released");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(exception);
+                    }
+                }
+            }
+        };
+        blockingAppender.start();
+        logger.addAppender(blockingAppender);
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            CompletableFuture<GatewayResponse> output = fixture.processor.process(request());
+            output.whenComplete((res, err) -> {
+                RequestContext ctx = fixture.capturedContext.get();
+                callbackHeldContextLock.set(ctx == null || Thread.holdsLock(ctx));
+            });
+
+            Future<?> completion = threads.submit(() -> fixture.exchange.complete(response(200)));
+            assertThat(logEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Access log is blocked outside the RequestContext monitor: concurrent cancel acquires
+            // the monitor immediately, sees settlement ownership already claimed, and returns false.
+            assertThat(threads.submit(() -> output.cancel(true)).get(1, TimeUnit.SECONDS)).isFalse();
+            assertThat(output).isNotCancelled();
+
+            logResume.countDown();
+            completion.get(2, TimeUnit.SECONDS);
+            assertThat(output.get(2, TimeUnit.SECONDS).status()).isEqualTo(200);
+            assertThat(logHeldContextLock).isFalse();
+            assertThat(callbackHeldContextLock).isFalse();
+            assertThat(fixture.circuits.state("demo")).contains(CircuitState.CLOSED);
+        } finally {
+            logResume.countDown();
+            logger.detachAppender(blockingAppender);
+            blockingAppender.stop();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void cancellationCallbacksAndAccessLogRunOutsideRequestContextMonitor() {
+        Fixture fixture = new Fixture(true);
+        Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        AtomicBoolean logObserved = new AtomicBoolean();
+        AtomicBoolean logHeldContextLock = new AtomicBoolean(true);
+        AtomicBoolean callbackHeldContextLock = new AtomicBoolean(true);
+        AppenderBase<ILoggingEvent> observer = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("traceId=cancel-race")) {
+                    RequestContext ctx = fixture.capturedContext.get();
+                    logObserved.set(true);
+                    logHeldContextLock.set(ctx == null || Thread.holdsLock(ctx));
+                }
+            }
+        };
+        observer.start();
+        logger.addAppender(observer);
+        try {
+            CompletableFuture<GatewayResponse> output = fixture.processor.process(request());
+            output.whenComplete((res, err) -> {
+                RequestContext ctx = fixture.capturedContext.get();
+                callbackHeldContextLock.set(ctx == null || Thread.holdsLock(ctx));
+            });
+
+            assertThat(output.cancel(true)).isTrue();
+            assertThat(output).isCancelled();
+            assertThat(fixture.exchange).isCancelled();
+            assertThat(logObserved).isTrue();
+            assertThat(logHeldContextLock).isFalse();
+            assertThat(callbackHeldContextLock).isFalse();
+            assertThat(fixture.circuits.state("demo")).contains(CircuitState.CLOSED);
+            assertThat(fixture.directory.select("demo")).isPresent();
+        } finally {
+            logger.detachAppender(observer);
+            observer.stop();
+        }
+    }
+
+    @Test
+    void concurrentCancellationAndCompletionSettleExactlyOnce() throws Exception {
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            for (int round = 0; round < 50; round++) {
+                Fixture fixture = new Fixture();
+                CompletableFuture<GatewayResponse> output = fixture.processor.process(request());
+                CyclicBarrier barrier = new CyclicBarrier(2);
+                Future<Boolean> cancelResult = threads.submit(() -> {
+                    barrier.await(2, TimeUnit.SECONDS);
+                    return output.cancel(true);
+                });
+                Future<?> completeResult = threads.submit(() -> {
+                    barrier.await(2, TimeUnit.SECONDS);
+                    fixture.exchange.complete(response(500));
+                    return null;
+                });
+                boolean cancelled = cancelResult.get(2, TimeUnit.SECONDS);
+                completeResult.get(2, TimeUnit.SECONDS);
+                if (cancelled) {
+                    assertThat(output).isCancelled();
+                    assertThat(fixture.circuits.state("demo")).contains(CircuitState.CLOSED);
+                    assertThat(fixture.directory.select("demo")).isPresent();
+                } else {
+                    assertThat(output).isNotCancelled();
+                    assertThat(output.get(2, TimeUnit.SECONDS).status()).isEqualTo(500);
+                    assertThat(fixture.circuits.state("demo")).contains(CircuitState.OPEN);
+                    assertThat(fixture.directory.select("demo")).isEmpty();
+                }
+            }
+        } finally {
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
     private static GatewayRequest request() {
         return new GatewayRequest("GET", URI.create("/echo"), Map.of(), new byte[0],
                 "127.0.0.1", "cancel-race");
@@ -112,9 +259,14 @@ class RequestCancellationIntegrationTest {
                 Duration.ofMillis(100), Duration.ofSeconds(1)), healthClock);
         final CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
         final CompletableFuture<GatewayResponse> exchange = new CompletableFuture<>();
+        final AtomicReference<RequestContext> capturedContext = new AtomicReference<>();
         final GatewayRequestProcessor processor;
 
         Fixture() {
+            this(false);
+        }
+
+        Fixture(boolean withAccessLog) {
             Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
             Route route = new Route("demo", "/**", Set.of("GET"), URI.create("lb://demo"), 0,
                     AuthPolicy.NONE, null, new ResiliencePolicy(Duration.ofSeconds(1), null,
@@ -135,7 +287,14 @@ class RequestCancellationIntegrationTest {
             ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(invoker,
                     new UpstreamTargetResolver(directory), directory, circuits, unusedDelays,
                     Duration.ofSeconds(1), clock);
-            processor = new GatewayRequestProcessor(store, List.of(new RouteFilter()), executor,
+            GatewayFilter capture = (context, chain) -> {
+                capturedContext.set(context);
+                return chain.next();
+            };
+            List<GatewayFilter> filters = withAccessLog
+                    ? List.of(capture, new AccessLogFilter(), new RouteFilter())
+                    : List.of(new RouteFilter());
+            processor = new GatewayRequestProcessor(store, filters, executor,
                     new GatewayErrors(new ObjectMapper()));
         }
     }

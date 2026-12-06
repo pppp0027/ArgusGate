@@ -78,16 +78,13 @@ public final class ResilientUpstreamExecutor {
             if (context.cancelled()) {
                 return CompletableFuture.failedFuture(new CancellationException());
             }
-            return start(context);
         }
+        return start(context);
     }
 
     private CompletableFuture<GatewayResponse> start(RequestContext context) {
         long started = nanoTime.getAsLong();
         Route route = context.routeMatch().route();
-        if (route.target() instanceof UpstreamTarget.Service service) {
-            context.upstreamService(service.serviceName());
-        }
         ResiliencePolicy policy = route.resiliencePolicy();
         Duration timeout = policy != null && policy.timeout() != null ? policy.timeout() : defaultTimeout;
         RetryPolicy retry = policy == null ? null : policy.retry();
@@ -95,22 +92,61 @@ public final class ResilientUpstreamExecutor {
         long budget = nanos(backoff.totalBudget(timeout, maxAttempts, retry));
         CircuitDecision decision = policy != null && policy.circuitBreaker() != null
                 ? circuits.admit(context.snapshot(), route.routeId(), clock.instant()) : new CircuitDecision.Untracked();
-        context.circuitState(decision.state());
-        if (decision instanceof CircuitDecision.Rejected rejected) {
-            context.circuitOutcome(CircuitOutcome.REJECTED);
-            return CompletableFuture.failedFuture(new GatewayException(GatewayErrorCode.CIRCUIT_OPEN,
-                    Map.of("Retry-After", Long.toString(Math.max(1, rejected.retryAfter().toSeconds())))));
+        CircuitDecision.Allowed admission = decision instanceof CircuitDecision.Allowed allowed ? allowed : null;
+
+        Run run;
+        PostLockAction action;
+        boolean releaseAdmission = false;
+        synchronized (context) {
+            if (route.target() instanceof UpstreamTarget.Service service) {
+                context.upstreamService(service.serviceName());
+            }
+            if (context.cancelled()) {
+                releaseAdmission = admission != null;
+                if (releaseAdmission) {
+                    context.circuitState(decision.state());
+                    context.circuitOutcome(CircuitOutcome.CANCELLED);
+                }
+                run = null;
+                action = null;
+            } else {
+                context.circuitState(decision.state());
+                if (decision instanceof CircuitDecision.Rejected rejected) {
+                    context.circuitOutcome(CircuitOutcome.REJECTED);
+                    context.claimSettlement();
+                    return CompletableFuture.failedFuture(new GatewayException(GatewayErrorCode.CIRCUIT_OPEN,
+                            Map.of("Retry-After", Long.toString(Math.max(1, rejected.retryAfter().toSeconds())))));
+                }
+                run = new Run(context, route, timeout, retry, maxAttempts, budget, started, admission);
+                action = run.attemptUnderLock();
+            }
         }
-        Run run = new Run(context, route, timeout, retry, maxAttempts, budget, started,
-                decision instanceof CircuitDecision.Allowed allowed ? allowed : null);
-        run.attempt();
+        if (run == null) {
+            if (releaseAdmission) {
+                circuits.release(route.routeId(), admission);
+            }
+            return CompletableFuture.failedFuture(new CancellationException());
+        }
+        run.executeOutsideLock(action);
         return run.result;
     }
 
+    private sealed interface PostLockAction {
+        PostLockAction NONE = new None();
+
+        record None() implements PostLockAction { }
+        record ObserveExchange(CompletableFuture<GatewayResponse> exchange) implements PostLockAction { }
+        record ObserveDelay(CompletableFuture<Void> delay) implements PostLockAction { }
+        record Settle(GatewayResponse response, Throwable failure, CircuitResult outcome) implements PostLockAction { }
+        record Cancel(boolean releaseCircuit, InstanceSelection selection,
+                      CompletableFuture<?> operation, boolean mayInterruptIfRunning) implements PostLockAction { }
+    }
+
     /**
-     * Dispatch, completion and processor cancellation share the request context monitor. A cancel
-     * cannot slip between the last check and sendAsync, or become externally successful before a
-     * completion that already owns settlement has finished its downstream accounting.
+     * Dispatch, health recording, and settlement/cancellation ownership share the request context
+     * monitor so a cancel cannot slip between the last check and sendAsync or claim success while
+     * completion owns settlement. Circuit recording/release, operation cancellation, future
+     * listener registration, and result/access-log propagation all run outside this monitor.
      */
     private final class Run {
         private final RequestContext context;
@@ -122,36 +158,41 @@ public final class ResilientUpstreamExecutor {
         private final long startedNanos;
         private final CircuitDecision.Allowed admission;
         private final Set<String> tried = new HashSet<>();
-        private final CompletableFuture<GatewayResponse> result = new CompletableFuture<>() {
-            @Override
-            public boolean cancel(boolean mayInterruptIfRunning) {
-                synchronized (context) {
-                    if (finished) {
-                        return isCancelled();
-                    }
-                    finished = true;
-                    if (admission != null) {
-                        circuits.release(route.routeId(), admission);
-                        context.circuitOutcome(CircuitOutcome.CANCELLED);
-                    }
-                    releaseSelection(AttemptOutcome.CANCELLED);
-                    CompletableFuture<?> operation = activeOperation;
-                    activeOperation = null;
-                    if (operation != null) {
-                        operation.cancel(mayInterruptIfRunning);
-                    }
-                    return super.cancel(mayInterruptIfRunning);
-                }
-            }
-        };
+        private final RunFuture result = new RunFuture();
         private CompletableFuture<?> activeOperation;
         private InstanceSelection activeSelection;
         private int attempts;
         private boolean usedProbe;
         private boolean finished;
+        private boolean cancelled;
         private GatewayResponse lastResponse;
         private Throwable lastFailure;
         private CircuitResult lastResult = CircuitResult.NOT_RECORDED;
+
+        private final class RunFuture extends CompletableFuture<GatewayResponse> {
+            @Override
+            public boolean cancel(boolean mayInterruptIfRunning) {
+                PostLockAction action;
+                synchronized (context) {
+                    if (finished) {
+                        if (!cancelled) {
+                            return false;
+                        }
+                        action = null;
+                    } else {
+                        action = claimCancelUnderLock(mayInterruptIfRunning);
+                    }
+                }
+                if (action != null) {
+                    executeOutsideLock(action);
+                }
+                return super.cancel(mayInterruptIfRunning);
+            }
+
+            boolean finishCancel(boolean mayInterruptIfRunning) {
+                return super.cancel(mayInterruptIfRunning);
+            }
+        }
 
         private Run(RequestContext context, Route route, Duration timeout, RetryPolicy retry,
                     int maxAttempts, long budget, long started, CircuitDecision.Allowed admission) {
@@ -165,44 +206,33 @@ public final class ResilientUpstreamExecutor {
             this.admission = admission;
         }
 
-        private void attempt() {
-            synchronized (context) {
-                attemptUnderLock();
-            }
-        }
-
-        private void attemptUnderLock() {
+        private PostLockAction attemptUnderLock() {
             if (finished) {
-                return;
+                return PostLockAction.NONE;
             }
             if (context.cancelled()) {
-                result.cancel(true);
-                return;
+                return claimCancelUnderLock(true);
             }
             try {
                 long remaining = remaining();
                 if (remaining <= 0) {
-                    finishLast();
-                    return;
+                    return claimFinishLastUnderLock();
                 }
                 var target = resolver.resolveForAttempt(route, context, tried, clock.instant(), !usedProbe);
                 if (target.isEmpty()) {
                     if (attempts == 0) {
-                        finish(null, new GatewayException(GatewayErrorCode.SERVICE_UNAVAILABLE),
+                        return claimFinishUnderLock(null, new GatewayException(GatewayErrorCode.SERVICE_UNAVAILABLE),
                                 CircuitResult.NOT_RECORDED);
-                    } else {
-                        finishLast();
                     }
-                    return;
+                    return claimFinishLastUnderLock();
                 }
                 ResolvedTarget resolved = target.get();
                 activeSelection = resolved.selection();
                 // Selection and URI construction also consume the total deadline.
                 remaining = remaining();
                 if (remaining <= 0) {
-                    releaseSelection(AttemptOutcome.NOT_RECORDED);
-                    finishLast();
-                    return;
+                    releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
+                    return claimFinishLastUnderLock();
                 }
                 CompletableFuture<GatewayResponse> exchange = invoker.invoke(context.routeMatch(), context.request(),
                         context.identity(), resolved.base(), Duration.ofNanos(Math.min(timeoutNanos, remaining)));
@@ -217,32 +247,33 @@ public final class ResilientUpstreamExecutor {
                     usedProbe |= resolved.selection().probe();
                 }
                 activeOperation = exchange;
-                exchange.whenComplete(this::onAttemptComplete);
+                return new PostLockAction.ObserveExchange(exchange);
             } catch (RuntimeException exception) {
-                releaseSelection(AttemptOutcome.NOT_RECORDED);
-                finishInternal();
+                releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
+                return claimFinishInternalUnderLock();
             }
         }
 
         private void onAttemptComplete(GatewayResponse response, Throwable failure) {
+            PostLockAction action;
             synchronized (context) {
-                completeUnderLock(response, failure);
+                action = completeUnderLock(response, failure);
             }
+            executeOutsideLock(action);
         }
 
-        private void completeUnderLock(GatewayResponse response, Throwable failure) {
+        private PostLockAction completeUnderLock(GatewayResponse response, Throwable failure) {
             if (finished) {
-                return;
+                return PostLockAction.NONE;
             }
             if (context.cancelled()) {
-                result.cancel(true);
-                return;
+                return claimCancelUnderLock(true);
             }
             activeOperation = null;
             try {
                 boolean transientFailure;
                 if (failure == null && response != null) {
-                    releaseSelection(response.status() < 500 ? AttemptOutcome.SUCCESS : AttemptOutcome.FAILURE);
+                    releaseSelectionUnderLock(response.status() < 500 ? AttemptOutcome.SUCCESS : AttemptOutcome.FAILURE);
                     lastResult = response.status() < 500 ? CircuitResult.SUCCESS : CircuitResult.FAILURE;
                     lastResponse = response;
                     lastFailure = null;
@@ -250,11 +281,10 @@ public final class ResilientUpstreamExecutor {
                 } else {
                     AttemptFailureKind kind = UpstreamFailureClassifier.classify(failure);
                     if (!kind.upstreamFailure()) {
-                        releaseSelection(AttemptOutcome.NOT_RECORDED);
-                        finishInternal();
-                        return;
+                        releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
+                        return claimFinishInternalUnderLock();
                     }
-                    releaseSelection(AttemptOutcome.FAILURE);
+                    releaseSelectionUnderLock(AttemptOutcome.FAILURE);
                     lastResult = CircuitResult.FAILURE;
                     lastResponse = null;
                     lastFailure = failure;
@@ -262,84 +292,131 @@ public final class ResilientUpstreamExecutor {
                 }
                 if (transientFailure && retry != null && attempts < maxAttempts
                         && RetryDecision.methodSafeToRetry(context.request().method())) {
-                    scheduleRetry();
-                } else {
-                    finishLast();
+                    return scheduleRetryUnderLock();
                 }
+                return claimFinishLastUnderLock();
             } catch (RuntimeException exception) {
-                releaseSelection(AttemptOutcome.NOT_RECORDED);
-                finishInternal();
+                releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
+                return claimFinishInternalUnderLock();
             }
         }
 
-        private void scheduleRetry() {
+        private PostLockAction scheduleRetryUnderLock() {
             Duration wait = backoff.jitter(backoff.base(attempts, retry));
             if (remaining() <= nanos(wait)) {
-                finishLast();
-                return;
+                return claimFinishLastUnderLock();
             }
             CompletableFuture<Void> delay;
             try {
                 delay = delays.schedule(wait);
             } catch (RuntimeException exception) {
-                finishLast();
-                return;
+                return claimFinishLastUnderLock();
             }
             activeOperation = delay;
-            delay.whenComplete((ignored, failure) -> {
-                synchronized (context) {
-                    if (finished) {
-                        return;
-                    }
-                    activeOperation = null;
-                    if (failure == null) {
-                        attempt();
-                    } else {
-                        finishLast();
-                    }
+            return new PostLockAction.ObserveDelay(delay);
+        }
+
+        private void onDelayComplete(Void ignored, Throwable failure) {
+            PostLockAction action;
+            synchronized (context) {
+                if (finished) {
+                    return;
                 }
-            });
+                activeOperation = null;
+                if (context.cancelled()) {
+                    action = claimCancelUnderLock(true);
+                } else if (failure == null) {
+                    action = attemptUnderLock();
+                } else {
+                    action = claimFinishLastUnderLock();
+                }
+            }
+            executeOutsideLock(action);
         }
 
         private long remaining() {
             return budgetNanos - (nanoTime.getAsLong() - startedNanos);
         }
 
-        private void finishLast() {
+        private PostLockAction claimFinishLastUnderLock() {
             if (lastResponse == null && lastFailure == null) {
-                finish(null, new GatewayException(GatewayErrorCode.GATEWAY_TIMEOUT), CircuitResult.NOT_RECORDED);
-            } else {
-                finish(lastResponse, lastFailure, lastResult);
+                return claimFinishUnderLock(null, new GatewayException(GatewayErrorCode.GATEWAY_TIMEOUT),
+                        CircuitResult.NOT_RECORDED);
             }
+            return claimFinishUnderLock(lastResponse, lastFailure, lastResult);
         }
 
-        private void finishInternal() {
-            finish(null, new GatewayException(GatewayErrorCode.INTERNAL_ERROR), CircuitResult.NOT_RECORDED);
+        private PostLockAction claimFinishInternalUnderLock() {
+            return claimFinishUnderLock(null, new GatewayException(GatewayErrorCode.INTERNAL_ERROR),
+                    CircuitResult.NOT_RECORDED);
         }
 
-        private void finish(GatewayResponse response, Throwable failure, CircuitResult outcome) {
+        private PostLockAction claimFinishUnderLock(GatewayResponse response, Throwable failure, CircuitResult outcome) {
             if (finished) {
-                return;
+                return PostLockAction.NONE;
             }
             finished = true;
+            context.claimSettlement();
             if (admission != null) {
-                circuits.record(route.routeId(), admission, outcome, clock.instant());
                 context.circuitOutcome(switch (outcome) {
                     case SUCCESS -> CircuitOutcome.SUCCESS;
                     case FAILURE -> CircuitOutcome.FAILURE;
                     case NOT_RECORDED -> CircuitOutcome.NOT_APPLICABLE;
                 });
             }
-            if (failure == null) {
-                result.complete(response);
-            } else {
-                result.completeExceptionally(failure);
+            return new PostLockAction.Settle(response, failure, outcome);
+        }
+
+        private PostLockAction claimCancelUnderLock(boolean mayInterruptIfRunning) {
+            finished = true;
+            cancelled = true;
+            context.claimCancel();
+            boolean releaseCircuit = admission != null;
+            if (releaseCircuit) {
+                context.circuitOutcome(CircuitOutcome.CANCELLED);
+            }
+            InstanceSelection selection = takeSelection();
+            CompletableFuture<?> operation = activeOperation;
+            activeOperation = null;
+            return new PostLockAction.Cancel(releaseCircuit, selection, operation, mayInterruptIfRunning);
+        }
+
+        private void executeOutsideLock(PostLockAction action) {
+            if (action instanceof PostLockAction.ObserveExchange observe) {
+                observe.exchange().whenComplete(this::onAttemptComplete);
+            } else if (action instanceof PostLockAction.ObserveDelay observe) {
+                observe.delay().whenComplete(this::onDelayComplete);
+            } else if (action instanceof PostLockAction.Settle settle) {
+                if (admission != null) {
+                    circuits.record(route.routeId(), admission, settle.outcome(), clock.instant());
+                }
+                if (settle.failure() == null) {
+                    result.complete(settle.response());
+                } else {
+                    result.completeExceptionally(settle.failure());
+                }
+            } else if (action instanceof PostLockAction.Cancel cancel) {
+                if (cancel.releaseCircuit()) {
+                    circuits.release(route.routeId(), admission);
+                }
+                if (cancel.selection() != null && directory != null) {
+                    directory.recordAttempt(cancel.selection(), AttemptOutcome.CANCELLED);
+                }
+                if (cancel.operation() != null) {
+                    cancel.operation().cancel(cancel.mayInterruptIfRunning());
+                }
+                result.finishCancel(cancel.mayInterruptIfRunning());
             }
         }
 
-        private void releaseSelection(AttemptOutcome outcome) {
+        private InstanceSelection takeSelection() {
             InstanceSelection selection = activeSelection;
             activeSelection = null;
+            return selection;
+        }
+
+        private void releaseSelectionUnderLock(AttemptOutcome outcome) {
+            InstanceSelection selection = takeSelection();
             if (selection != null && directory != null) {
                 directory.recordAttempt(selection, outcome);
             }

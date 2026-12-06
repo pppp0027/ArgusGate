@@ -1,9 +1,15 @@
 package com.pppp.argusgate.core.registry;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -14,7 +20,9 @@ import java.util.stream.Collectors;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import ch.qos.logback.core.read.ListAppender;
+import com.pppp.argusgate.core.resilience.AttemptOutcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
@@ -157,6 +165,76 @@ class ServiceDirectoryTest {
         } finally {
             workers.shutdownNow();
             assertThat(workers.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void blockingHealthEventLogDoesNotBlockUnrelatedOrSameServiceDirectoryOperations() throws Exception {
+        Instant now = Instant.parse("2030-01-01T00:00:00Z");
+        ServiceDirectory directory = new ServiceDirectory(
+                new InstanceHealthSettings(1, Duration.ofSeconds(10), Duration.ofSeconds(60)),
+                Clock.fixed(now, ZoneOffset.UTC));
+        directory.replace("alpha", List.of(
+                new UpstreamInstance("alpha", "A1", "127.0.0.1", 8081, 1, true, true, "http"),
+                new UpstreamInstance("alpha", "A2", "127.0.0.1", 8082, 1, true, true, "http")));
+        directory.replace("beta", List.of(
+                new UpstreamInstance("beta", "B1", "127.0.0.1", 9081, 1, true, true, "http")));
+
+        InstanceSelection selected = directory.selectForAttempt("alpha", Set.of(), now).orElseThrow();
+        String ejectedId = selected.instance().instanceId();
+        String survivingId = ejectedId.equals("A1") ? "A2" : "A1";
+
+        Logger logger = (Logger) LoggerFactory.getLogger(ServiceDirectory.class);
+        CountDownLatch logEntered = new CountDownLatch(1);
+        CountDownLatch logResume = new CountDownLatch(1);
+        AppenderBase<ILoggingEvent> blockingAppender = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (event.getFormattedMessage().contains("instance health changed")
+                        && event.getFormattedMessage().contains("service=alpha")) {
+                    logEntered.countDown();
+                    try {
+                        if (!logResume.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("health log appender was not released");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(exception);
+                    }
+                }
+            }
+        };
+        blockingAppender.start();
+        logger.addAppender(blockingAppender);
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> record = threads.submit(() -> directory.recordAttempt(selected, AttemptOutcome.FAILURE));
+            assertThat(logEntered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // Unrelated service replacement and selection must not be blocked by alpha's health log.
+            threads.submit(() -> directory.replace("beta", List.of(
+                    new UpstreamInstance("beta", "B2", "127.0.0.1", 9082, 1, true, true, "http"))))
+                    .get(1, TimeUnit.SECONDS);
+            assertThat(threads.submit(() -> directory.select("beta").orElseThrow().instanceId())
+                    .get(1, TimeUnit.SECONDS)).isEqualTo("B2");
+
+            // Same-service selection and replacement must also proceed because computeIfPresent already returned.
+            assertThat(threads.submit(() -> directory.select("alpha").orElseThrow().instanceId())
+                    .get(1, TimeUnit.SECONDS)).isEqualTo(survivingId);
+            threads.submit(() -> directory.replace("alpha", List.of(
+                    new UpstreamInstance("alpha", "A1", "127.0.0.1", 8081, 1, true, true, "http"),
+                    new UpstreamInstance("alpha", "A2", "127.0.0.1", 8082, 1, true, true, "http"),
+                    new UpstreamInstance("alpha", "A3", "127.0.0.1", 8083, 1, true, true, "http"))))
+                    .get(1, TimeUnit.SECONDS);
+
+            logResume.countDown();
+            record.get(2, TimeUnit.SECONDS);
+        } finally {
+            logResume.countDown();
+            logger.detachAppender(blockingAppender);
+            blockingAppender.stop();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
         }
     }
 

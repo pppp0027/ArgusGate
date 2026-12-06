@@ -14,10 +14,17 @@ import com.pppp.argusgate.model.auth.ApiKeyIdentity;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 
 /**
- * Per-request data. Its monitor orders processor cancellation and terminal dispatch/settlement;
- * neither layer may publish cancellation or downstream accounting outside that ordering.
+ * Per-request data. Its monitor orders settlement/cancellation state transitions and terminal
+ * attempt dispatch/health updates; result propagation, access logging, and other external
+ * callbacks must run outside this monitor after ownership has been claimed.
  */
 public final class RequestContext {
+
+    private enum SettlementState {
+        ACTIVE,
+        SETTLED,
+        CANCELLED
+    }
 
     private final GatewayRequest request;
     private final GatewayErrorCode rejection;
@@ -32,7 +39,7 @@ public final class RequestContext {
     private RateLimitDimension rateLimitDimension;
     private Long rateLimitRemaining;
     private Map<String, String> rateLimitResponseHeaders;
-    private volatile boolean cancelled;
+    private volatile SettlementState settlementState = SettlementState.ACTIVE;
     private volatile int upstreamAttempts;
     private volatile CircuitState circuitState = CircuitState.DISABLED;
     private volatile CircuitOutcome circuitOutcome = CircuitOutcome.NOT_APPLICABLE;
@@ -50,8 +57,26 @@ public final class RequestContext {
     }
 
     public GatewayConfigSnapshot snapshot() { return snapshot; }
-    public boolean cancelled() { return cancelled; }
-    void markCancelled() { cancelled = true; }
+    public boolean cancelled() { return settlementState == SettlementState.CANCELLED; }
+    public boolean settled() { return settlementState == SettlementState.SETTLED; }
+
+    /** Must be called while holding this context's monitor. */
+    public boolean claimCancel() {
+        if (settlementState == SettlementState.SETTLED) {
+            return false;
+        }
+        settlementState = SettlementState.CANCELLED;
+        return true;
+    }
+
+    /** Must be called while holding this context's monitor. */
+    public boolean claimSettlement() {
+        if (settlementState == SettlementState.CANCELLED) {
+            return false;
+        }
+        settlementState = SettlementState.SETTLED;
+        return true;
+    }
     public GatewayRequest request() { return request; }
     public String traceId() { return request.traceId(); }
     public GatewayErrorCode rejection() { return rejection; }

@@ -15,7 +15,6 @@ public final class GatewayConfigStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(GatewayConfigStore.class);
     private final GatewayConfigCompiler compiler;
-    private final Object publicationLock = new Object();
     private final AtomicReference<GatewayConfigSnapshot> current;
     private final List<Consumer<GatewayConfigSnapshot>> reconciliationListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<GatewayConfigSnapshot>> publicationListeners = new CopyOnWriteArrayList<>();
@@ -43,16 +42,17 @@ public final class GatewayConfigStore {
         logSuccess(0, snapshot);
     }
 
+    /**
+     * Lock-free snapshot read. Reconciliation runs before {@code current.set(next)}, so any
+     * reader that observes a new snapshot is guaranteed to see its reconciled runtime state;
+     * slow compilation, reconciliation, logging, or observers never block snapshot reads.
+     */
     public GatewayConfigSnapshot current() {
-        // Compilation and ordinary publication observers do not hold this lock. Readers only
-        // coordinate with runtime reconciliation, so new policy cannot precede its breaker state.
-        synchronized (publicationLock) {
-            return current.get();
-        }
+        return current.get();
     }
 
     /**
-     * Registers runtime state reconciliation that must finish before requests can read a new
+     * Registers runtime state reconciliation that must finish before requests can observe a new
      * snapshot. Ordinary notifications belong in {@link #onPublish(Consumer)} instead.
      */
     public synchronized Runnable onReconcile(Consumer<GatewayConfigSnapshot> listener) {
@@ -63,8 +63,8 @@ public final class GatewayConfigStore {
     }
 
     /**
-     * Observes the initial snapshot and committed updates in publication order, outside the
-     * request-reader lock. A slow observer may delay the next update, but never snapshot reads.
+     * Observes the initial snapshot and committed updates in publication order, after the new
+     * snapshot is published. A slow observer may delay the next update, but never snapshot reads.
      */
     public synchronized Runnable onPublish(Consumer<GatewayConfigSnapshot> listener) {
         Consumer<GatewayConfigSnapshot> checked = Objects.requireNonNull(listener);
@@ -89,12 +89,12 @@ public final class GatewayConfigStore {
             LOG.warn("config update failed currentVersion={} reason={}", previous.version(), exception.getMessage());
             throw exception;
         }
-        synchronized (publicationLock) {
-            current.set(next);
-            for (Consumer<GatewayConfigSnapshot> listener : reconciliationListeners) {
-                notifyListener(listener, next);
-            }
+        // Reconcile runtime state before publishing next so readers never observe an unreconciled
+        // snapshot while remaining lock-free on current().
+        for (Consumer<GatewayConfigSnapshot> listener : reconciliationListeners) {
+            notifyListener(listener, next);
         }
+        current.set(next);
         notifyPublication(next);
         logSuccess(previous.version(), next);
         return new GatewayConfigUpdateResult(previous.version(), next.version(), next.routeCount(), next.keyCount());
