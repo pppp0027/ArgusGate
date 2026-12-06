@@ -19,6 +19,8 @@ import com.pppp.argusgate.core.config.GatewayConfigCompiler;
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.error.GatewayException;
+import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
@@ -26,6 +28,7 @@ import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -141,6 +144,43 @@ class AccessLogFilterTest {
         assertThat(appender.list).hasSize(1);
         assertThat(appender.list.get(0).getFormattedMessage())
                 .contains("status=200", "routeId=demo", "apiKeyId=test-id", "configVersion=7");
+    }
+
+    @Test
+    void rateLimitFieldsAreLowercaseSafeAndUseDashForUnknownOrDegradedValues() throws Exception {
+        RequestContext allowed = context(Map.of());
+        allowed.rateLimitOutcome(RateLimitOutcome.ALLOWED);
+        allowed.rateLimitDimension(RateLimitDimension.OWNER);
+        allowed.rateLimitRemaining(3L);
+        logOnly(allowed, CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])));
+
+        RequestContext rejected = context(Map.of());
+        rejected.rateLimitOutcome(RateLimitOutcome.REJECTED);
+        rejected.rateLimitDimension(RateLimitDimension.CLIENT_IP);
+        rejected.rateLimitRemaining(0L);
+        logOnly(rejected, CompletableFuture.completedFuture(new GatewayResponse(429, Map.of(), new byte[0])));
+
+        RequestContext degraded = context(Map.of());
+        degraded.rateLimitOutcome(RateLimitOutcome.DEGRADED);
+        degraded.rateLimitDimension(RateLimitDimension.API_KEY);
+        logOnly(degraded, CompletableFuture.failedFuture(
+                new GatewayException(GatewayErrorCode.RATE_LIMIT_UNAVAILABLE)));
+
+        assertThat(appender.list).hasSize(3);
+        assertThat(appender.list.get(0).getFormattedMessage()).contains(
+                "rateLimitOutcome=allowed", "rateLimitDimension=OWNER", "rateLimitRemaining=3");
+        assertThat(appender.list.get(1).getFormattedMessage()).contains(
+                "rateLimitOutcome=rejected", "rateLimitDimension=CLIENT_IP", "rateLimitRemaining=0");
+        assertThat(appender.list.get(2).getFormattedMessage()).contains(
+                "status=503", "errorCode=RATE_LIMIT_UNAVAILABLE", "rateLimitOutcome=degraded",
+                "rateLimitDimension=API_KEY", "rateLimitRemaining=-");
+        assertThat(String.join("\n", appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList()))
+                .doesNotContain(TEST_KEY, hash(), "test-only-private-key", "argusgate:ratelimit:");
+    }
+
+    private void logOnly(RequestContext context, CompletableFuture<GatewayResponse> terminal) {
+        new FilterChain(List.of(new AccessLogFilter()), ignored -> terminal,
+                new GatewayErrors(new ObjectMapper())).execute(context).join();
     }
 
     private FilterChain chain() {

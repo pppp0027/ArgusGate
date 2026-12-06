@@ -15,12 +15,17 @@ public final class GatewayConfigStore {
     private java.util.function.Consumer<GatewayConfigSnapshot> publicationListener = ignored -> { };
 
     public GatewayConfigStore(GatewayConfigCandidate initial, Clock clock) {
-        this(initial, clock, false, null);
+        this(initial, clock, new GatewayConfigCapabilities(false, false), null);
     }
 
     public GatewayConfigStore(GatewayConfigCandidate initial, Clock clock, boolean discoveryEnabled,
                               GatewayConfigOrigin origin) {
-        compiler = new GatewayConfigCompiler(clock, discoveryEnabled);
+        this(initial, clock, new GatewayConfigCapabilities(discoveryEnabled, false), origin);
+    }
+
+    public GatewayConfigStore(GatewayConfigCandidate initial, Clock clock, GatewayConfigCapabilities capabilities,
+                              GatewayConfigOrigin origin) {
+        compiler = new GatewayConfigCompiler(clock, capabilities);
         GatewayConfigSnapshot snapshot;
         try {
             snapshot = compiler.compile(initial, 1, origin);

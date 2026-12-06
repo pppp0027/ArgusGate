@@ -5,8 +5,10 @@ import java.util.Objects;
 import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
 import com.pppp.argusgate.core.route.RouteMatch;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
+import com.pppp.argusgate.model.route.RateLimitDimension;
 
 public final class RequestContext {
 
@@ -19,6 +21,9 @@ public final class RequestContext {
     private ApiKeyAuthenticator.Failure authFailure;
     private String upstreamService;
     private String upstreamInstance;
+    private RateLimitOutcome rateLimitOutcome = RateLimitOutcome.NOT_APPLICABLE;
+    private RateLimitDimension rateLimitDimension;
+    private Long rateLimitRemaining;
 
     private final GatewayConfigSnapshot snapshot;
 
@@ -49,4 +54,10 @@ public final class RequestContext {
     public void upstreamService(String service) { upstreamService = service; }
     public String upstreamInstance() { return upstreamInstance == null ? "-" : upstreamInstance; }
     public void upstreamInstance(String instanceId) { upstreamInstance = instanceId; }
+    public RateLimitOutcome rateLimitOutcome() { return rateLimitOutcome; }
+    public void rateLimitOutcome(RateLimitOutcome outcome) { rateLimitOutcome = outcome; }
+    public RateLimitDimension rateLimitDimension() { return rateLimitDimension; }
+    public void rateLimitDimension(RateLimitDimension dimension) { rateLimitDimension = dimension; }
+    public Long rateLimitRemaining() { return rateLimitRemaining; }
+    public void rateLimitRemaining(Long remaining) { rateLimitRemaining = remaining; }
 }

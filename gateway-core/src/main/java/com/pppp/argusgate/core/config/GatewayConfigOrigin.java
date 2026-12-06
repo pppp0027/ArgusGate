@@ -38,6 +38,16 @@ public record GatewayConfigOrigin(String source, String revision) {
             field(digest, route.upstreamUri().toASCIIString());
             field(digest, Integer.toString(route.stripPrefix()));
             field(digest, route.authPolicy().name());
+            var rateLimit = route.rateLimitPolicy();
+            if (rateLimit == null) {
+                field(digest, "rate-limit:none");
+            } else {
+                field(digest, "rate-limit:present");
+                field(digest, Integer.toString(rateLimit.capacity()));
+                field(digest, Integer.toString(rateLimit.refillTokens()));
+                field(digest, rateLimit.refillPeriod().toString());
+                field(digest, rateLimit.dimension().name());
+            }
         }
         field(digest, Integer.toString(candidate.apiKeys().size()));
         for (var key : candidate.apiKeys()) {

@@ -7,10 +7,12 @@ public enum GatewayErrorCode {
     ROUTE_NOT_FOUND(404, "route not found"),
     METHOD_NOT_ALLOWED(405, "method not allowed"),
     PAYLOAD_TOO_LARGE(413, "payload too large"),
+    RATE_LIMITED(429, "rate limited"),
     BAD_GATEWAY(502, "bad gateway"),
     GATEWAY_TIMEOUT(504, "gateway timeout"),
     INTERNAL_ERROR(500, "internal server error"),
-    SERVICE_UNAVAILABLE(503, "service unavailable");
+    SERVICE_UNAVAILABLE(503, "service unavailable"),
+    RATE_LIMIT_UNAVAILABLE(503, "rate limit unavailable");
 
     private final int status;
     private final String message;

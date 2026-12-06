@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.config;
 
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
@@ -22,6 +23,8 @@ import ch.qos.logback.core.read.ListAppender;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.RateLimitDimension;
+import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -84,6 +87,34 @@ class GatewayConfigStoreTest {
         assertThatIllegalArgumentException().isThrownBy(() -> store.update(discovered))
                 .withMessageContaining("requires service discovery");
         assertThat(store.current()).isSameAs(previous);
+    }
+
+    @Test
+    void missingRateLimitCapabilityRejectsInitialAndHotConfigurationWithoutConsumingVersion() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigStore(
+                rateLimitedCandidate(10), CLOCK, new GatewayConfigCapabilities(true, false), null))
+                .withMessage("argusgate.routes[0].rate-limit requires Redis rate limiting routeId=demo");
+
+        GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK,
+                new GatewayConfigCapabilities(true, false), null);
+        GatewayConfigSnapshot previous = store.current();
+        assertThatIllegalArgumentException().isThrownBy(() -> store.update(rateLimitedCandidate(20)))
+                .withMessage("argusgate.routes[0].rate-limit requires Redis rate limiting routeId=demo");
+        assertThat(store.current()).isSameAs(previous);
+        assertThat(store.current().version()).isEqualTo(1);
+        assertThat(store.update(candidate("new")).newVersion()).isEqualTo(2);
+    }
+
+    @Test
+    void rateLimitCapabilityPublishesPolicyAndReplacesItOnHotUpdate() {
+        GatewayConfigStore store = new GatewayConfigStore(rateLimitedCandidate(10), CLOCK,
+                new GatewayConfigCapabilities(true, true), null);
+        assertThat(store.current().routes().match("GET", "/api/item").route().rateLimitPolicy().capacity())
+                .isEqualTo(10);
+
+        assertThat(store.update(rateLimitedCandidate(25)).newVersion()).isEqualTo(2);
+        assertThat(store.current().routes().match("GET", "/api/item").route().rateLimitPolicy().capacity())
+                .isEqualTo(25);
     }
 
     @Test
@@ -241,6 +272,13 @@ class GatewayConfigStoreTest {
     private static GatewayConfigCandidate candidate(String id) {
         return new GatewayConfigCandidate(List.of(new Route(id, "/api/**", Set.of("GET"),
                 URI.create("http://localhost:12345"), 0, AuthPolicy.API_KEY)), List.of(key(id, id)));
+    }
+
+    private static GatewayConfigCandidate rateLimitedCandidate(int capacity) {
+        Route route = new Route("demo", "/api/**", Set.of("GET"), URI.create("http://localhost:12345"),
+                0, AuthPolicy.API_KEY, new RateLimitPolicy(capacity, 1, Duration.ofSeconds(1),
+                RateLimitDimension.OWNER));
+        return new GatewayConfigCandidate(List.of(route), List.of(key("demo", "demo")));
     }
 
     private static ApiKey key(String id, String allowed) {

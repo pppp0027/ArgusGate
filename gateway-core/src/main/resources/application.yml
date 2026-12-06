@@ -23,6 +23,18 @@ argusgate:
   upstream:
     connect-timeout: 2s
     response-timeout: 3s
+  redis:
+    enabled: ${ARGUSGATE_REDIS_ENABLED:false}
+    host: ${REDIS_HOST:127.0.0.1}
+    port: ${REDIS_PORT:6379}
+    username: ${REDIS_USERNAME:}
+    password: ${REDIS_PASSWORD:}
+    database: 0
+    ssl: false
+    connect-timeout: 2s
+    command-timeout: 200ms
+    max-in-flight: 256
+    failure-mode: FAIL_OPEN
   routes:
     - route-id: demo-http
       path-pattern: /api/demo/**

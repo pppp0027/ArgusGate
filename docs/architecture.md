@@ -2,18 +2,18 @@
 
 ## 当前阶段
 
-已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新、访问日志，以及可选的 Nacos 配置来源、服务发现和平滑加权轮询。请求经 Netty 适配后固定配置快照，依次执行访问日志、路由匹配、路由鉴权、实例选择和 HTTP 上游调用。默认使用静态 YAML 配置和进程内更新入口；启用 Nacos 后从远程完整 JSON 读取并监听变更。限流、熔断、上游失败重试、主动健康检查和 LLM 转发尚未实现。
+已实现最小 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新、访问日志，以及可选的 Nacos 配置来源、服务发现和平滑加权轮询、Redis Lua 令牌桶限流。请求经 Netty 适配后固定配置快照，依次执行访问日志、路由匹配、路由鉴权、限流、实例选择和 HTTP 上游调用。默认使用静态 YAML 配置和进程内更新入口；启用 Nacos 后从远程完整 JSON 读取并监听变更。限流默认关闭，启用后多实例共享 Redis 桶，Redis 故障按显式失败模式降级。熔断、上游失败重试、主动健康检查和 LLM 转发尚未实现。
 
 ## 模块职责与依赖方向
 
 | 模块或目录 | 职责 | 项目内直接依赖 |
 |---|---|---|
-| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；当前实现入口、配置快照与原子更新、过滤器链、路由、API Key 鉴权、访问日志、Nacos 配置来源、服务发现与平滑加权轮询、HTTP 转发 | `gateway-model` |
+| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权策略、限流策略、ApiKey 与可信身份契约 | 无 |
+| `gateway-core` | 流量治理；当前实现入口、配置快照与原子更新、过滤器链、路由、API Key 鉴权、Redis 令牌桶限流、访问日志、Nacos 配置来源、服务发现与平滑加权轮询、HTTP 转发 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本发布、回滚和审计（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描、注册元数据生成与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 使用 SDK 的示例下游应用，提供回显接口用于验证转发，并支持可选的 Nacos 最小注册 | `gateway-sdk` |
-| `deploy` | 部署文件，包含本地 Nacos Compose、示例配置与演练说明，不参与 Maven 模块聚合 | 无 |
+| `deploy` | 部署文件，包含本地 Nacos、Redis Compose、示例配置与演练说明，不参与 Maven 模块聚合 | 无 |
 
 项目内依赖方向固定为：
 
@@ -53,6 +53,7 @@ demo-provider  -> gateway-sdk
   -> AccessLogFilter（包围后续处理，记录最终状态、configVersion 与安全字段）
   -> RouteFilter -> snapshot.routes()（纯 Java 路由匹配、方法与路径裁剪）
   -> ApiKeyFilter -> snapshot.authenticator()（公开路由跳过认证，受保护路由验证凭据与权限）
+  -> RateLimitFilter -> RateLimitChecker（无策略直接放行；异步检查令牌桶并设置 429/限流头或按失败模式降级）
   -> UpstreamTargetResolver（静态目标直接解析；lb:// 目标从服务目录选择一个实例并固定）
   -> HttpUpstreamInvoker（复用 JDK HttpClient 异步调用、连接与总响应超时）
   -> 上游（当前为 demo-provider 的 /echo/**）
@@ -72,6 +73,8 @@ demo-provider  -> gateway-sdk
 | `filter` | 异步过滤器扩展点、显式链执行、访问日志 |
 | `route` | 复用路由表与匹配规则，路由过滤器不依赖 Netty |
 | `auth` | API Key 校验与鉴权过滤器，使用注入的 Clock |
+| `ratelimit` | 限流过滤器、维度解析、结果与失败策略、无歧义 Redis Key 摘要 |
+| `ratelimit/redis` | Lettuce 异步适配、Lua 脚本加载与执行、在途并发与生命周期 |
 | `registry` | 服务目录、订阅协调、重试策略与平滑加权轮询 |
 | `registry/nacos` | Nacos 命名服务适配与实例转换 |
 | `invoker` | 上游目标解析、HTTP 调用及请求/响应头策略 |
@@ -81,7 +84,7 @@ demo-provider  -> gateway-sdk
 
 ### 过滤器链与编排
 
-`GatewayConfiguration` 显式声明访问日志、路由、鉴权的顺序，终端动作调用现有 `HttpUpstreamInvoker`。`GatewayFilter` 只暴露请求上下文和一次性的下一步，返回 `CompletableFuture<GatewayResponse>`。过滤器可以短路或进行响应后处理；每个请求独立创建链执行状态，重复执行下一步会返回内部错误并取消尚未完成的下游处理，不会再次调用上游。
+`GatewayConfiguration` 显式声明访问日志、路由、鉴权、限流的顺序，终端动作调用现有 `HttpUpstreamInvoker`。顺序固定为 `AccessLog -> Route -> ApiKey -> RateLimit -> Terminal`：先路由才知道策略，先鉴权才有可信 `keyId`/`owner`，限流在终端前执行使超限请求不选择实例、不调用上游；401、403、404、405 不消耗令牌。`GatewayFilter` 只暴露请求上下文和一次性的下一步，返回 `CompletableFuture<GatewayResponse>`。过滤器可以短路或进行响应后处理；每个请求独立创建链执行状态，重复执行下一步会返回内部错误并取消尚未完成的下游处理，不会再次调用上游。
 
 `GatewayErrors` 复用任务 002 的错误映射和序列化规则，在各步处理同步异常与异步失败，使外层日志看到已映射的最终状态。普通过滤器异常映射为 500，只有上游调用失败走 502/504 规则；下游实际返回的 4xx/5xx 不标记为网关错误。原 `HttpForwardingService` 被替换，不保留第二套编排实现。
 
@@ -103,6 +106,8 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 - Netty EventLoop 只执行协议编解码、路由匹配、请求提交和响应写回，不做阻塞等待。
 - 上游调用使用 JDK `HttpClient.sendAsync`；响应回调可能在客户端执行器线程运行，写回时切回连接的 EventLoop。过滤器链不调用 `join` / `get`，没有新增业务线程池或在 EventLoop 阻塞等待。
+- 限流使用 Lettuce 异步命令，`RateLimitFilter` 返回 Future，Netty EventLoop 不等待 Redis。`max-in-flight` 限制同时执行的检查数，达到上限立即按失败模式处理，不无界排队；成功、失败、超时、取消都只释放一次许可。
+- Redis 客户端只在启动配置启用时创建，随应用生命周期启动和关闭。关闭阶段先停止接收新的限流检查，再取消尚未完成的检查并关闭连接；Netty 停止后不会再创建客户端。
 - 客户端断开时取消处理 Future；链执行状态显式取消过滤器阶段与下一步，最终传播至上游 exchange。不能依赖 `thenApply` 等派生 Future 自动向源 Future 传播取消。
 - 同一客户端连接上的响应按请求顺序返回。处理中的请求最多 1 个，额外请求最多排队 8 个，队列满时关闭连接；排队期间暂停 `autoRead`，处理完成后恢复。
 - 入站 `FullHttpRequest` 由 `SimpleChannelInboundHandler` 自动释放，包括格式非法、路由不存在等提前返回路径。普通响应体由处理器复制为字节数组，出站响应使用 Netty 管理的 `Unpooled.wrappedBuffer`；没有手动 `retain`。
@@ -120,9 +125,11 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 | 路由不存在 | 404 | `ROUTE_NOT_FOUND` |
 | 方法不允许 | 405 | `METHOD_NOT_ALLOWED`，带 `Allow` 头 |
 | 请求体超过上限 | 413 | `PAYLOAD_TOO_LARGE` |
+| 令牌桶剩余令牌不足 | 429 | `RATE_LIMITED`，带 `Retry-After` 与限流头 |
 | 内部处理失败或重复执行下一步 | 500 | `INTERNAL_ERROR` |
 | 下游连接超时、连接失败或响应异常 | 502 | `BAD_GATEWAY` |
 | 服务目标没有可选中实例或实例列表为空 | 503 | `SERVICE_UNAVAILABLE` |
+| Redis 故障且失败模式为 `FAIL_CLOSED` | 503 | `RATE_LIMIT_UNAVAILABLE` |
 | 下游响应超时 | 504 | `GATEWAY_TIMEOUT` |
 
 下游正常返回的 4xx、5xx 状态码和响应体原样透传。错误响应不包含堆栈、内部地址或敏感信息。
@@ -140,7 +147,9 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 新增领域概念先在本文定义，再进入代码。以上定义不预设具体字段、存储结构或业务算法。
 
-任务 003 的契约细化：Route 的鉴权策略为 `NONE`（公开）或 `API_KEY`（凭据认证），必须显式声明。ApiKey 保存稳定 keyId、owner、SHA-256 哈希、状态、可选到期时间及允许的 Route ID；`ApiKeyIdentity` 是凭据验证成功后的可信身份，仅包含 keyId 与 owner，不包含明文或哈希。请求上下文仅在单次请求中保存路由匹配结果、可信身份、错误类别和计时信息，不作为跨请求状态存储。
+任务 003 的契约细化：Route 的鉴权策略为 `NONE`（公开）或 `API_KEY`（凭据认证），必须显式声明。ApiKey 保存稳定 keyId、owner、SHA-256 哈希、状态、可选到期时间及允许的 Route ID；`ApiKeyIdentity` 是凭据验证成功后的可信身份，仅包含 keyId 与 owner，不包含明文或哈希。请求上下文仅在单次请求中保存路由匹配结果、可信身份、限流结果、错误类别和计时信息，不作为跨请求状态存储。
+
+任务 006 的契约细化：RateLimitPolicy 属于 Route 的可选策略，由桶容量、周期补充令牌数、补充周期和维度组成；维度为 `ROUTE`、`API_KEY`、`OWNER` 或 `CLIENT_IP`。RateLimitDecision 是一次检查的已验证结果，至少包含是否放行、剩余令牌、重试等待毫秒数和桶恢复满额时间。Redis Key、Lua 脚本、Lettuce 类型和失败模式实现不属于领域模型。
 
 ## 配置候选与运行时快照
 
@@ -156,7 +165,7 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 Netty 产生的 400、413 拒绝请求也在进入处理器时固定快照。访问日志使用上下文记录 `configVersion`，包括失败和取消路径；客户端错误响应不暴露版本。更新日志只记录版本、数量和安全原因，不输出配置内容、Key 明文或完整哈希。
 
-本阶段只热更新路由与 API Key。监听端口、请求体上限以及连接与响应超时仍在启动时校验，需要重启才能修改。暂不暴露 HTTP 更新接口：当前没有管理端鉴权，直接开放会允许未授权修改路由与凭据。Nacos 适配器解析外部 JSON 后调用同一存储入口；历史版本、持久化、审计与回滚属于后续配置管理任务。
+本阶段热更新路由（含路由限流策略）与 API Key。监听端口、请求体上限、连接与响应超时以及 Redis 连接参数和 `failure-mode` 仍在启动时校验，需要重启才能修改。暂不暴露 HTTP 更新接口：当前没有管理端鉴权，直接开放会允许未授权修改路由与凭据。Nacos 适配器解析外部 JSON 后调用同一存储入口；历史版本、持久化、审计与回滚属于后续配置管理任务。
 
 ## 任务 005 的配置来源与服务发现边界
 
@@ -177,6 +186,32 @@ Nacos 通知回调只做有界入队：回调线程属于 SDK，不能在其中�
 无实例返回 503、选中后失败保持 502/504：没有可选中实例表示网关在本地无法形成转发目标，请求尚未发出，属于服务整体不可用；一旦选中实例，连接失败或超时描述的是该实例的调用结果。把后者改成 503 会把部分实例故障误报成服务不存在，也会掩盖目录仍在工作的事实。本任务不自动换实例重试：重试需要请求幂等语义和重试预算，当前只由调用方重试；也不做主动健康检查，目录只由注册中心事件与成功拉取更新。
 
 断连与陈旧目录是明确边界：Nacos 不可达时保留最后一次成功配置和实例列表，静态目标继续可用；断连期间停止的实例可能仍被选中，表现为 502/504，而不是 503。不能因为拉取失败就清空目录，否则会在注册中心短暂不可用时丢失仍健康的实例。订阅恢复采用每服务单飞、指数退避、最大间隔和抖动，单服务同时最多一个待执行重试，避免注册中心故障引发任务堆积与同时重连风暴；连接恢复只代表可以重试，不代表配置或实例数据已经同步。
+
+## 任务 006 的 Redis 令牌桶边界
+
+Route 新增可选的 `RateLimitPolicy(capacity, refillTokens, refillPeriod, dimension)`；缺失表示不限流，出现时四个字段都必须显式提供。策略与维度枚举属于 `gateway-model`，不依赖 Lettuce、Netty 或 Spring。`API_KEY`、`OWNER` 维度在 Route 构造时要求 `auth-policy: API_KEY`，公开路由不能等到请求时才发现没有可信身份。
+
+`GatewayConfigCapabilities(serviceDiscovery, rateLimit)` 表达配置编译所需能力，启动、静态更新、Nacos 启动和 Nacos 热更新共用同一个编译器。Redis 关闭时任何带 `rate-limit` 的候选都被拒绝，初始配置启动失败，进程内或 Nacos 更新保留旧快照且不消耗版本号。这样不会静默忽略策略，也不会把配置错误长期留到请求时返回 503。
+
+限流检查在鉴权之后、实例选择之前执行。`RateLimitFilter` 只依赖 `RateLimitChecker` 和请求上下文，不拼 Redis Key、不执行 Lua；`RateLimitDimensionResolver` 从可信身份或连接远端地址取得维度值，`RateLimitBucketKey` 负责无歧义摘要。Redis 适配、Lua 加载、在途并发和连接生命周期都在 `ratelimit/redis`，可以用假实现替换，因此过滤器和故障语义不依赖真实 Redis。
+
+令牌桶以 Redis 服务端时间计算连续补充量：新桶为满桶，每请求最多扣 1 个令牌，令牌不足不扣减；容量是突发上界，长期速率是 `refill-tokens / refill-period`。选择令牌桶而不是固定窗口，是因为固定窗口在窗口边界会允许接近两倍突发，且无法平滑表达补充速率；令牌桶用容量单独表达突发、用补充速率表达长期平均，和每请求固定成本 1 的限流语义一致。本任务不做滑动窗口、漏桶、排队或本地兜底。
+
+补令牌、判断、扣减、策略变更检测和 TTL 刷新必须在同一份版本化 Lua 脚本中完成。Java 侧先 `GET` 再 `SET` 会让多个网关实例交错读取同一令牌，导致超发；拆成多次往返也会扩大竞态窗口。Lua 在 Redis 单线程执行，天然把整个读改写序列原子化。脚本保存分数令牌、上次更新时间、容量、补充速率和周期；策略变化时以当前服务端时间为新起点，避免把新速率追溯应用到变更前的 elapsed 时间，并先按新容量截断令牌。TTL 至少覆盖从空桶补满的时间并留余量，每次成功执行刷新。
+
+使用 Redis 服务端时间，是因为多个网关实例的本地时钟可能不同步；用本地时间计算 elapsed 会让不同实例对同一桶得出不同的补充量。Java 只校验脚本返回的四元组类型、范围和一致性，非法返回按 Redis 故障处理，不把原始返回值或堆栈暴露给客户端。优先 `EVALSHA`，收到 `NOSCRIPT` 时加载脚本并只重试一次；命令超时后结果可能未知，脚本可能已经扣减，所以不自动重试同一请求，也不承诺退款。
+
+Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 SHA-256，形如 `argusgate:ratelimit:v1:<digest>`。原始 `keyId`、`owner` 和 IP 不进入 Key 或日志；长度前缀避免字段拼接歧义；维度类型进入摘要，使相同字符串在 `API_KEY` 和 `OWNER` 下形成不同桶。Key 不包含配置版本，策略热更新或发布新版本不会通过换 Key 重置已有桶。
+
+`OWNER` 与 `API_KEY` 分开，是因为两者保护的对象不同：`API_KEY` 按单把 Key 计数，适合 Key 级配额和问题定位；`OWNER` 按调用方聚合，同一 owner 轮换或新增 Key 不能绕过限流。两者都只使用鉴权成功后的可信身份，未认证请求不消耗令牌。
+
+`CLIENT_IP` 只使用 Netty 连接的远端地址，不使用客户端提交的 `X-Forwarded-For`。当前没有可信代理链配置，转发头可以被任意客户端伪造，信任它会让攻击者通过换头绕过 IP 桶。远端地址缺失或空白时归一为共享的 `unknown` 桶，不伪造 IP，也不返回 500。可信代理链解析不在本任务范围。
+
+`FAIL_OPEN` 优先保证可用性：Redis 故障、超时、非法返回或并发已满时放行，但不能保证故障期间的限流强度；`FAIL_CLOSED` 优先保护下游：同类故障返回 503，代价是 Redis 故障被放大为限流路由不可用。两种模式都把结果记为 `degraded`；`rejected` 只表示令牌不足的 429。未限流路由不受 Redis 故障影响，恢复后自动恢复判断，不需要重启。故障期间不实现 Redis 熔断器、本地令牌桶兜底、排队或自动重试，这些属于后续任务。
+
+限流检查全程异步，Netty EventLoop 不等待 Redis。`max-in-flight` 给同时在途的检查设硬上界，达到上限立即按失败模式处理；许可在成功、失败、超时和取消路径都只释放一次。客户端取消会取消尚未完成的限流 Future；如果脚本已经执行，取消不退款。应用关闭时先停止接收新检查，再取消有界在途检查并关闭 Lettuce 客户端，关闭后到达的请求不会重新创建连接。
+
+访问日志记录 `rateLimitOutcome`、`rateLimitDimension` 和向下取整的 `rateLimitRemaining`，不记录原始维度值、Redis Key 或脚本参数。连接状态日志只在 UP/DOWN 变化时输出，并带最后一次成功检查时间，避免每个请求刷相同错误。自动化测试固定使用假 `RedisScriptExecutor` 和测试参考模型验证参数、返回解析、`NOSCRIPT`、并发、超时、取消和故障语义；真实 Lua 语义以本地 Redis 手动演练记录为证据，不引入 Lua 解释器、Testcontainers 或嵌入式 Redis。
 
 ## 领域规则与基础设施
 
