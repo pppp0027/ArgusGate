@@ -1,11 +1,13 @@
 package com.pppp.argusgate.core.config;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.stream.Stream;
 
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.RateLimitDimension;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -31,6 +33,8 @@ class GatewayConfigJsonParserTest {
               }]
             }
             """.formatted(HASH);
+    private static final String RATE_LIMIT = """
+            {"capacity": 20, "refill-tokens": 10, "refill-period-ms": 1000, "dimension": "OWNER"}""";
 
     private final GatewayConfigJsonParser parser = new GatewayConfigJsonParser();
 
@@ -53,6 +57,31 @@ class GatewayConfigJsonParserTest {
             assertThat(key.expiresAt()).isEqualTo(Instant.parse("2030-01-02T03:04:05Z"));
             assertThat(key.allowedRoutes()).containsExactly("demo");
         });
+    }
+
+    @Test
+    void parsesOptionalRateLimitPolicyAndKeepsLegacySchemaOneDocumentsValid() {
+        GatewayConfigCandidate limited = parser.parse(withRateLimit(JSON, RATE_LIMIT));
+        assertThat(limited.routes().get(0).rateLimitPolicy()).satisfies(policy -> {
+            assertThat(policy.capacity()).isEqualTo(20);
+            assertThat(policy.refillTokens()).isEqualTo(10);
+            assertThat(policy.refillPeriod()).isEqualTo(Duration.ofSeconds(1));
+            assertThat(policy.refillPeriodMillis()).isEqualTo(1000);
+            assertThat(policy.dimension()).isEqualTo(RateLimitDimension.OWNER);
+        });
+        assertThat(parser.parse(JSON).routes().get(0).rateLimitPolicy()).isNull();
+    }
+
+    @Test
+    void publicRouteMayUseRouteOrClientIpDimensions() {
+        String routeDimension = RATE_LIMIT.replace("OWNER", "ROUTE");
+        assertThat(parser.parse(withRateLimit(
+                JSON.replace("\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""), routeDimension))
+                .routes().get(0).rateLimitPolicy().dimension()).isEqualTo(RateLimitDimension.ROUTE);
+        String clientIp = RATE_LIMIT.replace("OWNER", "CLIENT_IP");
+        assertThat(parser.parse(withRateLimit(
+                JSON.replace("\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""), clientIp))
+                .routes().get(0).rateLimitPolicy().dimension()).isEqualTo(RateLimitDimension.CLIENT_IP);
     }
 
     @Test
@@ -114,7 +143,54 @@ class GatewayConfigJsonParserTest {
                 invalid("empty expiry", JSON.replace("2030-01-02T03:04:05Z", ""), "$.api-keys[0].expires-at"),
                 invalid("duplicate allowed route", JSON.replace("\"allowed-routes\": [\"demo\"]", "\"allowed-routes\": [\"demo\", \"demo\"]"), "$.api-keys[0].allowed-routes[1]"),
                 invalid("null allowed route", JSON.replace("\"allowed-routes\": [\"demo\"]", "\"allowed-routes\": [null]"), "$.api-keys[0].allowed-routes[0]"),
-                invalid("syntax near hash", JSON.replace("\"key-hash\":", "\"key-hash\" "), "$.api-keys[0].key-hash")
+                invalid("syntax near hash", JSON.replace("\"key-hash\":", "\"key-hash\" "), "$.api-keys[0].key-hash"),
+                invalid("scalar rate limit", withRateLimit(JSON, "1"), "$.routes[0].rate-limit"),
+                invalid("null rate limit", withRateLimit(JSON, "null"), "$.routes[0].rate-limit"),
+                invalid("array rate limit", withRateLimit(JSON, "[]"), "$.routes[0].rate-limit"),
+                invalid("unknown rate limit field", withRateLimit(JSON, RATE_LIMIT.replace("}",
+                        ", \"private-unknown-field\": \"private-value\"}")), "$.routes[0].rate-limit"),
+                invalid("duplicate rate limit field", withRateLimit(JSON, RATE_LIMIT.replace(
+                        "\"capacity\": 20", "\"capacity\": 20, \"capacity\": 20")), "$.routes[0].rate-limit.capacity"),
+                invalid("duplicate rate limit object", withRateLimit(withRateLimit(JSON, RATE_LIMIT), RATE_LIMIT),
+                        "$.routes[0].rate-limit"),
+                invalid("missing capacity", withRateLimit(JSON, RATE_LIMIT.replace("\"capacity\": 20, ", "")),
+                        "$.routes[0].rate-limit.capacity"),
+                invalid("missing refill tokens", withRateLimit(JSON,
+                        RATE_LIMIT.replace("\"refill-tokens\": 10, ", "")), "$.routes[0].rate-limit.refill-tokens"),
+                invalid("missing refill period", withRateLimit(JSON,
+                        RATE_LIMIT.replace("\"refill-period-ms\": 1000, ", "")), "$.routes[0].rate-limit.refill-period-ms"),
+                invalid("missing dimension", withRateLimit(JSON,
+                        RATE_LIMIT.replace(", \"dimension\": \"OWNER\"", "")), "$.routes[0].rate-limit.dimension"),
+                invalid("string capacity", withRateLimit(JSON, RATE_LIMIT.replace("\"capacity\": 20",
+                        "\"capacity\": \"20\"")), "$.routes[0].rate-limit.capacity"),
+                invalid("decimal capacity", withRateLimit(JSON, RATE_LIMIT.replace("\"capacity\": 20",
+                        "\"capacity\": 20.0")), "$.routes[0].rate-limit.capacity"),
+                invalid("overflow capacity", withRateLimit(JSON, RATE_LIMIT.replace("\"capacity\": 20",
+                        "\"capacity\": 2147483648")), "$.routes[0].rate-limit.capacity"),
+                invalid("zero capacity", withRateLimit(JSON, RATE_LIMIT.replace("\"capacity\": 20",
+                        "\"capacity\": 0")), "$.routes[0].rate-limit.capacity"),
+                invalid("excess capacity", withRateLimit(JSON, RATE_LIMIT.replace("\"capacity\": 20",
+                        "\"capacity\": 1000001")), "$.routes[0].rate-limit.capacity"),
+                invalid("zero refill tokens", withRateLimit(JSON, RATE_LIMIT.replace("\"refill-tokens\": 10",
+                        "\"refill-tokens\": 0")), "$.routes[0].rate-limit.refill-tokens"),
+                invalid("string refill period", withRateLimit(JSON, RATE_LIMIT.replace("\"refill-period-ms\": 1000",
+                        "\"refill-period-ms\": \"1000\"")), "$.routes[0].rate-limit.refill-period-ms"),
+                invalid("short refill period", withRateLimit(JSON, RATE_LIMIT.replace("\"refill-period-ms\": 1000",
+                        "\"refill-period-ms\": 99")), "$.routes[0].rate-limit.refill-period-ms"),
+                invalid("long refill period", withRateLimit(JSON, RATE_LIMIT.replace("\"refill-period-ms\": 1000",
+                        "\"refill-period-ms\": 86400001")), "$.routes[0].rate-limit.refill-period-ms"),
+                invalid("unknown dimension", withRateLimit(JSON, RATE_LIMIT.replace("\"OWNER\"", "\"owner\"")),
+                        "$.routes[0].rate-limit.dimension"),
+                invalid("numeric dimension", withRateLimit(JSON, RATE_LIMIT.replace("\"OWNER\"", "1")),
+                        "$.routes[0].rate-limit.dimension"),
+                invalid("null dimension", withRateLimit(JSON, RATE_LIMIT.replace("\"OWNER\"", "null")),
+                        "$.routes[0].rate-limit.dimension"),
+                invalid("owner dimension on public route", withRateLimit(JSON.replace(
+                                "\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""), RATE_LIMIT),
+                        "$.routes[0].rate-limit.dimension"),
+                invalid("api key dimension on public route", withRateLimit(JSON.replace(
+                                "\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""),
+                        RATE_LIMIT.replace("\"OWNER\"", "\"API_KEY\"")), "$.routes[0].rate-limit.dimension")
         );
     }
 
@@ -174,6 +250,14 @@ class GatewayConfigJsonParserTest {
             assertThat(error.getMessage()).doesNotContain(HASH, "private-value", "Source:", "com.fasterxml.jackson");
             assertThat(error.getSuppressed()).isEmpty();
         }
+    }
+
+    private static String withRateLimit(String json, String body) {
+        String marker = "\"auth-policy\": \"";
+        int start = json.indexOf(marker);
+        int valueEnd = json.indexOf('"', start + marker.length());
+        return json.substring(0, valueEnd + 1) + ", \"rate-limit\": " + body
+                + json.substring(valueEnd + 1);
     }
 
     private static Arguments invalid(String description, String content, String field) {

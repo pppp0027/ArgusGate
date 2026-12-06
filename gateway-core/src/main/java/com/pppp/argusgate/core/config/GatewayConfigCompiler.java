@@ -18,15 +18,19 @@ import com.pppp.argusgate.model.route.Route;
 public final class GatewayConfigCompiler {
 
     private final Clock clock;
-    private final boolean discoveryEnabled;
+    private final GatewayConfigCapabilities capabilities;
 
     public GatewayConfigCompiler(Clock clock) {
-        this(clock, false);
+        this(clock, new GatewayConfigCapabilities(false, false));
     }
 
     public GatewayConfigCompiler(Clock clock, boolean discoveryEnabled) {
+        this(clock, new GatewayConfigCapabilities(discoveryEnabled, false));
+    }
+
+    public GatewayConfigCompiler(Clock clock, GatewayConfigCapabilities capabilities) {
         this.clock = Objects.requireNonNull(clock);
-        this.discoveryEnabled = discoveryEnabled;
+        this.capabilities = Objects.requireNonNull(capabilities);
     }
 
     public GatewayConfigSnapshot compile(GatewayConfigCandidate candidate, long version) {
@@ -51,11 +55,15 @@ public final class GatewayConfigCompiler {
             Route route = candidate.routes().get(index);
             String field = "argusgate.routes[" + index + "]";
             if (route.target() instanceof com.pppp.argusgate.model.route.UpstreamTarget.Service service) {
-                if (!discoveryEnabled) {
+                if (!capabilities.serviceDiscovery()) {
                     throw new IllegalArgumentException(field + ".upstream-uri requires service discovery routeId="
                             + safe(route.routeId()) + " service=" + service.serviceName());
                 }
                 services.add(service.serviceName());
+            }
+            if (route.rateLimitPolicy() != null && !capabilities.rateLimit()) {
+                throw new IllegalArgumentException(field + ".rate-limit requires Redis rate limiting routeId="
+                        + safe(route.routeId()));
             }
             if (!routeIds.add(route.routeId())) {
                 throw new IllegalArgumentException(field + ".route-id must be unique");

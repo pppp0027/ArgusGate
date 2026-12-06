@@ -3,6 +3,7 @@ package com.pppp.argusgate.core.config.nacos;
 import java.time.Clock;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigJsonParser;
 import com.pppp.argusgate.core.config.GatewayConfigOrigin;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
@@ -29,6 +30,10 @@ public final class NacosConfigSource implements AutoCloseable {
     }
 
     public GatewayConfigStore bootstrap(Clock clock) {
+        return bootstrap(clock, false);
+    }
+
+    public GatewayConfigStore bootstrap(Clock clock, boolean rateLimitEnabled) {
         synchronized (this) {
             if (closed || bootstrapping) { throw new IllegalStateException("Nacos configuration bootstrap already attempted"); }
             bootstrapping = true;
@@ -36,7 +41,9 @@ public final class NacosConfigSource implements AutoCloseable {
         try {
             String content = client.readAndListen(this::receive);
             var candidate = parser.parse(content);
-            GatewayConfigStore loaded = new GatewayConfigStore(candidate, clock, true, GatewayConfigOrigin.nacos(content));
+            GatewayConfigStore loaded = new GatewayConfigStore(candidate, clock,
+                    new GatewayConfigCapabilities(true, rateLimitEnabled),
+                    GatewayConfigOrigin.nacos(content));
             synchronized (this) {
                 if (closed) { throw new IllegalStateException("Nacos configuration source closed during bootstrap"); }
                 initialContent = content;

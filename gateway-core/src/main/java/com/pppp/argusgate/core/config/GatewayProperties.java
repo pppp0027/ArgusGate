@@ -9,9 +9,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+import com.pppp.argusgate.core.ratelimit.RateLimitFailureMode;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.RateLimitDimension;
+import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.util.unit.DataSize;
@@ -21,6 +24,7 @@ public class GatewayProperties {
 
     private final Server server = new Server();
     private final Upstream upstream = new Upstream();
+    private final Redis redis = new Redis();
     private List<RouteProperties> routes = new ArrayList<>();
     private List<ApiKeyProperties> apiKeys = new ArrayList<>();
 
@@ -34,6 +38,9 @@ public class GatewayProperties {
         }
         validateTimeout(upstream.connectTimeout, "connect-timeout");
         validateTimeout(upstream.responseTimeout, "response-timeout");
+        if (redis.enabled) {
+            redis.validate();
+        }
     }
 
     public GatewayConfigCandidate toCandidate() {
@@ -52,10 +59,11 @@ public class GatewayProperties {
                 throw new IllegalArgumentException(prefix + " must not be null");
             }
             AuthPolicy policy = parseAuthPolicy(item.authPolicy, index);
+            RateLimitPolicy rateLimit = item.rateLimit == null ? null : item.rateLimit.toPolicy(prefix);
             try {
                 result.add(new Route(item.routeId, item.pathPattern,
                         item.methods == null ? null : new LinkedHashSet<>(item.methods),
-                        item.upstreamUri, item.stripPrefix, policy));
+                        item.upstreamUri, item.stripPrefix, policy, rateLimit));
             } catch (IllegalArgumentException exception) {
                 throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
@@ -145,6 +153,7 @@ public class GatewayProperties {
 
     public Server getServer() { return server; }
     public Upstream getUpstream() { return upstream; }
+    public Redis getRedis() { return redis; }
     public List<RouteProperties> getRoutes() { return routes; }
     public void setRoutes(List<RouteProperties> routes) { this.routes = routes; }
     public List<ApiKeyProperties> getApiKeys() { return apiKeys; }
@@ -170,6 +179,103 @@ public class GatewayProperties {
         public void setResponseTimeout(Duration responseTimeout) { this.responseTimeout = responseTimeout; }
     }
 
+    public static class Redis {
+        private boolean enabled;
+        private String host = "127.0.0.1";
+        private int port = 6379;
+        private String username = "";
+        private String password = "";
+        private int database;
+        private boolean ssl;
+        private Duration connectTimeout = Duration.ofSeconds(2);
+        private Duration commandTimeout = Duration.ofMillis(200);
+        private int maxInFlight = 256;
+        /*
+         * Keep the raw value as a String so an invalid failure mode does not make Spring Boot fail
+         * binding when Redis is disabled. It is validated only after Redis is enabled.
+         */
+        private String failureMode = "FAIL_OPEN";
+
+        public void validate() {
+            if (host == null || host.isBlank()
+                    || host.chars().anyMatch(ch -> Character.isWhitespace(ch) || Character.isISOControl(ch))) {
+                throw new IllegalArgumentException(
+                        "argusgate.redis.host must be nonblank without whitespace or control characters");
+            }
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("argusgate.redis.port must be between 1 and 65535");
+            }
+            if (database < 0 || database > 15) {
+                throw new IllegalArgumentException("argusgate.redis.database must be between 0 and 15");
+            }
+            validateRedisTimeout(connectTimeout, "connect-timeout");
+            validateRedisTimeout(commandTimeout, "command-timeout");
+            if (maxInFlight < 1 || maxInFlight > 65536) {
+                throw new IllegalArgumentException("argusgate.redis.max-in-flight must be between 1 and 65536");
+            }
+            if (!isSupportedFailureMode(failureMode)) {
+                throw new IllegalArgumentException(
+                        "argusgate.redis.failure-mode must be FAIL_OPEN or FAIL_CLOSED");
+            }
+        }
+
+        /**
+         * Resolves the startup failure mode. Disabled Redis deliberately accepts an invalid value
+         * because it does not create a client; the filter is also disabled. Enabled Redis must
+         * have passed {@link #validate()} first.
+         */
+        public RateLimitFailureMode resolveFailureMode() {
+            if ("FAIL_CLOSED".equals(failureMode)) {
+                return RateLimitFailureMode.FAIL_CLOSED;
+            }
+            if ("FAIL_OPEN".equals(failureMode)) {
+                return RateLimitFailureMode.FAIL_OPEN;
+            }
+            if (enabled) {
+                throw new IllegalArgumentException("argusgate.redis.failure-mode must be FAIL_OPEN or FAIL_CLOSED");
+            }
+            return RateLimitFailureMode.FAIL_OPEN;
+        }
+
+        private static boolean isSupportedFailureMode(String value) {
+            return "FAIL_OPEN".equals(value) || "FAIL_CLOSED".equals(value);
+        }
+
+        private static void validateRedisTimeout(Duration duration, String name) {
+            try {
+                if (duration == null || duration.isNegative() || duration.toMillis() < 1
+                        || duration.compareTo(Duration.ofMinutes(5)) > 0) {
+                    throw new IllegalArgumentException("argusgate.redis." + name + " must be between 1ms and 5m");
+                }
+            } catch (ArithmeticException exception) {
+                throw new IllegalArgumentException("argusgate.redis." + name + " is too large");
+            }
+        }
+
+        public boolean isEnabled() { return enabled; }
+        public void setEnabled(boolean enabled) { this.enabled = enabled; }
+        public String getHost() { return host; }
+        public void setHost(String host) { this.host = host; }
+        public int getPort() { return port; }
+        public void setPort(int port) { this.port = port; }
+        public String getUsername() { return username; }
+        public void setUsername(String username) { this.username = username; }
+        public String getPassword() { return password; }
+        public void setPassword(String password) { this.password = password; }
+        public int getDatabase() { return database; }
+        public void setDatabase(int database) { this.database = database; }
+        public boolean isSsl() { return ssl; }
+        public void setSsl(boolean ssl) { this.ssl = ssl; }
+        public Duration getConnectTimeout() { return connectTimeout; }
+        public void setConnectTimeout(Duration connectTimeout) { this.connectTimeout = connectTimeout; }
+        public Duration getCommandTimeout() { return commandTimeout; }
+        public void setCommandTimeout(Duration commandTimeout) { this.commandTimeout = commandTimeout; }
+        public int getMaxInFlight() { return maxInFlight; }
+        public void setMaxInFlight(int maxInFlight) { this.maxInFlight = maxInFlight; }
+        public String getFailureMode() { return failureMode; }
+        public void setFailureMode(String failureMode) { this.failureMode = failureMode; }
+    }
+
     public static class RouteProperties {
         private String routeId;
         private String pathPattern;
@@ -177,6 +283,7 @@ public class GatewayProperties {
         private URI upstreamUri;
         private int stripPrefix;
         private String authPolicy;
+        private RateLimitProperties rateLimit;
 
         public String getRouteId() { return routeId; }
         public void setRouteId(String routeId) { this.routeId = routeId; }
@@ -190,6 +297,52 @@ public class GatewayProperties {
         public void setStripPrefix(int stripPrefix) { this.stripPrefix = stripPrefix; }
         public String getAuthPolicy() { return authPolicy; }
         public void setAuthPolicy(String authPolicy) { this.authPolicy = authPolicy; }
+        public RateLimitProperties getRateLimit() { return rateLimit; }
+        public void setRateLimit(RateLimitProperties rateLimit) { this.rateLimit = rateLimit; }
+    }
+
+    public static class RateLimitProperties {
+        private Integer capacity;
+        private Integer refillTokens;
+        private Duration refillPeriod;
+        private String dimension;
+
+        public RateLimitPolicy toPolicy(String routePrefix) {
+            String prefix = routePrefix + ".rate-limit";
+            if (capacity == null) {
+                throw new IllegalArgumentException(prefix + ".capacity must be set");
+            }
+            if (refillTokens == null) {
+                throw new IllegalArgumentException(prefix + ".refill-tokens must be set");
+            }
+            if (refillPeriod == null) {
+                throw new IllegalArgumentException(prefix + ".refill-period must be set");
+            }
+            if (dimension == null || dimension.isBlank()) {
+                throw new IllegalArgumentException(
+                        prefix + ".dimension must be ROUTE, API_KEY, OWNER or CLIENT_IP");
+            }
+            RateLimitDimension parsed;
+            try {
+                parsed = RateLimitDimension.valueOf(dimension);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + ".dimension must be ROUTE, API_KEY, OWNER or CLIENT_IP");
+            }
+            try {
+                return new RateLimitPolicy(capacity, refillTokens, refillPeriod, parsed);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + "." + exception.getMessage());
+            }
+        }
+
+        public Integer getCapacity() { return capacity; }
+        public void setCapacity(Integer capacity) { this.capacity = capacity; }
+        public Integer getRefillTokens() { return refillTokens; }
+        public void setRefillTokens(Integer refillTokens) { this.refillTokens = refillTokens; }
+        public Duration getRefillPeriod() { return refillPeriod; }
+        public void setRefillPeriod(Duration refillPeriod) { this.refillPeriod = refillPeriod; }
+        public String getDimension() { return dimension; }
+        public void setDimension(String dimension) { this.dimension = dimension; }
     }
 
     public static class ApiKeyProperties {

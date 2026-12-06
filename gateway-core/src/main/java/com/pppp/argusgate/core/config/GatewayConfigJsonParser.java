@@ -3,6 +3,7 @@ package com.pppp.argusgate.core.config;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -18,6 +19,8 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.RateLimitDimension;
+import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
 
 /**
@@ -143,6 +146,7 @@ public final class GatewayConfigJsonParser {
         String upstream = null;
         Integer strip = null;
         String policy = null;
+        RateLimitPolicy rateLimit = null;
         Set<String> fields = new HashSet<>();
         while (true) {
             JsonToken next = token(parser, path);
@@ -174,6 +178,10 @@ public final class GatewayConfigJsonParser {
                     duplicate(fields, name, field, parser);
                     strip = readInt(parser, field);
                 }
+                case "rate-limit" -> {
+                    duplicate(fields, name, field, parser);
+                    rateLimit = parseRateLimit(parser, field);
+                }
                 default -> throw invalid(path, parser);
             }
         }
@@ -198,11 +206,84 @@ public final class GatewayConfigJsonParser {
         }
         try {
             return new Route(routeId, pattern, new LinkedHashSet<>(methods), uri,
-                    strip == null ? 0 : strip, authPolicy);
+                    strip == null ? 0 : strip, authPolicy, rateLimit);
         } catch (IllegalArgumentException exception) {
             throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
                     + routeField(exception.getMessage()) + location(parser.currentLocation()));
         }
+    }
+
+    private static RateLimitPolicy parseRateLimit(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.START_OBJECT) {
+            throw invalid(path, parser);
+        }
+        Integer capacity = null;
+        Integer refillTokens = null;
+        Integer refillPeriodMs = null;
+        String dimension = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "capacity" -> {
+                    duplicate(fields, name, field, parser);
+                    capacity = readInt(parser, field);
+                }
+                case "refill-tokens" -> {
+                    duplicate(fields, name, field, parser);
+                    refillTokens = readInt(parser, field);
+                }
+                case "refill-period-ms" -> {
+                    duplicate(fields, name, field, parser);
+                    refillPeriodMs = readInt(parser, field);
+                }
+                case "dimension" -> {
+                    duplicate(fields, name, field, parser);
+                    dimension = readString(parser, field);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (capacity == null) { throw missing(path + ".capacity", parser); }
+        if (refillTokens == null) { throw missing(path + ".refill-tokens", parser); }
+        if (refillPeriodMs == null) { throw missing(path + ".refill-period-ms", parser); }
+        if (dimension == null) { throw missing(path + ".dimension", parser); }
+        RateLimitDimension parsedDimension;
+        try {
+            parsedDimension = RateLimitDimension.valueOf(dimension);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("invalid dimension at " + path + ".dimension"
+                    + location(parser.currentLocation()));
+        }
+        try {
+            return new RateLimitPolicy(capacity, refillTokens, Duration.ofMillis(refillPeriodMs),
+                    parsedDimension);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
+                    + rateLimitField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static String rateLimitField(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("refill-tokens")) {
+            return "refill-tokens";
+        }
+        if (lower.contains("refill-period")) {
+            return "refill-period-ms";
+        }
+        if (lower.contains("dimension")) {
+            return "dimension";
+        }
+        return "capacity";
     }
 
     private static String routeField(String message) {
@@ -221,6 +302,9 @@ public final class GatewayConfigJsonParser {
         }
         if (lower.contains("route-id")) {
             return "route-id";
+        }
+        if (lower.contains("rate-limit") || lower.contains("dimension")) {
+            return "rate-limit.dimension";
         }
         if (lower.contains("auth-policy")) {
             return "auth-policy";

@@ -44,6 +44,25 @@ class NacosConfigSourceTest {
     }
 
     @Test
+    void rateLimitPolicyBootstrapsOnlyWhenRedisCapabilityIsEnabled() {
+        String limited = limitedContent("a");
+        FakeClient enabledClient = new FakeClient(limited);
+        NacosConfigSource enabled = new NacosConfigSource(enabledClient, new GatewayConfigJsonParser());
+        GatewayConfigStore store = enabled.bootstrap(Clock.systemUTC(), true);
+        assertThat(store.current().routes().match("GET", "/api/item").route().rateLimitPolicy().capacity())
+                .isEqualTo(5);
+        enabled.close();
+
+        FakeClient disabledClient = new FakeClient(limited);
+        NacosConfigSource disabled = new NacosConfigSource(disabledClient, new GatewayConfigJsonParser());
+        assertThatThrownBy(() -> disabled.bootstrap(Clock.systemUTC(), false))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("requires Redis rate limiting")
+                .hasMessageContaining("routeId=a");
+        assertThat(disabledClient.closed).isTrue();
+    }
+
+    @Test
     void initialRemoteFailureFailsBootstrapAndReleasesClient() {
         FakeClient client = new FakeClient(A);
         client.failRead = true;
@@ -159,6 +178,13 @@ class NacosConfigSourceTest {
     private static String content(String id) {
         return "{\"schemaVersion\":1,\"routes\":[{\"route-id\":\"" + id + "\",\"path-pattern\":\"/api/**\","
                 + "\"methods\":[\"GET\"],\"upstream-uri\":\"http://localhost:8082\",\"auth-policy\":\"NONE\"}],\"api-keys\":[]}";
+    }
+
+    private static String limitedContent(String id) {
+        return "{\"schemaVersion\":1,\"routes\":[{\"route-id\":\"" + id + "\",\"path-pattern\":\"/api/**\","
+                + "\"methods\":[\"GET\"],\"upstream-uri\":\"http://localhost:8082\",\"auth-policy\":\"NONE\","
+                + "\"rate-limit\":{\"capacity\":5,\"refill-tokens\":1,\"refill-period-ms\":10000,"
+                + "\"dimension\":\"ROUTE\"}}],\"api-keys\":[]}";
     }
 
     private static final class FakeClient implements NacosConfigClient {

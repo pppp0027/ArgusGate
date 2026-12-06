@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.config;
 
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -13,6 +14,8 @@ import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.RateLimitDimension;
+import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 
@@ -74,6 +77,19 @@ class GatewayConfigCompilerTest {
     }
 
     @Test
+    void rejectsRateLimitPolicyWhenRedisCapabilityIsMissing() {
+        Route route = rateLimitedRoute(RateLimitDimension.ROUTE);
+        GatewayConfigCandidate candidate = new GatewayConfigCandidate(List.of(route), List.of());
+
+        assertThatIllegalArgumentException().isThrownBy(() -> compiler.compile(candidate, 1))
+                .withMessage("argusgate.routes[0].rate-limit requires Redis rate limiting routeId=demo");
+        GatewayConfigSnapshot enabled = new GatewayConfigCompiler(Clock.fixed(NOW, ZoneOffset.UTC),
+                new GatewayConfigCapabilities(false, true)).compile(candidate, 1);
+        assertThat(enabled.routes().match("GET", "/api/item").route().rateLimitPolicy())
+                .isEqualTo(route.rateLimitPolicy());
+    }
+
+    @Test
     void rejectsDuplicateIdsAndOverlappingMethodsAfterNormalization() {
         Route first = route("demo", "/api/**", "GET", AuthPolicy.NONE);
         assertThatIllegalArgumentException().isThrownBy(() -> compiler.compile(new GatewayConfigCandidate(
@@ -119,6 +135,11 @@ class GatewayConfigCompilerTest {
 
     private Route route(String id, String path, String method, AuthPolicy policy) {
         return new Route(id, path, Set.of(method), URI.create("http://localhost:12345"), 0, policy);
+    }
+
+    private Route rateLimitedRoute(RateLimitDimension dimension) {
+        return new Route("demo", "/api/**", Set.of("GET"), URI.create("http://localhost:12345"), 0,
+                AuthPolicy.NONE, new RateLimitPolicy(10, 1, Duration.ofSeconds(1), dimension));
     }
 
     private ApiKey key(String id, String hash, String allowed, ApiKey.Status status, Instant expiry) {

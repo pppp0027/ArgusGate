@@ -166,6 +166,26 @@ class GatewayConfigUpdaterTest {
     }
 
     @Test
+    void rateLimitPolicyUpdateWithoutRedisCapabilityPreservesSnapshotAndVersion() {
+        GatewayConfigJsonParser parser = new GatewayConfigJsonParser();
+        GatewayConfigStore store = new GatewayConfigStore(parser.parse(A), Clock.systemUTC(),
+                new GatewayConfigCapabilities(true, false), GatewayConfigOrigin.nacos(A));
+        ManualExecutor executor = new ManualExecutor();
+        String limited = content("b").replace("\"auth-policy\":\"NONE\"",
+                "\"auth-policy\":\"NONE\",\"rate-limit\":{\"capacity\":5,\"refill-tokens\":1,"
+                        + "\"refill-period-ms\":10000,\"dimension\":\"ROUTE\"}");
+        try (GatewayConfigUpdater updater = new GatewayConfigUpdater(store, parser, A, executor)) {
+            updater.offer(limited);
+            executor.runNext();
+            assertThat(store.current().version()).isEqualTo(1);
+            assertThat(store.current().routes().match("GET", "/api/item").route().routeId()).isEqualTo("a");
+            updater.offer(C);
+            executor.runNext();
+            assertSnapshot(store, "c", 2, C);
+        }
+    }
+
+    @Test
     void compilerValidationFailurePreservesSnapshotAndDoesNotPreventLaterValidUpdate() {
         Fixture fixture = fixture();
         String invalidReference = B.replace("\"auth-policy\":\"NONE\"", "\"auth-policy\":\"API_KEY\"");

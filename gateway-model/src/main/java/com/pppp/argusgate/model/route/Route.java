@@ -6,11 +6,23 @@ import java.util.Locale;
 import java.util.Set;
 
 public record Route(String routeId, String pathPattern, Set<String> methods,
-                    UpstreamTarget target, int stripPrefix, AuthPolicy authPolicy) {
+                    UpstreamTarget target, int stripPrefix, AuthPolicy authPolicy,
+                    RateLimitPolicy rateLimitPolicy) {
+
+    public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
+                 int stripPrefix, AuthPolicy authPolicy) {
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, null);
+    }
 
     public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
                  int stripPrefix, AuthPolicy authPolicy) {
-        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy);
+        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy, null);
+    }
+
+    public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
+                 int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy) {
+        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy,
+                rateLimitPolicy);
     }
 
     public URI upstreamUri() {
@@ -62,6 +74,12 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
         }
         if (authPolicy == null) {
             throw new IllegalArgumentException("auth-policy must be explicitly declared");
+        }
+        if (rateLimitPolicy != null
+                && (rateLimitPolicy.dimension() == RateLimitDimension.API_KEY
+                || rateLimitPolicy.dimension() == RateLimitDimension.OWNER)
+                && authPolicy != AuthPolicy.API_KEY) {
+            throw new IllegalArgumentException("rate-limit.dimension requires auth-policy API_KEY");
         }
     }
 }

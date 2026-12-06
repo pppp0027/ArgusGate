@@ -1,0 +1,15 @@
+services:
+  redis:
+    image: redis:8.12.0-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set a local random Redis password}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    ports:
+      - "127.0.0.1:6379:6379"
+    restart: "no"
+    stop_grace_period: 5s
