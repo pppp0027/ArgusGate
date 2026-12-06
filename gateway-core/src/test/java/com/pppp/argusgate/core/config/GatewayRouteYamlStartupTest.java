@@ -44,8 +44,26 @@ class GatewayRouteYamlStartupTest {
         String yaml = GatewayRouteYamlValidatorTest.routeYaml("resilience: {timeout: 1s, timeout: test-only-secret-value}");
         Throwable failure = catchThrowable(() -> start(yaml));
         assertThat(failure).isNotNull();
-        assertThat(stackTrace(failure) + output).contains("argusgate.routes")
+        assertThat(stackTrace(failure) + output)
+                .contains("YAML configuration resource application.yml at line 8 column ")
+                .contains("invalid YAML")
                 .doesNotContain("test-only-secret-value");
+    }
+
+    @Test
+    void unrelatedYamlSyntaxErrorDoesNotBlameRoutesOrLeakSecrets(CapturedOutput output) throws Exception {
+        String yaml = """
+                spring:
+                  datasource:
+                    password: [test-only-db-password
+                """ + GatewayRouteYamlValidatorTest.routeYaml("resilience: {timeout: 1s}");
+        Throwable failure = catchThrowable(() -> start(yaml));
+        assertThat(failure).isNotNull();
+        assertThat(stackTrace(failure) + output)
+                .contains("YAML configuration resource application.yml")
+                .contains("invalid YAML")
+                .doesNotContain("argusgate.routes")
+                .doesNotContain("test-only-db-password");
     }
 
     @ParameterizedTest
