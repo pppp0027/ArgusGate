@@ -2,7 +2,45 @@ spring:
   application:
     name: argusgate-core
   main:
-    web-application-type: none
+    web-application-type: servlet
+
+# The Spring web server exists only for the management plane. Business traffic stays on Netty.
+server:
+  port: -1
+
+management:
+  server:
+    port: ${ARGUSGATE_MANAGEMENT_PORT:18081}
+    address: ${ARGUSGATE_MANAGEMENT_ADDRESS:127.0.0.1}
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,configsnapshot
+      discovery:
+        enabled: false
+  endpoint:
+    health:
+      show-details: always
+      show-components: always
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState,argusgateLiveness
+        readiness:
+          include: readinessState,argusgateReadiness
+  health:
+    defaults:
+      enabled: false
+  metrics:
+    distribution:
+      percentiles-histogram:
+        argusgate.http.request.duration: true
+        argusgate.http.upstream.duration: true
 
 argusgate:
   nacos:
@@ -18,8 +56,10 @@ argusgate:
     discovery:
       group: DEFAULT_GROUP
   server:
-    port: 8080
+    port: ${ARGUSGATE_SERVER_PORT:8080}
     max-request-size: 1MB
+  lifecycle:
+    shutdown-timeout: ${ARGUSGATE_SHUTDOWN_TIMEOUT:10s}
   upstream:
     connect-timeout: 2s
     response-timeout: 3s

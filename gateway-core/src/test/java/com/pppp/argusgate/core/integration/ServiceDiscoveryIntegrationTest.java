@@ -25,6 +25,8 @@ import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
@@ -88,9 +90,11 @@ class ServiceDiscoveryIntegrationTest {
                 new GatewayConfigCandidate(properties.toCandidate().routes(), List.of()),
                 Clock.systemUTC(), true, null);
         GatewayErrors errors = new GatewayErrors(MAPPER);
+        InFlightRequests inFlight = new InFlightRequests();
         gateway = new NettyHttpServer(properties, GatewayTestProcessors.create(store,
                 List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()), invoker,
-                properties.getUpstream().getResponseTimeout(), errors, directory));
+                properties.getUpstream().getResponseTimeout(), errors, directory, inFlight),
+                inFlight, new GatewayLifecycleState());
         Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
         LOGS.start();
         logger.addAppender(LOGS);

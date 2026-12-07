@@ -12,9 +12,12 @@ import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.filter.FilterChain;
 import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitHeaders;
 
 public final class GatewayRequestProcessor {
@@ -22,11 +25,16 @@ public final class GatewayRequestProcessor {
     private final GatewayConfigStore configStore;
     private final FilterChain chain;
     private final GatewayErrors errors;
+    private final InFlightRequests inFlight;
+    private final GatewayMetrics metrics;
 
     public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
-                                   ResilientUpstreamExecutor executor, GatewayErrors errors) {
+                                   ResilientUpstreamExecutor executor, GatewayErrors errors,
+                                   InFlightRequests inFlight, GatewayMetrics metrics) {
         this.configStore = configStore;
         this.errors = errors;
+        this.inFlight = inFlight;
+        this.metrics = metrics;
         this.chain = new FilterChain(filters, executor::execute, errors);
     }
 
@@ -60,6 +68,27 @@ public final class GatewayRequestProcessor {
      * always execute outside the monitor.
      */
     private CompletableFuture<GatewayResponse> execute(RequestContext context) {
+        InFlightRequests.Registration registration = inFlight.tryEnter();
+        if (registration == null) {
+            // Shutdown must not let a new request enter filters, executors or clients. The
+            // terminal response still keeps the frozen access-log and request-metric contract.
+            GatewayResponse response = errors.response(context, GatewayErrorCode.SERVICE_UNAVAILABLE);
+            recordRequest(context, response, null, false);
+            AccessLogFilter.logTerminal(context, response);
+            return CompletableFuture.completedFuture(response);
+        }
+        try {
+            CompletableFuture<GatewayResponse> output = executeTracked(context);
+            registration.attach(output);
+            output.whenComplete((response, failure) -> registration.close());
+            return output;
+        } catch (RuntimeException exception) {
+            registration.close();
+            throw exception;
+        }
+    }
+
+    private CompletableFuture<GatewayResponse> executeTracked(RequestContext context) {
         CompletableFuture<GatewayResponse> stage = chain.execute(context);
         final class RequestFuture extends CompletableFuture<GatewayResponse> {
             @Override
@@ -94,6 +123,7 @@ public final class GatewayRequestProcessor {
                     cancelOutcome = false;
                 }
             }
+            recordRequest(context, response, failure, cancelOutcome);
             if (cancelOutcome) {
                 output.finishCancel();
             } else if (failure != null) {
@@ -103,6 +133,31 @@ public final class GatewayRequestProcessor {
             }
         });
         return output;
+    }
+
+    private void recordRequest(RequestContext context, GatewayResponse response, Throwable failure,
+                               boolean cancelled) {
+        try {
+            String route = context.routeMatch() == null ? "unmatched"
+                    : context.routeMatch().route().routeId();
+            String method = context.request().method();
+            if (cancelled) {
+                metrics.request(route, method, "-", "CANCELLED", "cancelled", context.elapsedNanos());
+                return;
+            }
+            if (response == null) {
+                String errorCode = context.errorCode() == null ? "INTERNAL_ERROR" : context.errorCode().name();
+                metrics.request(route, method, Integer.toString(GatewayErrorCode.INTERNAL_ERROR.status()),
+                        errorCode, "failure", context.elapsedNanos());
+                return;
+            }
+            String outcome = response.status() < 400 ? "success" : "failure";
+            String errorCode = context.errorCode() == null ? "none" : context.errorCode().name();
+            metrics.request(route, method, Integer.toString(response.status()), errorCode, outcome,
+                    context.elapsedNanos());
+        } catch (RuntimeException ignored) {
+            // A metric failure must never change the response already produced for this request.
+        }
     }
 
     private static GatewayResponse withRateLimitHeaders(RequestContext context, GatewayResponse response) {

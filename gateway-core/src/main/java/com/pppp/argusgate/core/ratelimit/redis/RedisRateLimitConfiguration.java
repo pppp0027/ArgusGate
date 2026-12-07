@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.util.concurrent.CompletableFuture;
 
 import com.pppp.argusgate.core.config.GatewayProperties;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
 import com.pppp.argusgate.core.ratelimit.RateLimitUnavailableException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,13 +17,14 @@ public class RedisRateLimitConfiguration {
 
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "argusgate.redis", name = "enabled", havingValue = "true")
-    RedisRateLimitRuntime redisRateLimitRuntime(GatewayProperties properties, Clock authClock) {
+    RedisRateLimitRuntime redisRateLimitRuntime(GatewayProperties properties, Clock authClock,
+                                                DependencyStateRegistry dependencies) {
         properties.validateStartup();
         GatewayProperties.Redis redis = properties.getRedis();
         RedisRateLimitSettings settings = new RedisRateLimitSettings(redis.getHost(), redis.getPort(),
                 redis.getUsername(), redis.getPassword(), redis.getDatabase(), redis.isSsl(),
                 redis.getConnectTimeout(), redis.getCommandTimeout(), redis.getMaxInFlight());
-        RedisScriptExecutor executor = new LettuceScriptExecutor(settings, authClock);
+        RedisScriptExecutor executor = new LettuceScriptExecutor(settings, authClock, dependencies);
         RedisTokenBucketRateLimiter limiter = new RedisTokenBucketRateLimiter(executor,
                 new TokenBucketScript(), settings.commandTimeout(), settings.maxInFlight());
         return new RedisRateLimitRuntime(executor, limiter);

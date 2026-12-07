@@ -178,6 +178,33 @@ class AccessLogFilterTest {
                 .doesNotContain(TEST_KEY, hash(), "test-only-private-key", "argusgate:ratelimit:");
     }
 
+    @Test
+    void hostileRequestMetadataCannotForgeOrSplitTheAccessLogLine() throws Exception {
+        String hostileRouteId = "demo\nforged=1";
+        Route route = new Route(hostileRouteId, "/api/**", Set.of("GET"), URI.create("http://localhost"),
+                1, AuthPolicy.API_KEY);
+        ApiKey key = new ApiKey("test-id", "test-owner", hash(), ApiKey.Status.ACTIVE, null, Set.of(hostileRouteId));
+        GatewayConfigSnapshot hostileSnapshot = new GatewayConfigCompiler(Clock.systemUTC())
+                .compile(new GatewayConfigCandidate(List.of(route), List.of(key)), CONFIG_VERSION);
+        RequestContext hostile = new RequestContext(new GatewayRequest("GET", URI.create("/api/echo"),
+                Map.of("X-API-Key", List.of(TEST_KEY)), new byte[0], "127.0.0.1", "trace\r\nforged=1"),
+                hostileSnapshot);
+        hostile.upstreamService("service\rvalue");
+        hostile.upstreamInstance("instance\tvalue");
+        FilterChain chain = new FilterChain(List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()),
+                context -> CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])),
+                new GatewayErrors(new ObjectMapper()));
+
+        assertThat(chain.execute(hostile).join().status()).isEqualTo(200);
+        assertThat(appender.list).hasSize(1);
+        String message = appender.list.get(0).getFormattedMessage();
+        assertThat(message).doesNotContain("\n", "\r", "\t")
+                .contains("traceId=trace__forged=1", "routeId=demo_forged=1",
+                        "upstreamService=service_value", "upstreamInstance=instance_value",
+                        "apiKeyId=test-id", "owner=test-owner")
+                .doesNotContain(TEST_KEY, hash());
+    }
+
     private void logOnly(RequestContext context, CompletableFuture<GatewayResponse> terminal) {
         new FilterChain(List.of(new AccessLogFilter()), ignored -> terminal,
                 new GatewayErrors(new ObjectMapper())).execute(context).join();

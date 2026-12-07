@@ -5,6 +5,7 @@ import java.time.Clock;
 import com.alibaba.nacos.api.NacosFactory;
 import com.pppp.argusgate.core.config.GatewayConfigJsonParser;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.registry.DiscoveryRetryPolicy;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.ServiceDiscoveryClient;
@@ -52,15 +53,18 @@ public class NacosGatewayConfiguration {
 
     @Bean(destroyMethod = "close")
     ServiceSubscriptionCoordinator serviceSubscriptions(ServiceDirectory directory, ServiceDiscoveryClient client,
-                                                       NacosProperties properties, Clock authClock) {
+                                                       NacosProperties properties, Clock authClock,
+                                                       DependencyStateRegistry dependencies) {
         var discovery = properties.getDiscovery();
         return new ServiceSubscriptionCoordinator(directory, client, new DiscoveryRetryPolicy(
-                discovery.getInitialRetryDelay(), discovery.getMaxRetryDelay(), discovery.getJitter()), authClock);
+                discovery.getInitialRetryDelay(), discovery.getMaxRetryDelay(), discovery.getJitter()), authClock,
+                dependencies);
     }
 
     @Bean(destroyMethod = "close")
     NacosGatewayRuntime nacosGatewayRuntime(NacosConfigSource source, GatewayConfigStore store,
-                                          ServiceSubscriptionCoordinator subscriptions) {
-        return new NacosGatewayRuntime(source, store, subscriptions);
+                                          ServiceSubscriptionCoordinator subscriptions,
+                                          DependencyStateRegistry dependencies) {
+        return new NacosGatewayRuntime(source, store, subscriptions, dependencies);
     }
 }

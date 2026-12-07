@@ -19,6 +19,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.DoubleSupplier;
 
+import com.pppp.argusgate.core.dependency.Dependency;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -26,7 +28,7 @@ import org.slf4j.LoggerFactory;
  * One control thread owns network work. Queued work is at most one drain plus one retry per active
  * service; callbacks and configuration publication only replace bounded mailboxes.
  */
-public final class ServiceSubscriptionCoordinator implements AutoCloseable {
+public final class ServiceSubscriptionCoordinator implements AutoCloseable, DiscoveryReadiness {
 
     private static final Logger LOG = LoggerFactory.getLogger(ServiceSubscriptionCoordinator.class);
     private final Object gate = new Object();
@@ -37,6 +39,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final DoubleSupplier random;
     private final boolean ownsScheduler;
+    private final DependencyStateRegistry dependencies;
     private final Map<String, Subscription> subscriptions = new LinkedHashMap<>();
     private Desired desired = new Desired(Long.MIN_VALUE, Set.of());
     private boolean desiredPending;
@@ -47,21 +50,23 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable {
     private volatile Instant lastSuccessfulSync;
 
     public ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
-                                          DiscoveryRetryPolicy retryPolicy, Clock clock) {
+                                          DiscoveryRetryPolicy retryPolicy, Clock clock,
+                                          DependencyStateRegistry dependencies) {
         this(directory, client, retryPolicy, clock, newScheduler(),
-                () -> ThreadLocalRandom.current().nextDouble(), true);
+                () -> ThreadLocalRandom.current().nextDouble(), true, dependencies);
     }
 
     public ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
                                           DiscoveryRetryPolicy retryPolicy, Clock clock,
-                                          ScheduledExecutorService scheduler, DoubleSupplier random) {
-        this(directory, client, retryPolicy, clock, scheduler, random, false);
+                                          ScheduledExecutorService scheduler, DoubleSupplier random,
+                                          DependencyStateRegistry dependencies) {
+        this(directory, client, retryPolicy, clock, scheduler, random, false, dependencies);
     }
 
     private ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
                                            DiscoveryRetryPolicy retryPolicy, Clock clock,
                                            ScheduledExecutorService scheduler, DoubleSupplier random,
-                                           boolean ownsScheduler) {
+                                           boolean ownsScheduler, DependencyStateRegistry dependencies) {
         this.directory = Objects.requireNonNull(directory);
         this.client = Objects.requireNonNull(client);
         this.retryPolicy = Objects.requireNonNull(retryPolicy);
@@ -69,6 +74,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable {
         this.scheduler = Objects.requireNonNull(scheduler);
         this.random = Objects.requireNonNull(random);
         this.ownsScheduler = ownsScheduler;
+        this.dependencies = Objects.requireNonNull(dependencies);
         if (scheduler instanceof ScheduledThreadPoolExecutor executor) {
             executor.setRemoveOnCancelPolicy(true);
         }
@@ -111,6 +117,32 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable {
 
     public Instant lastSuccessfulSync() {
         return lastSuccessfulSync;
+    }
+
+    /** Last observed discovery connection state; null until the status check runs. */
+    public Boolean connected() {
+        synchronized (gate) {
+            return connected;
+        }
+    }
+
+    @Override
+    public boolean initialSyncAttempted() {
+        synchronized (gate) {
+            if (closed) {
+                return false;
+            }
+            if (desired.services().isEmpty()) {
+                return true;
+            }
+            for (String service : desired.services()) {
+                Subscription subscription = subscriptions.get(service);
+                if (subscription == null || !subscription.attempted) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     private void enqueueDrain() {
@@ -304,20 +336,28 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable {
     private void publish(Subscription subscription, List<UpstreamInstance> instances) {
         directory.replace(subscription.service, instances);
         lastSuccessfulSync = clock.instant();
-        if (subscription.failure != null) {
+        boolean recovered = subscription.failure != null;
+        subscription.attempted = true;
+        if (recovered) {
             LOG.info("discovery sync=recovered service={} lastSuccessfulSync={}",
                     subscription.service, lastSuccessfulSync);
         }
         subscription.failure = null;
         subscription.failures = 0;
         cancelRetry(subscription);
+        if (recovered) {
+            dependencies.recordEvent(Dependency.NACOS_DISCOVERY, "sync_recovered", "success");
+        }
     }
 
     private void failed(Subscription subscription, String operation) {
+        subscription.attempted = true;
         if (!operation.equals(subscription.failure)) {
             LOG.warn("discovery sync=failed service={} operation={} lastSuccessfulSync={}",
                     subscription.service, operation, lastSuccessfulSync);
             subscription.failure = operation;
+            dependencies.recordEvent(Dependency.NACOS_DISCOVERY,
+                    "subscribe".equals(operation) ? "subscribe_failed" : "instances_sync_failed", "failure");
         }
         if (subscription.retry == null && current(subscription)) {
             subscription.failures = Math.min(Integer.MAX_VALUE - 1, subscription.failures) + 1;
@@ -424,6 +464,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable {
         private final String service;
         private boolean active = true;
         private boolean subscribed;
+        private boolean attempted;
         private long generation;
         private long sequence;
         private int failures;

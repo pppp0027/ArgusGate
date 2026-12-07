@@ -33,6 +33,8 @@ import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitDecision;
 import com.pppp.argusgate.core.ratelimit.RateLimitFailureMode;
 import com.pppp.argusgate.core.ratelimit.RateLimitFilter;
@@ -208,7 +210,8 @@ class ResilienceIntegrationTest {
                     new RateLimitFilter((id, p, value) -> {
                         checks.incrementAndGet();
                         return CompletableFuture.completedFuture(new RateLimitDecision(allow, allow ? 2 : 0, allow ? 0 : 1000, 1234));
-                    }, true, RateLimitFailureMode.FAIL_OPEN)), executor, new GatewayErrors(MAPPER));
+                    }, true, RateLimitFailureMode.FAIL_OPEN)), executor, new GatewayErrors(MAPPER),
+                    new InFlightRequests(), GatewayMetrics.NOOP);
         }
 
         List<String> accessLogs() { return logs.list.stream().map(ILoggingEvent::getFormattedMessage).toList(); }

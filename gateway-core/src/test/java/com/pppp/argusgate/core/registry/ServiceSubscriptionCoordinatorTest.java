@@ -18,6 +18,7 @@ import java.util.function.Consumer;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -52,7 +53,7 @@ class ServiceSubscriptionCoordinatorTest {
         }).when(scheduler).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
         coordinator = new ServiceSubscriptionCoordinator(directory, client,
                 new DiscoveryRetryPolicy(Duration.ofSeconds(1), Duration.ofSeconds(8), 0.2),
-                Clock.systemUTC(), scheduler, () -> 0.5);
+                Clock.systemUTC(), scheduler, () -> 0.5, new DependencyStateRegistry());
     }
 
     @Test

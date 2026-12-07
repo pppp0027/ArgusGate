@@ -1,6 +1,7 @@
 package com.pppp.argusgate.core.config.nacos;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
@@ -48,6 +49,7 @@ public final class NacosConfigSource implements AutoCloseable {
                 if (closed) { throw new IllegalStateException("Nacos configuration source closed during bootstrap"); }
                 initialContent = content;
                 store = loaded;
+                connected = Boolean.TRUE;
             }
             return loaded;
         } catch (IllegalArgumentException exception) {
@@ -85,6 +87,16 @@ public final class NacosConfigSource implements AutoCloseable {
             LOG.info("nacos config connection={} lastSuccessfulSync={}", current ? "UP" : "DOWN",
                     store == null ? "-" : store.current().loadedAt());
         }
+    }
+
+    /** Last observed connection state; null means the status monitor has not run yet. */
+    public synchronized Boolean connected() {
+        return connected;
+    }
+
+    /** Time of the last successfully loaded configuration; used only in health details. */
+    public synchronized Instant lastSuccessfulSync() {
+        return store == null ? null : store.current().loadedAt();
     }
 
     @Override

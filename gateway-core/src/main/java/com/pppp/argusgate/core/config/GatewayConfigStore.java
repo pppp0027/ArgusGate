@@ -18,6 +18,13 @@ public final class GatewayConfigStore {
     private final AtomicReference<GatewayConfigSnapshot> current;
     private final List<Consumer<GatewayConfigSnapshot>> reconciliationListeners = new CopyOnWriteArrayList<>();
     private final List<Consumer<GatewayConfigSnapshot>> publicationListeners = new CopyOnWriteArrayList<>();
+    private final List<UpdateListener> updateListeners = new CopyOnWriteArrayList<>();
+
+    /** Metric-only view of update outcomes; never called for the initial snapshot. */
+    @FunctionalInterface
+    public interface UpdateListener {
+        void update(String source, boolean success);
+    }
 
     public GatewayConfigStore(GatewayConfigCandidate initial, Clock clock) {
         this(initial, clock, new GatewayConfigCapabilities(false, false), null);
@@ -73,6 +80,18 @@ public final class GatewayConfigStore {
         return () -> publicationListeners.remove(checked);
     }
 
+    /** Observes committed update outcomes; the initial snapshot is not an update. */
+    public Runnable onUpdate(UpdateListener listener) {
+        UpdateListener checked = Objects.requireNonNull(listener);
+        updateListeners.add(checked);
+        return () -> updateListeners.remove(checked);
+    }
+
+    /** Reports a candidate rejected before it reached the store (for example a JSON parse error). */
+    public void reportRejectedUpdate(String source) {
+        notifyUpdate(source, false);
+    }
+
     public synchronized GatewayConfigUpdateResult update(GatewayConfigCandidate candidate) {
         return update(candidate, null);
     }
@@ -87,6 +106,7 @@ public final class GatewayConfigStore {
             next = compiler.compile(candidate, previous.version() + 1, origin);
         } catch (IllegalArgumentException exception) {
             LOG.warn("config update failed currentVersion={} reason={}", previous.version(), exception.getMessage());
+            notifyUpdate(origin == null ? previous.origin().source() : origin.source(), false);
             throw exception;
         }
         // Reconcile runtime state before publishing next so readers never observe an unreconciled
@@ -97,7 +117,19 @@ public final class GatewayConfigStore {
         current.set(next);
         notifyPublication(next);
         logSuccess(previous.version(), next);
+        notifyUpdate(next.origin().source(), true);
         return new GatewayConfigUpdateResult(previous.version(), next.version(), next.routeCount(), next.keyCount());
+    }
+
+    private void notifyUpdate(String source, boolean success) {
+        for (UpdateListener listener : updateListeners) {
+            try {
+                listener.update(source, success);
+            } catch (RuntimeException exception) {
+                // Metrics must not change the publication outcome or be reported as a rollback.
+                LOG.warn("config update listener failed source={} success={}", source, success);
+            }
+        }
     }
 
     private void notifyPublication(GatewayConfigSnapshot snapshot) {

@@ -21,12 +21,37 @@ import com.pppp.argusgate.core.resilience.AttemptOutcome;
 public final class ServiceDirectory {
 
     private static final Logger LOG = LoggerFactory.getLogger(ServiceDirectory.class);
+
+    /** Metric-only view of directory changes; implementations must not block selection. */
+    public interface Observer {
+        Observer NOOP = new Observer() { };
+
+        default void instancesReplaced(String service) { }
+
+        default void serviceRemoved(String service) { }
+
+        default void healthEvent(InstanceHealthEvent event) { }
+    }
+
+    public enum InstanceState {
+        AVAILABLE,
+        EJECTED
+    }
+
     private static final Comparator<UpstreamInstance> ORDER = Comparator.comparing(UpstreamInstance::instanceId)
             .thenComparing(UpstreamInstance::host).thenComparingInt(UpstreamInstance::port)
             .thenComparing(UpstreamInstance::scheme).thenComparingDouble(UpstreamInstance::weight);
     private final ConcurrentHashMap<String, Entry> services = new ConcurrentHashMap<>();
     private final InstanceHealthSettings healthSettings;
     private final Clock clock;
+    private final AtomicReference<Observer> observer = new AtomicReference<>(Observer.NOOP);
+
+    /** Installs the single metric observer; the returned handle clears it only while still current. */
+    public Runnable observer(Observer observer) {
+        Observer next = observer == null ? Observer.NOOP : observer;
+        this.observer.set(next);
+        return () -> this.observer.compareAndSet(next, Observer.NOOP);
+    }
 
     public ServiceDirectory() {
         this(InstanceHealthSettings.DEFAULTS, Clock.systemUTC());
@@ -59,6 +84,7 @@ public final class ServiceDirectory {
             entry.replace(selectable);
             return entry;
         });
+        notifyObserver(() -> observer.get().instancesReplaced(service));
     }
 
     public List<UpstreamInstance> instances(String service) {
@@ -100,6 +126,7 @@ public final class ServiceDirectory {
         InstanceHealthEvent recorded = event.get();
         if (recorded != null) {
             logHealthEvent(recorded);
+            notifyObserver(() -> observer.get().healthEvent(recorded));
         }
     }
 
@@ -108,10 +135,25 @@ public final class ServiceDirectory {
     }
 
     public void remove(String service) {
-        services.computeIfPresent(service, (name, entry) -> {
-            entry.retire();
-            return null;
-        });
+        Entry removed = services.remove(service);
+        if (removed != null) {
+            removed.retire();
+            notifyObserver(() -> observer.get().serviceRemoved(service));
+        }
+    }
+
+    /** Live count for the service-instance gauge; never touches the network. */
+    public int instanceCount(String service, InstanceState state) {
+        Entry entry = services.get(service);
+        return entry == null ? 0 : entry.count(state == InstanceState.EJECTED);
+    }
+
+    private static void notifyObserver(Runnable notification) {
+        try {
+            notification.run();
+        } catch (RuntimeException exception) {
+            // Metrics and health must never change discovery or selection behavior.
+        }
     }
 
     private static void logHealthEvent(InstanceHealthEvent event) {
@@ -164,6 +206,18 @@ public final class ServiceDirectory {
                 InstanceHealthState state = health.get(InstanceKey.of(instance));
                 return state == null || state.ejectedUntil() == null;
             });
+        }
+
+        private synchronized int count(boolean ejected) {
+            int count = 0;
+            for (UpstreamInstance instance : instances) {
+                InstanceHealthState state = health.get(InstanceKey.of(instance));
+                boolean isEjected = state != null && state.ejectedUntil() != null;
+                if (isEjected == ejected) {
+                    count++;
+                }
+            }
+            return count;
         }
 
         private synchronized Optional<InstanceSelection> selectForAttempt(Set<String> excluded, Instant now,

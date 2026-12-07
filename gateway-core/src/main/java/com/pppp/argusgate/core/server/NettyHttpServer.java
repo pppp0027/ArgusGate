@@ -1,9 +1,12 @@
 package com.pppp.argusgate.core.server;
 
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 import com.pppp.argusgate.core.config.GatewayProperties;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import io.netty.bootstrap.ServerBootstrap;
 import io.netty.channel.Channel;
@@ -25,21 +28,29 @@ public final class NettyHttpServer implements SmartLifecycle {
     private static final Logger LOG = LoggerFactory.getLogger(NettyHttpServer.class);
     private final GatewayProperties properties;
     private final GatewayRequestProcessor service;
+    private final InFlightRequests inFlight;
+    private final GatewayLifecycleState lifecycle;
     private final ChannelGroup connections = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private volatile boolean running;
     private Channel serverChannel;
     private EventLoopGroup acceptors;
     private EventLoopGroup workers;
 
-    public NettyHttpServer(GatewayProperties properties, GatewayRequestProcessor service) {
+    public NettyHttpServer(GatewayProperties properties, GatewayRequestProcessor service,
+                           InFlightRequests inFlight, GatewayLifecycleState lifecycle) {
         this.properties = properties;
         this.service = service;
+        this.inFlight = inFlight;
+        this.lifecycle = lifecycle;
     }
 
     @Override
     public synchronized void start() {
         if (running) {
             return;
+        }
+        if (lifecycle.shuttingDown()) {
+            throw new IllegalStateException("business server lifecycle is closed");
         }
         acceptors = new NioEventLoopGroup(1);
         workers = new NioEventLoopGroup(Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors())));
@@ -60,6 +71,7 @@ public final class NettyHttpServer implements SmartLifecycle {
                     })
                     .bind(properties.getServer().getPort()).syncUninterruptibly().channel();
             running = true;
+            lifecycle.running();
             LOG.info("ArgusGate HTTP listener started on port {}", port());
         } catch (RuntimeException exception) {
             stop();
@@ -67,18 +79,31 @@ public final class NettyHttpServer implements SmartLifecycle {
         }
     }
 
+    /**
+     * Shutdown order: non-ready lifecycle, reject new logical requests, stop accepting connections,
+     * bounded in-flight drain, force-cancel leftovers, then release channels and event loops.
+     */
     @Override
     public synchronized void stop() {
+        lifecycle.stopping();
         running = false;
-        if (serverChannel != null) {
-            serverChannel.close().awaitUninterruptibly(5, TimeUnit.SECONDS);
-            serverChannel = null;
+        inFlight.beginShutdown();
+        Channel listener = serverChannel;
+        serverChannel = null;
+        if (listener != null) {
+            listener.close().awaitUninterruptibly(2, TimeUnit.SECONDS);
+        }
+        Duration drainTimeout = properties.getLifecycle().getShutdownTimeout();
+        if (!inFlight.awaitZero(drainTimeout)) {
+            inFlight.cancelAll();
+            inFlight.awaitZero(Duration.ofSeconds(1));
         }
         connections.close().awaitUninterruptibly(5, TimeUnit.SECONDS);
         shutdown(acceptors);
         shutdown(workers);
         acceptors = null;
         workers = null;
+        lifecycle.stopped();
     }
 
     private void shutdown(EventLoopGroup group) {

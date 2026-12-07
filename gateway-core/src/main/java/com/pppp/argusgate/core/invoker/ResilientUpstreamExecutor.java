@@ -14,6 +14,7 @@ import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.registry.InstanceSelection;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.core.resilience.AttemptFailureKind;
@@ -42,20 +43,37 @@ public final class ResilientUpstreamExecutor {
     private final Clock clock;
     private final LongSupplier nanoTime;
     private final BackoffCalculator backoff;
+    private final GatewayMetrics metrics;
 
     public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
                                      ServiceDirectory directory, CircuitBreakerRegistry circuits,
                                      DelayScheduler delays, Duration defaultTimeout, Clock clock) {
         this(invoker, resolver, directory, circuits, delays, defaultTimeout, clock, System::nanoTime,
-                new BackoffCalculator(() -> ThreadLocalRandom.current().nextDouble()));
+                new BackoffCalculator(() -> ThreadLocalRandom.current().nextDouble()), GatewayMetrics.NOOP);
+    }
+
+    public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
+                                     ServiceDirectory directory, CircuitBreakerRegistry circuits,
+                                     DelayScheduler delays, Duration defaultTimeout, Clock clock,
+                                     GatewayMetrics metrics) {
+        this(invoker, resolver, directory, circuits, delays, defaultTimeout, clock, System::nanoTime,
+                new BackoffCalculator(() -> ThreadLocalRandom.current().nextDouble()), metrics);
     }
 
     public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
                                      ServiceDirectory directory, CircuitBreakerRegistry circuits,
                                      DelayScheduler delays, Duration defaultTimeout, Clock clock,
                                      LongSupplier nanoTime, BackoffCalculator backoff) {
+        this(invoker, resolver, directory, circuits, delays, defaultTimeout, clock, nanoTime, backoff,
+                GatewayMetrics.NOOP);
+    }
+
+    public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
+                                     ServiceDirectory directory, CircuitBreakerRegistry circuits,
+                                     DelayScheduler delays, Duration defaultTimeout, Clock clock,
+                                     LongSupplier nanoTime, BackoffCalculator backoff, GatewayMetrics metrics) {
         if (invoker == null || resolver == null || circuits == null || delays == null || defaultTimeout == null
-                || clock == null || nanoTime == null || backoff == null
+                || clock == null || nanoTime == null || backoff == null || metrics == null
                 || defaultTimeout.isNegative() || defaultTimeout.isZero()) {
             throw new IllegalArgumentException("resilient executor dependencies must be present");
         }
@@ -68,6 +86,7 @@ public final class ResilientUpstreamExecutor {
         this.clock = clock;
         this.nanoTime = nanoTime;
         this.backoff = backoff;
+        this.metrics = metrics;
     }
 
     public CompletableFuture<GatewayResponse> execute(RequestContext context) {
@@ -135,12 +154,16 @@ public final class ResilientUpstreamExecutor {
         PostLockAction NONE = new None();
 
         record None() implements PostLockAction { }
-        record ObserveExchange(CompletableFuture<GatewayResponse> exchange) implements PostLockAction { }
+        record ObserveExchange(CompletableFuture<GatewayResponse> exchange, String retryReason)
+                implements PostLockAction { }
         record ObserveDelay(CompletableFuture<Void> delay) implements PostLockAction { }
         record Settle(GatewayResponse response, Throwable failure, CircuitResult outcome) implements PostLockAction { }
         record Cancel(boolean releaseCircuit, InstanceSelection selection,
-                      CompletableFuture<?> operation, boolean mayInterruptIfRunning) implements PostLockAction { }
+                      CompletableFuture<?> operation, boolean mayInterruptIfRunning,
+                      AttemptMetric attempt) implements PostLockAction { }
     }
+
+    private record AttemptMetric(String routeId, String result, long durationNanos) { }
 
     /**
      * Dispatch, health recording, and settlement/cancellation ownership share the request context
@@ -164,6 +187,9 @@ public final class ResilientUpstreamExecutor {
         private int attempts;
         private boolean usedProbe;
         private boolean finished;
+        private boolean attemptOpen;
+        private long attemptStartedNanos;
+        private String pendingRetryReason;
         private GatewayResponse lastResponse;
         private Throwable lastFailure;
         private CircuitResult lastResult = CircuitResult.NOT_RECORDED;
@@ -227,12 +253,16 @@ public final class ResilientUpstreamExecutor {
                     releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
                     return claimFinishLastUnderLock();
                 }
+                attemptStartedNanos = nanoTime.getAsLong();
                 CompletableFuture<GatewayResponse> exchange = invoker.invoke(context.routeMatch(), context.request(),
                         context.identity(), resolved.base(), Duration.ofNanos(Math.min(timeoutNanos, remaining)));
                 if (exchange == null) {
                     throw new IllegalStateException("upstream attempt returned no future");
                 }
                 attempts++;
+                attemptOpen = true;
+                String retryReason = pendingRetryReason;
+                pendingRetryReason = null;
                 context.upstreamAttempts(attempts);
                 context.upstreamInstance(resolved.instance() == null ? null : resolved.instance().instanceId());
                 if (resolved.instance() != null) {
@@ -240,7 +270,7 @@ public final class ResilientUpstreamExecutor {
                     usedProbe |= resolved.selection().probe();
                 }
                 activeOperation = exchange;
-                return new PostLockAction.ObserveExchange(exchange);
+                return new PostLockAction.ObserveExchange(exchange, retryReason);
             } catch (RuntimeException exception) {
                 releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
                 return claimFinishInternalUnderLock();
@@ -248,10 +278,13 @@ public final class ResilientUpstreamExecutor {
         }
 
         private void onAttemptComplete(GatewayResponse response, Throwable failure) {
+            AttemptMetric attempt;
             PostLockAction action;
             synchronized (context) {
+                attempt = finished ? null : takeAttemptMetric(attemptResult(response, failure));
                 action = completeUnderLock(response, failure);
             }
+            recordAttempt(attempt);
             executeOutsideLock(action);
         }
 
@@ -305,6 +338,7 @@ public final class ResilientUpstreamExecutor {
             } catch (RuntimeException exception) {
                 return claimFinishLastUnderLock();
             }
+            pendingRetryReason = retryReason(lastResponse, lastFailure);
             activeOperation = delay;
             return new PostLockAction.ObserveDelay(delay);
         }
@@ -365,6 +399,7 @@ public final class ResilientUpstreamExecutor {
             // context monitor is the only one that may report a successful cancellation.
             finished = true;
             context.claimCancel();
+            AttemptMetric attempt = takeAttemptMetric("cancelled");
             boolean releaseCircuit = admission != null;
             if (releaseCircuit) {
                 context.circuitOutcome(CircuitOutcome.CANCELLED);
@@ -372,11 +407,14 @@ public final class ResilientUpstreamExecutor {
             InstanceSelection selection = takeSelection();
             CompletableFuture<?> operation = activeOperation;
             activeOperation = null;
-            return new PostLockAction.Cancel(releaseCircuit, selection, operation, mayInterruptIfRunning);
+            return new PostLockAction.Cancel(releaseCircuit, selection, operation, mayInterruptIfRunning, attempt);
         }
 
         private void executeOutsideLock(PostLockAction action) {
             if (action instanceof PostLockAction.ObserveExchange observe) {
+                if (observe.retryReason() != null) {
+                    recordRetry(observe.retryReason());
+                }
                 observe.exchange().whenComplete(this::onAttemptComplete);
             } else if (action instanceof PostLockAction.ObserveDelay observe) {
                 observe.delay().whenComplete(this::onDelayComplete);
@@ -390,6 +428,7 @@ public final class ResilientUpstreamExecutor {
                     result.completeExceptionally(settle.failure());
                 }
             } else if (action instanceof PostLockAction.Cancel cancel) {
+                recordAttempt(cancel.attempt());
                 if (cancel.releaseCircuit()) {
                     circuits.release(route.routeId(), admission);
                 }
@@ -400,6 +439,58 @@ public final class ResilientUpstreamExecutor {
                     cancel.operation().cancel(cancel.mayInterruptIfRunning());
                 }
                 result.finishCancel(cancel.mayInterruptIfRunning());
+            }
+        }
+
+        private AttemptMetric takeAttemptMetric(String result) {
+            if (!attemptOpen) {
+                return null;
+            }
+            attemptOpen = false;
+            long duration = Math.max(0, nanoTime.getAsLong() - attemptStartedNanos);
+            return new AttemptMetric(route.routeId(), result, duration);
+        }
+
+        private String attemptResult(GatewayResponse response, Throwable failure) {
+            if (failure != null && UpstreamFailureClassifier.classify(failure) == AttemptFailureKind.CANCELLED) {
+                return "cancelled";
+            }
+            return response != null && response.status() < 500 ? "success" : "failure";
+        }
+
+        private String retryReason(GatewayResponse response, Throwable failure) {
+            if (response != null) {
+                return switch (response.status()) {
+                    case 502 -> "status_502";
+                    case 503 -> "status_503";
+                    case 504 -> "status_504";
+                    default -> null;
+                };
+            }
+            return switch (UpstreamFailureClassifier.classify(failure)) {
+                case CONNECT_FAILURE -> "connect_failure";
+                case CONNECT_TIMEOUT -> "connect_timeout";
+                case RESPONSE_TIMEOUT -> "response_timeout";
+                default -> null;
+            };
+        }
+
+        private void recordAttempt(AttemptMetric attempt) {
+            if (attempt == null) {
+                return;
+            }
+            try {
+                metrics.upstreamAttempt(attempt.routeId(), attempt.result(), attempt.durationNanos());
+            } catch (RuntimeException ignored) {
+                // Telemetry must not change the response or cancellation semantics.
+            }
+        }
+
+        private void recordRetry(String reason) {
+            try {
+                metrics.retry(route.routeId(), reason);
+            } catch (RuntimeException ignored) {
+                // Telemetry must not change the response or cancellation semantics.
             }
         }
 

@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.ratelimit;
 
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -11,6 +12,7 @@ import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.filter.GatewayFilter;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
@@ -25,11 +27,18 @@ public final class RateLimitFilter implements GatewayFilter {
     private final RateLimitDimensionResolver resolver = new RateLimitDimensionResolver();
     private final boolean enabled;
     private final RateLimitFailureMode failureMode;
+    private final GatewayMetrics metrics;
 
     public RateLimitFilter(RateLimitChecker checker, boolean enabled, RateLimitFailureMode failureMode) {
+        this(checker, enabled, failureMode, GatewayMetrics.NOOP);
+    }
+
+    public RateLimitFilter(RateLimitChecker checker, boolean enabled, RateLimitFailureMode failureMode,
+                           GatewayMetrics metrics) {
         this.checker = Objects.requireNonNull(checker);
         this.enabled = enabled;
         this.failureMode = Objects.requireNonNull(failureMode);
+        this.metrics = Objects.requireNonNull(metrics);
     }
 
     @Override
@@ -41,13 +50,14 @@ public final class RateLimitFilter implements GatewayFilter {
         context.rateLimitDimension(policy.dimension());
         if (!enabled) {
             // The compiler rejects this configuration; keep a defensive 503 instead of silently ignoring it.
-            context.rateLimitOutcome(RateLimitOutcome.DEGRADED);
+            recordDecision(context, policy, RateLimitOutcome.DEGRADED);
             throw new GatewayException(GatewayErrorCode.RATE_LIMIT_UNAVAILABLE);
         }
         String dimensionValue;
         try {
             dimensionValue = resolver.resolve(context, policy);
         } catch (RuntimeException exception) {
+            recordDecision(context, policy, RateLimitOutcome.DEGRADED);
             throw new GatewayException(GatewayErrorCode.INTERNAL_ERROR);
         }
         CompletableFuture<RateLimitDecision> check;
@@ -77,7 +87,7 @@ public final class RateLimitFilter implements GatewayFilter {
                 return;
             }
             if (!decision.allowed()) {
-                context.rateLimitOutcome(RateLimitOutcome.REJECTED);
+                recordDecision(context, policy, RateLimitOutcome.REJECTED);
                 context.rateLimitRemaining(decision.remainingTokens());
                 Map<String, String> rateLimitHeaders = headers(policy, decision);
                 context.rateLimitResponseHeaders(rateLimitHeaders);
@@ -86,7 +96,7 @@ public final class RateLimitFilter implements GatewayFilter {
                 output.completeExceptionally(new GatewayException(GatewayErrorCode.RATE_LIMITED, errorHeaders));
                 return;
             }
-            context.rateLimitOutcome(RateLimitOutcome.ALLOWED);
+            recordDecision(context, policy, RateLimitOutcome.ALLOWED);
             context.rateLimitRemaining(decision.remainingTokens());
             Map<String, String> rateLimitHeaders = headers(policy, decision);
             // Errors mapped outside this filter receive these headers at the request boundary.
@@ -121,7 +131,7 @@ public final class RateLimitFilter implements GatewayFilter {
     }
 
     private CompletableFuture<GatewayResponse> failure(RequestContext context, Chain chain) {
-        context.rateLimitOutcome(RateLimitOutcome.DEGRADED);
+        recordDecision(context, context.routeMatch().route().rateLimitPolicy(), RateLimitOutcome.DEGRADED);
         if (failureMode == RateLimitFailureMode.FAIL_CLOSED) {
             return CompletableFuture.failedFuture(
                     new GatewayException(GatewayErrorCode.RATE_LIMIT_UNAVAILABLE));
@@ -131,7 +141,7 @@ public final class RateLimitFilter implements GatewayFilter {
 
     private void completeFailure(RequestContext context, Chain chain,
                                  CompletableFuture<GatewayResponse> output) {
-        context.rateLimitOutcome(RateLimitOutcome.DEGRADED);
+        recordDecision(context, context.routeMatch().route().rateLimitPolicy(), RateLimitOutcome.DEGRADED);
         if (failureMode == RateLimitFailureMode.FAIL_CLOSED) {
             output.completeExceptionally(new GatewayException(GatewayErrorCode.RATE_LIMIT_UNAVAILABLE));
             return;
@@ -153,6 +163,16 @@ public final class RateLimitFilter implements GatewayFilter {
             });
         } catch (RuntimeException exception) {
             output.completeExceptionally(exception);
+        }
+    }
+
+    private void recordDecision(RequestContext context, RateLimitPolicy policy, RateLimitOutcome outcome) {
+        context.rateLimitOutcome(outcome);
+        try {
+            metrics.rateLimit(context.routeMatch().route().routeId(), policy.dimension().name(),
+                    outcome.name().toLowerCase(Locale.ROOT));
+        } catch (RuntimeException ignored) {
+            // Telemetry must not change the rate-limit decision or its response.
         }
     }
 

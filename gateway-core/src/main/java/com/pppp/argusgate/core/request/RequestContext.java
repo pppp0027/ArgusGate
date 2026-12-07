@@ -81,6 +81,7 @@ public final class RequestContext {
     public String traceId() { return request.traceId(); }
     public GatewayErrorCode rejection() { return rejection; }
     public long elapsedMillis() { return (System.nanoTime() - startedNanos) / 1_000_000; }
+    public long elapsedNanos() { return System.nanoTime() - startedNanos; }
     public RouteMatch routeMatch() { return routeMatch; }
     public void routeMatch(RouteMatch routeMatch) { this.routeMatch = routeMatch; }
     public ApiKeyIdentity identity() { return identity; }

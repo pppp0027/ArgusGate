@@ -29,6 +29,9 @@ import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.core.route.RouteFilter;
@@ -86,12 +89,14 @@ class ConfigUpdateIntegrationTest {
         upstream.start();
         store = new GatewayConfigStore(candidate("old", OLD_HASH, false), Clock.systemUTC());
         HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(client, Duration.ofSeconds(5), new HttpHeaderPolicy());
+        InFlightRequests inFlight = new InFlightRequests();
         GatewayRequestProcessor processor = GatewayTestProcessors.create(store, List.of(new AccessLogFilter(),
                 gate("route"), new RouteFilter(), gate("auth"), new ApiKeyFilter(), gate("invoke")),
-                invoker, Duration.ofSeconds(5), new GatewayErrors(new ObjectMapper()));
+                invoker, Duration.ofSeconds(5), new GatewayErrors(new ObjectMapper()),
+                new ServiceDirectory(), inFlight);
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
-        gateway = new NettyHttpServer(properties, processor);
+        gateway = new NettyHttpServer(properties, processor, inFlight, new GatewayLifecycleState());
         logs.start();
         accessLogger.addAppender(logs);
         gateway.start();

@@ -11,9 +11,16 @@ import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.config.nacos.NacosConfigSource;
 import com.pppp.argusgate.core.config.nacos.NacosGatewayConfiguration;
+import com.pppp.argusgate.core.config.nacos.NacosProperties;
+import com.pppp.argusgate.core.dependency.Dependency;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.management.ManagementConfiguration;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
 import com.pppp.argusgate.core.ratelimit.RateLimitFilter;
 import com.pppp.argusgate.core.ratelimit.redis.RedisRateLimitConfiguration;
@@ -35,7 +42,7 @@ import org.springframework.core.env.ConfigurableEnvironment;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(GatewayProperties.class)
-@Import({NacosGatewayConfiguration.class, RedisRateLimitConfiguration.class})
+@Import({NacosGatewayConfiguration.class, RedisRateLimitConfiguration.class, ManagementConfiguration.class})
 public class GatewayConfiguration {
 
     /**
@@ -56,6 +63,27 @@ public class GatewayConfiguration {
     @Bean
     Clock authClock() {
         return Clock.systemUTC();
+    }
+
+    @Bean
+    InFlightRequests inFlightRequests() {
+        return new InFlightRequests();
+    }
+
+    @Bean
+    GatewayLifecycleState gatewayLifecycleState() {
+        return new GatewayLifecycleState();
+    }
+
+    @Bean
+    DependencyStateRegistry dependencyStateRegistry(GatewayProperties properties,
+                                                    ObjectProvider<NacosProperties> nacosProperties) {
+        DependencyStateRegistry registry = new DependencyStateRegistry();
+        boolean nacosEnabled = nacosProperties.getIfAvailable() != null;
+        registry.configure(Dependency.NACOS_CONFIG, nacosEnabled);
+        registry.configure(Dependency.NACOS_DISCOVERY, nacosEnabled);
+        registry.configure(Dependency.REDIS, properties.getRedis().isEnabled());
+        return registry;
     }
 
     @Bean
@@ -87,10 +115,12 @@ public class GatewayConfiguration {
                                                          CircuitBreakerRegistry circuits,
                                                          ExecutorDelayScheduler delays,
                                                          GatewayProperties properties,
-                                                         Clock authClock) {
+                                                         Clock authClock,
+                                                         GatewayMetrics metrics) {
         return new ResilientUpstreamExecutor(invoker, resolver, directory, circuits, delays,
                 properties.getUpstream().getResponseTimeout(), authClock,
-                System::nanoTime, new BackoffCalculator(() -> java.util.concurrent.ThreadLocalRandom.current().nextDouble()));
+                System::nanoTime, new BackoffCalculator(() -> java.util.concurrent.ThreadLocalRandom.current().nextDouble()),
+                metrics);
     }
 
     @Bean
@@ -119,14 +149,18 @@ public class GatewayConfiguration {
     @Bean
     GatewayRequestProcessor gatewayRequestProcessor(GatewayProperties properties, GatewayConfigStore configStore,
                                                     ResilientUpstreamExecutor executor,
-                                                    RateLimitChecker rateLimitChecker) {
+                                                    RateLimitChecker rateLimitChecker,
+                                                    InFlightRequests inFlight,
+                                                    GatewayMetrics metrics) {
         return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(), new RouteFilter(),
                 new ApiKeyFilter(), new RateLimitFilter(rateLimitChecker, properties.getRedis().isEnabled(),
-                        properties.getRedis().resolveFailureMode())), executor, new GatewayErrors(new ObjectMapper()));
+                        properties.getRedis().resolveFailureMode(), metrics)), executor,
+                new GatewayErrors(new ObjectMapper()), inFlight, metrics);
     }
 
     @Bean
-    NettyHttpServer nettyHttpServer(GatewayProperties properties, GatewayRequestProcessor processor) {
-        return new NettyHttpServer(properties, processor);
+    NettyHttpServer nettyHttpServer(GatewayProperties properties, GatewayRequestProcessor processor,
+                                    InFlightRequests inFlight, GatewayLifecycleState lifecycle) {
+        return new NettyHttpServer(properties, processor, inFlight, lifecycle);
     }
 }

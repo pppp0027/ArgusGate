@@ -17,28 +17,60 @@ public final class AccessLogFilter implements GatewayFilter {
     @Override
     public CompletableFuture<GatewayResponse> filter(RequestContext context, Chain chain) {
         CompletableFuture<GatewayResponse> result = chain.next();
-        result.whenComplete((response, failure) -> LOG.info(
+        result.whenComplete((response, failure) -> write(context, response, result.isCancelled()));
+        return result;
+    }
+
+    /**
+     * Writes the same frozen line for a request that terminated before the filter chain, such as a
+     * shutdown rejection. Logging is best-effort and must never alter the decided response.
+     */
+    public static void logTerminal(RequestContext context, GatewayResponse response) {
+        try {
+            write(context, response, false);
+        } catch (RuntimeException ignored) {
+            // The response has already been produced; logging must not change it.
+        }
+    }
+
+    private static void write(RequestContext context, GatewayResponse response, boolean cancelled) {
+        LOG.info(
                 "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={}",
-                context.traceId(), context.snapshot().version(), context.request().method(), context.request().path(),
-                context.routeMatch() == null ? "-" : context.routeMatch().route().routeId(),
-                context.upstreamService(), context.upstreamInstance(), context.upstreamAttempts(),
+                safe(context.traceId()), context.snapshot().version(), safe(context.request().method()),
+                safe(context.request().path()),
+                safe(context.routeMatch() == null ? null : context.routeMatch().route().routeId()),
+                safe(context.upstreamService()), safe(context.upstreamInstance()), context.upstreamAttempts(),
                 context.circuitState().logValue(),
-                (result.isCancelled() && context.circuitState() != CircuitState.DISABLED
+                (cancelled && context.circuitState() != CircuitState.DISABLED
                         ? CircuitOutcome.CANCELLED : context.circuitOutcome()).logValue(),
                 response == null ? 499 : response.status(), context.elapsedMillis(),
-                identityField(context, true), identityField(context, false),
+                safe(identityField(context, true)), safe(identityField(context, false)),
                 context.errorCode() == null ? "-" : context.errorCode().name(),
                 context.authFailure() == null ? "-" : context.authFailure().name().toLowerCase(Locale.ROOT),
                 context.rateLimitOutcome().name().toLowerCase(Locale.ROOT),
                 context.rateLimitDimension() == null ? "-" : context.rateLimitDimension().name(),
-                context.rateLimitRemaining() == null ? "-" : context.rateLimitRemaining()));
-        return result;
+                context.rateLimitRemaining() == null ? "-" : context.rateLimitRemaining());
     }
 
-    private String identityField(RequestContext context, boolean keyId) {
+    private static String identityField(RequestContext context, boolean keyId) {
         if (context.identity() == null || context.authFailure() != null) {
             return "-";
         }
         return keyId ? context.identity().keyId() : context.identity().owner();
+    }
+
+    /** Keeps every access-log value on one parseable line, including hostile request metadata. */
+    private static String safe(String value) {
+        if (value == null) {
+            return "-";
+        }
+        StringBuilder sanitized = new StringBuilder(Math.min(value.length(), 512));
+        int limit = Math.min(value.length(), 512);
+        for (int index = 0; index < limit; index++) {
+            char character = value.charAt(index);
+            sanitized.append(Character.isWhitespace(character) || Character.isISOControl(character)
+                    ? '_' : character);
+        }
+        return sanitized.length() == 0 ? "-" : sanitized.toString();
     }
 }

@@ -41,6 +41,9 @@ import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
+import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.auth.ApiKey;
@@ -283,6 +286,67 @@ class GatewayRequestProcessorTest {
         assertThat(forwarded).hasSize(2);
         assertThat(forwarded.get(1).uri()).isEqualTo(URI.create("http://localhost:8083/new/demo/echo"));
         assertThat(forwarded.get(1).headers().firstValue("X-Gateway-Api-Key-Id")).contains("new-id");
+    }
+
+    @Test
+    void shutdownRejectionIsLoggedAndCountedWithoutEnteringFilters() {
+        InFlightRequests inFlight = new InFlightRequests();
+        AtomicReference<String> route = new AtomicReference<>();
+        AtomicReference<String> status = new AtomicReference<>();
+        AtomicReference<String> errorCode = new AtomicReference<>();
+        AtomicReference<String> outcome = new AtomicReference<>();
+        AtomicInteger calls = new AtomicInteger();
+        GatewayMetrics metrics = new GatewayMetrics() {
+            @Override
+            public void request(String routeLabel, String method, String statusLabel, String errorCodeLabel,
+                                String outcomeLabel, long durationNanos) {
+                calls.incrementAndGet();
+                route.set(routeLabel);
+                status.set(statusLabel);
+                errorCode.set(errorCodeLabel);
+                outcome.set(outcomeLabel);
+            }
+        };
+        GatewayRequestProcessor processor = GatewayTestProcessors.create(
+                new GatewayConfigStore(new GatewayConfigCandidate(List.of(
+                        new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
+                                2, AuthPolicy.NONE)), List.of()), Clock.systemUTC()),
+                List.of(new AccessLogFilter(), (context, chain) -> {
+                    throw new AssertionError("shutdown rejection must not enter the filter chain");
+                }),
+                new HttpUpstreamInvoker(HttpClient.newHttpClient(), Duration.ofSeconds(1), new HttpHeaderPolicy()),
+                Duration.ofSeconds(1), new GatewayErrors(new ObjectMapper()), new ServiceDirectory(),
+                inFlight, metrics);
+
+        List<String> logs = new ArrayList<>();
+        Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        AppenderBase<ILoggingEvent> appender = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                String message = event.getFormattedMessage();
+                if (message.contains("traceId=trace-shutdown ")) {
+                    logs.add(message);
+                }
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            inFlight.beginShutdown();
+            GatewayResponse response = processor.process(request("trace-shutdown")).join();
+
+            assertThat(response.status()).isEqualTo(503);
+            assertThat(calls).hasValue(1);
+            assertThat(route.get()).isEqualTo("unmatched");
+            assertThat(status.get()).isEqualTo("503");
+            assertThat(errorCode.get()).isEqualTo("SERVICE_UNAVAILABLE");
+            assertThat(outcome.get()).isEqualTo("failure");
+            assertThat(logs).singleElement().satisfies(log -> assertThat(log)
+                    .contains("status=503", "errorCode=SERVICE_UNAVAILABLE", "routeId=-", "configVersion=1"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     private GatewayConfigCandidate candidate(String upstream, int stripPrefix, String keyId, String plaintext)
