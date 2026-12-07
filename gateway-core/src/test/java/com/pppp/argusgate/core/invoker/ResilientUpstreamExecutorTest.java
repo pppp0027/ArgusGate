@@ -209,6 +209,8 @@ class ResilientUpstreamExecutorTest {
         var context = f.context("GET");
         var result = f.executor.execute(context);
         assertThat(result.cancel(true)).isTrue();
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(result).isCancelled();
         assertThat(exchange).isCancelled();
         assertThat(context.circuitOutcome()).isEqualTo(CircuitOutcome.CANCELLED);
         assertThat(f.circuits.state("demo")).contains(CircuitState.CLOSED);
@@ -218,6 +220,8 @@ class ResilientUpstreamExecutorTest {
         var waiting = f.context("GET");
         var pending = f.executor.execute(waiting);
         assertThat(pending.cancel(true)).isTrue();
+        assertThat(pending.cancel(true)).isFalse();
+        assertThat(pending).isCancelled();
         assertThat(f.delays.queue.getFirst()).isCancelled();
         f.delays.next();
         assertThat(waiting.upstreamAttempts()).isEqualTo(1);
@@ -232,10 +236,36 @@ class ResilientUpstreamExecutorTest {
         f.executor.execute(f.context("GET")).join();
         f.nanos.set(Duration.ofSeconds(1).toNanos());
         f.responses.add(new CompletableFuture<>());
-        var result = f.executor.execute(f.context("GET"));
+        var context = f.context("GET");
+        var result = f.executor.execute(context);
         assertThat(result.cancel(true)).isTrue();
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(result).isCancelled();
+        assertThat(context.circuitOutcome()).isEqualTo(CircuitOutcome.CANCELLED);
         assertThat(f.directory.selectForAttempt("demo", Set.of(), f.clock.instant())).isPresent();
         assertThat(f.circuits.admit("demo", f.clock.instant())).isInstanceOf(com.pppp.argusgate.core.resilience.CircuitDecision.Allowed.class);
+    }
+
+    @Test
+    void completedResponseCannotBeCancelledOrRewritten() {
+        Fixture f = new Fixture("http://localhost:8082", new ResiliencePolicy(TIMEOUT, null, CIRCUIT));
+        f.responses.add(completed(200));
+        var result = f.executor.execute(f.context("GET"));
+        GatewayResponse response = result.join();
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(result).isCompletedWithValue(response);
+    }
+
+    @Test
+    void completedFailureCannotBeCancelledOrRewritten() {
+        Fixture f = new Fixture("http://localhost:8082", new ResiliencePolicy(TIMEOUT, null, CIRCUIT));
+        ConnectException failure = new ConnectException("test");
+        f.responses.add(CompletableFuture.failedFuture(failure));
+        var result = f.executor.execute(f.context("GET"));
+        assertThat(catchThrowable(result::join)).isNotNull();
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(catchThrowable(result::join)).hasCause(failure);
     }
 
     @Test
@@ -314,6 +344,32 @@ class ResilientUpstreamExecutorTest {
     }
 
     @Test
+    void concurrentCancellationHasExactlyOneWinner() throws Exception {
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (int i = 0; i < 50; i++) {
+                Fixture f = new Fixture("http://localhost:8082", new ResiliencePolicy(TIMEOUT, null, CIRCUIT));
+                CompletableFuture<GatewayResponse> exchange = new CompletableFuture<>();
+                f.responses.add(exchange);
+                var context = f.context("GET");
+                var result = f.executor.execute(context);
+                var barrier = new java.util.concurrent.CyclicBarrier(2);
+                var first = workers.submit(() -> { barrier.await(); return result.cancel(true); });
+                var second = workers.submit(() -> { barrier.await(); return result.cancel(true); });
+                boolean firstResult = first.get(2, java.util.concurrent.TimeUnit.SECONDS);
+                boolean secondResult = second.get(2, java.util.concurrent.TimeUnit.SECONDS);
+                assertThat(firstResult ^ secondResult).isTrue();
+                assertThat(result).isCancelled();
+                assertThat(exchange).isCancelled();
+                assertThat(context.circuitOutcome()).isEqualTo(CircuitOutcome.CANCELLED);
+                assertThat(f.circuits.state("demo")).contains(CircuitState.CLOSED);
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
     void racingCancellationAgainstRetryDispatchNeverLeavesAnExchangeRunning() throws Exception {
         var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
@@ -360,11 +416,13 @@ class ResilientUpstreamExecutorTest {
                 });
                 var cancel = workers.submit(() -> { barrier.await(); return result.cancel(true); });
                 complete.get(2, java.util.concurrent.TimeUnit.SECONDS);
-                cancel.get(2, java.util.concurrent.TimeUnit.SECONDS);
+                boolean cancelResult = cancel.get(2, java.util.concurrent.TimeUnit.SECONDS);
                 if (result.isCancelled()) {
+                    assertThat(cancelResult).isTrue();
                     assertThat(context.circuitOutcome()).isEqualTo(CircuitOutcome.CANCELLED);
                     assertThat(f.circuits.state("demo")).contains(CircuitState.CLOSED);
                 } else {
+                    assertThat(cancelResult).isFalse();
                     assertThat(result.join().status()).isEqualTo(500);
                     assertThat(context.circuitOutcome()).isEqualTo(CircuitOutcome.FAILURE);
                     assertThat(f.circuits.state("demo")).contains(CircuitState.OPEN);

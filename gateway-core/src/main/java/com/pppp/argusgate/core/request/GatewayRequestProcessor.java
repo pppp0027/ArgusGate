@@ -65,15 +65,17 @@ public final class GatewayRequestProcessor {
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
                 synchronized (context) {
-                    if (isDone() || context.settled()) {
-                        return isCancelled();
+                    // Only the caller that moves the context ACTIVE -> CANCELLED owns the
+                    // cancellation; repeats, settled requests and completed outputs report false.
+                    if (isDone() || context.cancelled() || !context.claimCancel()) {
+                        return false;
                     }
-                    context.claimCancel();
                 }
                 if (!stage.isDone()) {
                     stage.cancel(mayInterruptIfRunning);
                 }
-                return super.cancel(mayInterruptIfRunning);
+                finishCancel();
+                return true;
             }
 
             boolean finishCancel() {

@@ -17,13 +17,21 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
@@ -41,6 +49,7 @@ import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
+import org.slf4j.LoggerFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -89,22 +98,140 @@ class GatewayRequestProcessorTest {
     }
 
     @Test
-    void cancellationReachesHttpClientExchange() {
+    void firstCancellationSucceedsRepeatsFailAndCancelHttpClientExchange() {
         HttpClient client = mock(HttpClient.class);
         CompletableFuture<HttpResponse<byte[]>> exchange = new CompletableFuture<>();
         when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
                 .thenReturn(exchange);
-        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
-                2, AuthPolicy.NONE);
-        GatewayRequestProcessor processor = GatewayTestProcessors.create(
-                new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC()),
-                List.of(new AccessLogFilter(), new RouteFilter()),
-                new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()), Duration.ofSeconds(3),
-                new GatewayErrors(new ObjectMapper()));
-        GatewayRequest request = new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
-                new byte[0], "127.0.0.1", "trace-cancel");
-        processor.process(request).cancel(true);
+        GatewayRequestProcessor processor = processorWith(client, List.of(new AccessLogFilter(), new RouteFilter()));
+
+        CompletableFuture<GatewayResponse> result = processor.process(request("trace-cancel"));
+
+        assertThat(result.cancel(true)).isTrue();
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(result).isCancelled();
         assertThat(exchange.isCancelled()).isTrue();
+    }
+
+    @Test
+    void synchronousDownstreamCancellationCallbackStillReportsFirstCancel() {
+        HttpClient client = mock(HttpClient.class);
+        CompletableFuture<HttpResponse<byte[]>> exchange = new CompletableFuture<>();
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenReturn(exchange);
+        AtomicBoolean callbackRan = new AtomicBoolean();
+        AtomicBoolean sawCancellation = new AtomicBoolean();
+        GatewayFilter observer = (context, next) -> {
+            CompletableFuture<GatewayResponse> downstream = next.next();
+            downstream.whenComplete((response, failure) -> {
+                callbackRan.set(true);
+                sawCancellation.set(failure != null
+                        && GatewayErrors.unwrap(failure) instanceof CancellationException);
+            });
+            return downstream;
+        };
+        GatewayRequestProcessor processor = processorWith(client,
+                List.of(new AccessLogFilter(), new RouteFilter(), observer));
+
+        CompletableFuture<GatewayResponse> result = processor.process(request("trace-sync-cancel"));
+
+        assertThat(result.cancel(true)).isTrue();
+        assertThat(callbackRan).isTrue();
+        assertThat(sawCancellation).isTrue();
+        assertThat(result).isCancelled();
+    }
+
+    @Test
+    void completedRequestCannotBeCancelledOrRewritten() {
+        HttpClient client = mock(HttpClient.class);
+        @SuppressWarnings("unchecked")
+        HttpResponse<byte[]> upstreamResponse = mock(HttpResponse.class);
+        when(upstreamResponse.statusCode()).thenReturn(200);
+        when(upstreamResponse.headers()).thenReturn(HttpHeaders.of(Map.of(), (name, value) -> true));
+        when(upstreamResponse.body()).thenReturn(new byte[] {7});
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenReturn(CompletableFuture.completedFuture(upstreamResponse));
+        GatewayRequestProcessor processor = processorWith(client, List.of(new AccessLogFilter(), new RouteFilter()));
+
+        CompletableFuture<GatewayResponse> result = processor.process(request("trace-complete"));
+        GatewayResponse response = result.join();
+
+        assertThat(result.cancel(true)).isFalse();
+        assertThat(result.join()).isSameAs(response);
+        assertThat(response.status()).isEqualTo(200);
+        assertThat(response.body()).isEqualTo(new byte[] {7});
+    }
+
+    @Test
+    void concurrentCancellationHasExactlyOneWinner() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        CompletableFuture<HttpResponse<byte[]>> exchange = new CompletableFuture<>();
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenReturn(exchange);
+        GatewayRequestProcessor processor = processorWith(client, List.of(new AccessLogFilter(), new RouteFilter()));
+        CompletableFuture<GatewayResponse> result = processor.process(request("trace-concurrent-cancel"));
+        var workers = Executors.newFixedThreadPool(2);
+        try {
+            var barrier = new CyclicBarrier(2);
+            var first = workers.submit(() -> { barrier.await(); return result.cancel(true); });
+            var second = workers.submit(() -> { barrier.await(); return result.cancel(true); });
+            boolean firstResult = first.get(5, TimeUnit.SECONDS);
+            boolean secondResult = second.get(5, TimeUnit.SECONDS);
+            assertThat(firstResult ^ secondResult).isTrue();
+            assertThat(result).isCancelled();
+            assertThat(exchange.isCancelled()).isTrue();
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test
+    void cancellationCallbackAndAccessLogRunOutsideContextMonitor() {
+        HttpClient client = mock(HttpClient.class);
+        CompletableFuture<HttpResponse<byte[]>> exchange = new CompletableFuture<>();
+        when(client.sendAsync(any(HttpRequest.class), ArgumentMatchers.<HttpResponse.BodyHandler<byte[]>>any()))
+                .thenReturn(exchange);
+        String traceId = "trace-cancel-outside";
+        AtomicReference<RequestContext> observedContext = new AtomicReference<>();
+        GatewayFilter capture = (context, next) -> {
+            observedContext.set(context);
+            return next.next();
+        };
+        AtomicBoolean callbackOutsideMonitor = new AtomicBoolean();
+        AtomicBoolean logObserved = new AtomicBoolean();
+        AtomicBoolean logOutsideMonitor = new AtomicBoolean();
+        Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        AppenderBase<ILoggingEvent> appender = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                if (!event.getFormattedMessage().contains("traceId=" + traceId + " ")) {
+                    return;
+                }
+                RequestContext context = observedContext.get();
+                logObserved.set(true);
+                logOutsideMonitor.set(context != null && !Thread.holdsLock(context));
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            GatewayRequestProcessor processor = processorWith(client,
+                    List.of(new AccessLogFilter(), capture, new RouteFilter()));
+            CompletableFuture<GatewayResponse> result = processor.process(request(traceId));
+            result.whenComplete((response, failure) -> {
+                RequestContext context = observedContext.get();
+                callbackOutsideMonitor.set(context != null && !Thread.holdsLock(context));
+            });
+
+            assertThat(result.cancel(true)).isTrue();
+
+            assertThat(logObserved).isTrue();
+            assertThat(logOutsideMonitor).isTrue();
+            assertThat(callbackOutsideMonitor).isTrue();
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
@@ -171,6 +298,20 @@ class GatewayRequestProcessorTest {
     private GatewayRequest authenticatedRequest(String key) {
         return new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of("X-API-Key", List.of(key)),
                 new byte[0], "127.0.0.1", "snapshot-test");
+    }
+
+    private GatewayRequest request(String traceId) {
+        return new GatewayRequest("GET", URI.create("/api/demo/echo"), Map.of(),
+                new byte[0], "127.0.0.1", traceId);
+    }
+
+    private GatewayRequestProcessor processorWith(HttpClient client, List<GatewayFilter> filters) {
+        Route route = new Route("demo", "/api/demo/**", Set.of("GET"), URI.create("http://localhost:8082"),
+                2, AuthPolicy.NONE);
+        return GatewayTestProcessors.create(
+                new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()), Clock.systemUTC()),
+                filters, new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
+                Duration.ofSeconds(3), new GatewayErrors(new ObjectMapper()));
     }
 
     private void assertFailureResponse(Throwable failure, int expectedStatus, String expectedCode) throws Exception {
