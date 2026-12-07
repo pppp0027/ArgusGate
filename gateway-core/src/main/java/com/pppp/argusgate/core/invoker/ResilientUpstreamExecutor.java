@@ -164,7 +164,6 @@ public final class ResilientUpstreamExecutor {
         private int attempts;
         private boolean usedProbe;
         private boolean finished;
-        private boolean cancelled;
         private GatewayResponse lastResponse;
         private Throwable lastFailure;
         private CircuitResult lastResult = CircuitResult.NOT_RECORDED;
@@ -175,18 +174,12 @@ public final class ResilientUpstreamExecutor {
                 PostLockAction action;
                 synchronized (context) {
                     if (finished) {
-                        if (!cancelled) {
-                            return false;
-                        }
-                        action = null;
-                    } else {
-                        action = claimCancelUnderLock(mayInterruptIfRunning);
+                        return false;
                     }
+                    action = claimCancelUnderLock(mayInterruptIfRunning);
                 }
-                if (action != null) {
-                    executeOutsideLock(action);
-                }
-                return super.cancel(mayInterruptIfRunning);
+                executeOutsideLock(action);
+                return true;
             }
 
             boolean finishCancel(boolean mayInterruptIfRunning) {
@@ -368,8 +361,9 @@ public final class ResilientUpstreamExecutor {
         }
 
         private PostLockAction claimCancelUnderLock(boolean mayInterruptIfRunning) {
+            // Ownership is decided by this transition: the caller that flips finished under the
+            // context monitor is the only one that may report a successful cancellation.
             finished = true;
-            cancelled = true;
             context.claimCancel();
             boolean releaseCircuit = admission != null;
             if (releaseCircuit) {
