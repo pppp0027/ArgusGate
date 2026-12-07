@@ -2,7 +2,7 @@
 
 ArgusGate 是独立重写的 Java API / LLM 网关，目标是实现可讲清、可测试、可压测的网关核心链路。
 
-当前状态：已实现 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限、配置快照原子更新、可选 Nacos 配置与 `lb://` 服务发现、可选 Redis Lua 令牌桶限流，以及路由单次超时、有限重试、三态熔断和实例被动健康。请求经访问日志、路由、鉴权、限流后进入终端容错编排，原始 Key 不传给下游。默认从 `application.yml` 加载静态配置；启用 Nacos 后只读取完整 JSON，原子热更新路由、Key、限流与容错策略。非法候选保留旧配置且不消耗版本号；在途请求固定旧快照的超时和重试策略，熔断器共享状态使用当前已发布策略。
+当前状态：已实现 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限、配置快照原子更新、可选 Nacos 配置与 `lb://` 服务发现、可选 Redis Lua 令牌桶限流，以及路由单次超时、有限重试、三态熔断和实例被动健康。任务 008 增加了独立管理面、liveness/readiness、冻结的 Prometheus 指标契约、只读配置快照端点、有界优雅关闭，以及 Docker / Compose / Prometheus 部署文件。请求经访问日志、路由、鉴权、限流后进入终端容错编排，原始 Key 不传给下游。默认从 `application.yml` 加载静态配置；启用 Nacos 后只读取完整 JSON，原子热更新路由、Key、限流与容错策略。非法候选保留旧配置且不消耗版本号；在途请求固定旧快照的超时和重试策略，熔断器共享状态使用当前已发布策略。
 
 只有 `GET`、`HEAD`、`OPTIONS` 会在明确的瞬时失败后有限重试；总尝试次数和从终端开始的总时限都有上界。`lb://` 重试排除已尝试实例，实例按每次真实调用结果摘除，并在到期后以单个真实请求探测恢复。熔断按路由、按逻辑请求记录一次最终结果，打开时返回 `503 CIRCUIT_OPEN`；没有可选实例返回 `503 SERVICE_UNAVAILABLE`。默认 demo 路由不配置 `resilience`，继续使用全局响应超时、不重试、不启用熔断；服务目标仍执行被动健康。限流默认关闭，启用后多实例共享 Redis 桶，超限返回 429，Redis 故障按 `FAIL_OPEN`/`FAIL_CLOSED` 降级。主动探活、Dubbo 和 LLM 转发留待后续任务。
 
@@ -15,11 +15,11 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 | 部分 | 职责 | 项目内依赖 |
 |---|---|---|
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；Netty 入口、配置快照、Nacos 配置与发现、平滑加权轮询、路由、鉴权、Redis 限流、超时重试、路由熔断、实例被动健康、访问日志与 HTTP 转发 | `gateway-model` |
+| `gateway-core` | 流量治理；Netty 入口、配置快照、Nacos 配置与发现、平滑加权轮询、路由、鉴权、Redis 限流、超时重试、路由熔断、实例被动健康、访问日志、HTTP 转发、独立管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理、版本发布与回滚（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 示例下游应用，当前提供 `/echo/**` 回显接口 | `gateway-sdk` |
-| `deploy` | 部署文件，包含本地 Nacos、本地 Redis Compose 与演练说明，不是 Maven 模块 | 无 |
+| `deploy` | 部署文件，包含完整本地 Compose、Nacos、Redis、Prometheus 抓取配置与演练说明，不是 Maven 模块 | 无 |
 
 ## 构建与测试
 
@@ -29,7 +29,7 @@ Java 17、Spring Boot 3.5.16、Maven，根包为 `com.pppp.argusgate`，项目�
 mvn clean verify
 ```
 
-测试覆盖过滤器顺序、短路、异常与取消传播、API Key 状态与权限、配置校验、日志脱敏及原有转发行为；同时覆盖 Nacos JSON 严格解析、双摘要去重、通知合并、服务订阅代次与重试、实例过滤、平滑加权轮询并发分布、`lb://` 解析及 503/502/504 映射。限流测试使用假 `RedisScriptExecutor` 和测试参考模型覆盖策略解析、维度分桶、429/限流头、`FAIL_OPEN`/`FAIL_CLOSED`、`NOSCRIPT` 单次重载、并发上限、超时、取消、关闭与许可释放；不依赖真实 Redis、Docker、Lua 解释器或固定外部端口。真实 HTTP 集成测试使用随机端口，不依赖外部网络或真实 Nacos。访问日志中的 `configVersion` 对应请求实际使用的配置；Nacos 与 Redis 真实环境演练分别记录在 `deploy/nacos/README.md` 和 `deploy/redis/README.md`。测试中的固定 Key 均是显式测试值，应用启动测试自行覆盖测试哈希，无需设置本地演示环境变量。
+测试覆盖过滤器顺序、短路、异常与取消传播、API Key 状态与权限、配置校验、日志脱敏及原有转发行为；同时覆盖 Nacos JSON 严格解析、双摘要去重、通知合并、服务订阅代次与重试、实例过滤、平滑加权轮询并发分布、`lb://` 解析及 503/502/504 映射。限流测试使用假 `RedisScriptExecutor` 和测试参考模型覆盖策略解析、维度分桶、429/限流头、`FAIL_OPEN`/`FAIL_CLOSED`、`NOSCRIPT` 单次重载、并发上限、超时、取消、关闭与许可释放；不依赖真实 Redis、Docker、Lua 解释器或固定外部端口。真实 HTTP 集成测试使用随机端口，不依赖外部网络或真实 Nacos。任务 008 还覆盖管理面/业务面隔离、健康判定、指标标签与 gauge 清理、配置快照、访问日志单行脱敏、有界优雅关闭，以及 Compose / Prometheus / Dockerfile 静态校验；不依赖 Docker daemon、Prometheus 或真实 Nacos。访问日志中的 `configVersion` 对应请求实际使用的配置；Nacos 与 Redis 真实环境演练分别记录在 `deploy/nacos/README.md` 和 `deploy/redis/README.md`。测试中的固定 Key 均是显式测试值，应用启动测试自行覆盖测试哈希，无需设置本地演示环境变量。
 
 ## 本地运行与验证
 
@@ -84,6 +84,26 @@ kill "$ARGUSGATE_GATEWAY_PID"
 unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 ```
 
+### 管理面、健康检查与指标
+
+业务端口仍是 `8080`，管理面默认只监听 `127.0.0.1:18081`，两者互不暴露对方路由。网关启动后可查看：
+
+```bash
+curl -fsS http://127.0.0.1:18081/actuator/health
+curl -fsS http://127.0.0.1:18081/actuator/health/liveness
+curl -fsS http://127.0.0.1:18081/actuator/health/readiness
+curl -fsS http://127.0.0.1:18081/actuator/configsnapshot
+curl -fsS http://127.0.0.1:18081/actuator/prometheus
+```
+
+liveness 只反映进程和 Netty 生命周期；Nacos、Redis 或下游运行期故障不会触发重启。readiness 在初始配置未加载、业务端口未启动或关闭过程中为非 `UP`；运行期依赖降级仍保持 `UP`，依赖详情标记 `degraded` 和最后成功时间。指标名称、标签、PromQL、访问日志字段、配置快照 JSON 和故障定位路径已冻结在 [可观测性与运维契约](docs/observability.md)。管理面没有账号体系，只能在本机或受控内网使用，不能直接暴露公网。
+
+关闭网关时 readiness 先转为非就绪，Netty 停止接受新连接，并在 `argusgate.lifecycle.shutdown-timeout`（默认 `10s`）内等待在途请求；超时后取消剩余请求。`kill "$ARGUSGATE_GATEWAY_PID"` 会触发这一顺序。
+
+### 完整 Compose 环境
+
+`deploy/docker-compose.yml` 提供 gateway、两个 demo、Nacos、Redis 和 Prometheus 的本地完整环境，全部宿主机端口绑定 `127.0.0.1`，固定镜像版本，密码与 Key 哈希通过未提交的 `deploy/.env` 注入。启动顺序、Nacos 配置发布、验证入口、停止与数据卷清理见 [本地 Compose 环境](deploy/README.md)。该环境只用于开发与演练，不具备生产所需的 TLS、鉴权、高可用、备份和审计能力。任务 008 的真实 Compose 演练需要用户当次明确批准；在批准并实际执行前，部署文件只经过静态校验，不能宣称已经完成容器、配置发布或实例注册演练。
+
 ### 超时、重试、熔断与实例健康
 
 路由通过可选 `resilience` 配置单次完整响应超时、最多 3 次尝试和按路由隔离的计数窗口熔断；实例健康启动参数默认是连续失败 3 次、首次摘除 30 秒、最长摘除 5 分钟。配置格式、范围、缺省行为、错误码与日志字段见 [配置参考](docs/config-reference.md)，状态机、并发边界与取舍见 [架构](docs/architecture.md)。
@@ -110,8 +130,11 @@ unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 - [任务 005：Nacos 配置与服务发现](docs/tasks/005-nacos-config-discovery.md)
 - [任务 006：Redis Lua 令牌桶限流](docs/tasks/006-redis-lua-rate-limit.md)
 - [任务 007：超时、重试、熔断与实例健康](docs/tasks/007-timeout-retry-circuit-breaker-instance-health.md)
+- [任务 008：指标、健康检查与部署](docs/tasks/008-observability-health-deployment.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
+- [可观测性与运维契约](docs/observability.md)
+- [本地 Compose 环境](deploy/README.md)
 - [本地 Redis 限流演练](deploy/redis/README.md)
 - [压测记录](docs/benchmark.md)
 - [故障演练](docs/fault-drills.md)

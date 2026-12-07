@@ -2,18 +2,18 @@
 
 ## 当前阶段
 
-已实现 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新、访问日志、可选 Nacos 配置与服务发现、平滑加权轮询、可选 Redis Lua 限流，以及路由超时、有限重试、三态熔断和实例被动健康。请求经 Netty 适配后固定快照，依次执行访问日志、路由、鉴权、限流；终端内部先熔断准入，再按尝试选择实例并调用上游。默认使用静态 YAML，Nacos 启用后使用远程完整 JSON；路由限流与容错策略都随完整候选原子更新。熔断状态留在进程内，Redis 只承载共享限流桶。主动探活、Dubbo 与 LLM 转发留待后续任务。
+已实现 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新、访问日志、可选 Nacos 配置与服务发现、平滑加权轮询、可选 Redis Lua 限流，以及路由超时、有限重试、三态熔断和实例被动健康。任务 008 增加了独立管理面、liveness/readiness、冻结指标契约、只读配置快照和有界优雅关闭。请求经 Netty 适配后固定快照，依次执行访问日志、路由、鉴权、限流；终端内部先熔断准入，再按尝试选择实例并调用上游。默认使用静态 YAML，Nacos 启用后使用远程完整 JSON；路由限流与容错策略都随完整候选原子更新。熔断状态留在进程内，Redis 只承载共享限流桶。主动探活、Dubbo 与 LLM 转发留待后续任务。
 
 ## 模块职责与依赖方向
 
 | 模块或目录 | 职责 | 项目内直接依赖 |
 |---|---|---|
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；入口、配置快照、过滤器链、路由、鉴权、Redis 限流、超时重试、路由熔断、被动健康、日志、Nacos 配置与服务发现、平滑加权轮询、HTTP 转发 | `gateway-model` |
+| `gateway-core` | 流量治理；入口、配置快照、过滤器链、路由、鉴权、Redis 限流、超时重试、路由熔断、被动健康、日志、Nacos 配置与服务发现、平滑加权轮询、HTTP 转发、独立管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本发布、回滚和审计（后续任务实现） | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描、注册元数据生成与自动注册（后续任务实现） | 无 |
 | `demo-provider` | 使用 SDK 的示例下游应用，提供回显接口用于验证转发，并支持可选的 Nacos 最小注册 | `gateway-sdk` |
-| `deploy` | 部署文件，包含本地 Nacos、Redis Compose、示例配置与演练说明，不参与 Maven 模块聚合 | 无 |
+| `deploy` | 部署文件，包含本地 Nacos、Redis、完整 Compose、Prometheus 抓取配置与演练说明，不参与 Maven 模块聚合 | 无 |
 
 项目内依赖方向固定为：
 
@@ -69,8 +69,13 @@ demo-provider  -> gateway-sdk
 
 | 包 | 职责 |
 |---|---|
-| `config` | 启动配置绑定与转换、候选编译、不可变快照、原子存储与组件装配 |
+| `config` | 启动配置绑定与转换、候选编译、不可变快照、原子存储与业务组件装配 |
 | `config/nacos` | Nacos 配置客户端适配、启动引导、监听激活与运行时装配 |
+| `lifecycle` | 进程阶段与在途请求登记，供业务服务器优雅关闭和健康检查使用 |
+| `dependency` | Nacos 配置、Nacos 发现与 Redis 的依赖状态缓存，健康检查只读缓存 |
+| `observability` | 中性指标契约与低基数标签归一化 |
+| `observability/micrometer` | Micrometer 适配器、gauge 注册与路由/服务删除后的指标清理 |
+| `management` | Actuator 管理面适配：liveness/readiness、只读配置快照与指标/健康装配 |
 | `server` | Netty 服务端、Pipeline 和生命周期 |
 | `handler` | Netty 请求与网关内部请求模型之间的适配 |
 | `request` | 请求/响应模型、单次请求上下文及统一处理入口 |
@@ -79,7 +84,7 @@ demo-provider  -> gateway-sdk
 | `auth` | API Key 校验与鉴权过滤器，使用注入的 Clock |
 | `ratelimit` | 限流过滤器、维度解析、结果与失败策略、无歧义 Redis Key 摘要 |
 | `ratelimit/redis` | Lettuce 异步适配、Lua 脚本加载与执行、在途并发与生命周期 |
-| `registry` | 服务目录、订阅协调、发现恢复退避、平滑加权轮询与实例被动健康 |
+| `registry` | 服务目录、订阅协调、发现恢复退避、首次同步就绪视图、平滑加权轮询与实例被动健康 |
 | `registry/nacos` | Nacos 命名服务适配与实例转换 |
 | `resilience` | 重试资格、指数退避与等抖动、总预算、熔断状态机、计数滑动窗口与有界延迟调度 |
 | `invoker` | 终端容错编排、每次尝试的目标解析、单次 HTTP 调用、故障分类适配和头策略 |
@@ -290,6 +295,49 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 7. **总时限为什么能约束尾延迟？** 限制尝试次数仍可能把每次超时和退避逐项累加，必须在终端一开始固定整体截止预算，并在每次调度与调用前按单调时间扣减。`2s × 3 + 50ms + 100ms = 6.15s` 是示例的明确上界；等抖动不超过基础退避，单次实际时限再由剩余预算收紧，调度延迟也不能换来额外完整超时。路由、鉴权和限流耗时单独存在，不被误称为这个终端预算的一部分。
 
 任务 007 不实现主动探活、跨网关共享熔断、慢调用熔断、隔离舱、熔断查询/管理 API、非安全方法自动重试或配置回滚。真实环境操作与尚未完成的结果见 [故障演练](fault-drills.md)，既有 Nacos/Redis 历史演练保持原位置。
+
+## 任务 008 的管理面、观测与生命周期边界
+
+### 管理面与业务面分离
+
+Netty 仍是唯一业务入口；Spring Boot 的内嵌 Tomcat 只承载管理面。`server.port=-1` 关闭主 Web 服务器，`management.server.port`（默认 `18081`）与 `management.server.address`（默认 `127.0.0.1`）创建独立管理上下文。只暴露 `health`、`prometheus`、`configsnapshot` 三个只读端点；业务 Netty 端口不注册 Actuator 路由，管理面也不加载业务路由。管理面没有账号体系，安全边界是本机或受控内网，端口分离不是鉴权方案。
+
+`ConfigSnapshotEndpoint` 只读取一次当前 `GatewayConfigSnapshot`，返回进程内版本、来源、12 位来源修订、带时区加载时间、路由/Key 数量和安全路由摘要。静态目标不返回 URL，所有目标不返回 Key、哈希、owner 或凭据。它不是配置管理入口，配置发布仍属于后续配置中心上下文。
+
+### 指标埋点边界
+
+Micrometer 类型不进入路由、鉴权、限流、熔断状态机等领域规则。`GatewayMetrics` 是热路径的窄接口，`MicrometerGatewayMetrics` 是唯一适配器，所有记录方法自行隔离异常，指标系统故障不会改变响应或状态转换。
+
+`CircuitBreakerRegistry.Observer`、`ServiceDirectory.Observer`、`GatewayConfigStore.UpdateListener` 和 `DependencyStateRegistry.onEvent` 提供单向观测：领域组件只通知自定义事件，不依赖 MeterRegistry。注册表用 observer 输出状态 gauge、转换/拒绝 counter、实例数量和实例健康事件；配置存储用 update listener 记录成功/失败更新，JSON 解析在进入存储前失败时由更新器显式报告；依赖注册表只在状态转换时发事件，并由适配器维护禁用依赖的 gauge。
+
+逻辑请求指标在 `GatewayRequestProcessor` 的单一请求边界记录一次：最终状态码 `< 400` 为 `success`，`>= 400` 为 `failure`，取消为 `outcome="cancelled"`、`status="-"`。`ResilientUpstreamExecutor` 在每次真实调用后记录尝试结果与耗时，在真正重新发起尝试时记录重试原因；重试不会重复记录逻辑请求。取消的尝试在 `RequestContext` 监视器内取得唯一所有权后，于锁外记录。`RateLimitFilter` 只记录实际执行的限流判断，未配置限流不伪造序列。
+
+标签只来自固定枚举或安全归一化函数：未匹配路由为 `unmatched`，未知方法为 `OTHER`，路由/服务名去除不安全字符并限长。路径、traceId、Key、owner、IP、实例 ID、完整 URL 和配置修订都不进入标签。路由或服务删除时移除对应 gauge；counter 保留到进程重启。
+
+### 健康状态与依赖缓存
+
+`GatewayLifecycleState` 将进程阶段固定为 `STARTING`、`RUNNING`、`STOPPING`、`STOPPED`，业务服务器负责转换，进入关闭后不可回到运行。`DependencyStateRegistry` 缓存 `nacos_config`、`nacos_discovery`、`redis` 的状态；状态由连接、订阅和启动检查的所有者更新，健康检查只读缓存，不发起网络调用。未启用依赖保持 `disabled`。
+
+Liveness 只反映进程阶段，依赖故障不触发重启。Readiness 要求业务服务器已运行、初始配置已发布、启用的 Nacos 初始配置与订阅首次同步尝试已完成、启用的 Redis 启动检查已成功；运行期依赖降级保留 `UP`，只在组件详情标记 `degraded` 与最后成功时间。关闭时 readiness 先转非 `UP`，`GatewayLivenessHealthIndicator` 也随业务服务器停止报告 `DOWN`。
+
+### 有界优雅关闭
+
+`InFlightRequests` 是请求准入与关闭共用的登记表：`tryEnter()` 在关闭开始后立即返回空，处理器用 503 拒绝且不进入过滤器链、执行器或客户端；已登记请求在输出 Future 完成或取消后关闭登记。Netty 停止顺序为：
+
+1. `lifecycle.stopping()`，readiness/liveness 变为非正常；
+2. `beginShutdown()` 拒绝新逻辑请求；
+3. 关闭监听 Channel，停止接受新连接；
+4. 在 `shutdown-timeout` 内等待登记表归零；
+5. 超时后取消所有剩余 Future，再等待最多 1 秒；
+6. 关闭连接、Netty EventLoop、延迟调度器，随后由 Spring 生命周期关闭 Nacos、Redis 等资源。
+
+等待有界，订阅控制线程或迟到的上游响应都不能让进程无限挂起；关闭后不会再创建已关闭的执行器或客户端。
+
+### 访问日志与部署
+
+访问日志保持单行 `key=value` 和既有字段顺序；进入日志前把空白与控制字符归一为 `_`，避免恶意路由、traceId 或上游标识伪造字段或拆行。日志取消使用 `status=499`，指标取消使用 `status="-"`，两者都保留 `outcome`/日志可解析语义，不伪造 HTTP 响应。
+
+Dockerfile 使用多阶段构建和固定 Java 运行时，最终镜像以非 root 用户运行、只含运行时 jar，并通过管理面 readiness 做健康检查。Compose 固定 Nacos、Redis、Prometheus 版本，全部宿主机端口绑定回环，密码与哈希由未提交的 `.env` 注入；服务依赖使用健康检查而非 `sleep`。自动化测试只做文件静态校验，不依赖 Docker daemon；真实 Compose 演练须经用户批准并单独记录。
 
 ## 领域规则与基础设施
 

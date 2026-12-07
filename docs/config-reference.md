@@ -13,6 +13,8 @@
 |---|---|---|
 | `argusgate.routes`、`argusgate.api-keys` | 是 | 通过进程内入口一起提交完整候选，或由 Nacos 通知整份 JSON 更新，校验成功后原子发布 |
 | `argusgate.server.port`、`max-request-size` | 否 | 修改启动配置并重启 |
+| `server.port`、`management.server.port`、`management.server.address` | 否 | 修改启动配置并重启 |
+| `argusgate.lifecycle.shutdown-timeout` | 否 | 修改启动配置并重启 |
 | `argusgate.upstream.connect-timeout`、`response-timeout` | 否 | 修改启动配置并重启 |
 | `argusgate.nacos.*` | 否 | 修改启动配置并重启 |
 | `argusgate.redis.*`、`failure-mode` | 否 | 修改启动配置并重启；路由限流策略随完整配置热更新 |
@@ -27,7 +29,7 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 
 每个请求在进入处理器时固定快照，更新后进入的新请求使用新版本；在途请求沿用原版本，包括路由匹配、鉴权和上游目标。Netty 的 400、413 拒绝请求也记录所固定的版本。配置版本只用于日志追踪，不加入客户端错误响应。
 
-除 Nacos 外，当前没有 HTTP 管理接口或文件监听；直接修改 YAML 文件不会刷新运行中的配置。历史版本、持久化、审计和回滚留待后续任务。
+除 Nacos 外，当前不提供配置发布、回滚或文件监听入口；直接修改 YAML 文件不会刷新运行中的配置。`/actuator/configsnapshot` 是只读诊断端点，不能修改配置。历史版本、持久化、审计和回滚留待后续任务。
 
 ## argusgate.server
 
@@ -37,6 +39,30 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 | `max-request-size` | DataSize | `1MB` | 单个请求体上限，超过返回 `413 PAYLOAD_TOO_LARGE`，不会先完整聚合超大请求 |
 
 `port` 必须为 `0` 到 `65535`。`max-request-size` 必须为正数且不超过 `2147483647B`。
+
+## server 与 management（管理面）
+
+业务流量继续由 Netty 使用 `argusgate.server.port` 监听，主 Spring Web 服务器通过 `server.port=-1` 关闭。管理面使用独立内嵌 Tomcat：
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `server.port` | int | `-1` | 主 Web 服务器不监听业务端口；不要改成业务端口 |
+| `management.server.port` | int | `18081` | 管理面端口，可由 `ARGUSGATE_MANAGEMENT_PORT` 覆盖 |
+| `management.server.address` | string | `127.0.0.1` | 管理面绑定地址，可由 `ARGUSGATE_MANAGEMENT_ADDRESS` 覆盖；只应在受控网络中改成 `0.0.0.0` |
+| `management.endpoints.web.exposure.include` | list | `health,prometheus,configsnapshot` | 只允许这三个只读端点；敏感端点不暴露 |
+| `management.prometheus.metrics.export.enabled` | boolean | `true` | 启用 Prometheus registry 与 `/actuator/prometheus` |
+| `management.endpoint.health.show-details` / `show-components` | string | `always` | 健康详情包含依赖组件状态，不含凭据或连接串 |
+| `management.metrics.distribution.percentiles-histogram.*` | boolean | 两个请求/尝试 Timer 为 `true` | 输出可跨实例聚合的 histogram bucket |
+
+管理端点、健康语义、指标契约、访问日志和配置快照的完整定义见 [可观测性与运维契约](observability.md)。管理面没有账号体系，默认仅回环地址，不能直接暴露公网。
+
+## argusgate.lifecycle
+
+| 配置项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `shutdown-timeout` | Duration | `10s` | 优雅关闭等待在途请求的上界，范围 `1s`～`60s`；可由 `ARGUSGATE_SHUTDOWN_TIMEOUT` 覆盖 |
+
+关闭时 readiness 先转为非 `UP`，随后停止接受新连接并在该时限内等待在途请求；超时后强制取消剩余 Future，再关闭连接、EventLoop、延迟调度器、Nacos 与 Redis 资源。超过上限的配置会使启动失败。
 
 ## argusgate.upstream
 
@@ -439,4 +465,4 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 待后续任务补充
 
-主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo、LLM 故障切换、灰度与配置回滚留待后续任务。上游响应体上限与完整优雅停机仍按任务 002 补充清单在后续任务落实。
+主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo、LLM 故障切换、灰度与配置回滚留待后续任务。上游响应体上限仍按任务 002 补充清单在后续任务落实；优雅关闭已在任务 008 实现。
