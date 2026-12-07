@@ -32,7 +32,7 @@
 ## 3. 技术基线与范围边界
 
 - Java 17、Spring Boot 3.5.16 保持不变。
-- `gateway-core` 可引入 Spring Boot Actuator、Micrometer Prometheus registry；如 Actuator 管理面需要 Web 容器，只允许管理面使用，不得把业务流量改造成 Spring MVC / WebFlux 网关。
+- `gateway-core` 引入 `spring-boot-starter-web`、Spring Boot Actuator 与 Micrometer Prometheus registry。内嵌 Tomcat 只承载管理面：`server.port=-1` 禁用主 Web 服务器，管理面监听 `127.0.0.1:18081`；不得把业务流量改造成 Spring MVC / WebFlux 网关。
 - Netty 仍是业务流量入口；过滤器链、路由、鉴权、限流和容错语义不变。
 - `gateway-model` 不依赖 Actuator、Micrometer、Netty、Nacos 或 Redis。
 - 指标埋点通过窄边界进入核心链路，不能把 Micrometer 类型散布到路由、熔断状态机、限流策略等领域规则中。
@@ -53,7 +53,7 @@
   - `GET /actuator/health/liveness`
   - `GET /actuator/health/readiness`
   - `GET /actuator/prometheus`
-  - `GET /actuator/info` 或等价的配置快照只读端点，见第 7 节。
+  - `GET /actuator/configsnapshot`，见第 7 节。
 - 明确关闭或不暴露 `env`、`configprops`、`beans`、`loggers`、`heapdump`、`threaddump`、`mappings` 等敏感或无关端点。
 - 管理面当前不新增账号体系；文档必须明确它依赖本机或受控内网边界，不能直接暴露公网。不得把“无鉴权但端口不同”描述成完整安全方案。
 - 管理端口被占用、配置非法或绑定失败时启动应失败并给出安全错误，不回显凭据。
@@ -113,7 +113,10 @@
 要求：
 
 - 401、403、404、405、413、429、502、503、504 和取消都有确定记录口径。
-- `error_code` 对下游自身错误使用 `none` 或等价固定值，不把下游响应体当错误码。
+- 逻辑请求 `outcome` 固定为 `success`、`failure`、`cancelled`：最终状态码小于 400 为 `success`，大于等于 400 为 `failure`；取消时 `outcome="cancelled"`、`status="-"`，不伪造 HTTP 状态码。
+- 单次上游尝试 `result` 固定为 `success`、`failure`、`cancelled`：收到状态码小于 500 的响应为 `success`；5xx、连接失败、连接超时、响应超时或内部失败为 `failure`；尝试被取消为 `cancelled`。
+- 重试 `reason` 固定为 `status_502`、`status_503`、`status_504`、`connect_failure`、`connect_timeout`、`response_timeout`，不得把异常类名或原始错误文本写入标签。
+- `error_code` 对下游自身错误使用 `none`，不把下游响应体当错误码；取消使用固定值 `CANCELLED`。
 - Timer 必须能计算 p50、p95、p99；使用 Prometheus histogram bucket 或等价可聚合分位数方案，并在文档中给出查询示例。不能只提供不可跨实例聚合的本地 percentile 后宣称可做全局 p95。
 - 请求指标与访问日志中的 `upstreamAttempts`、最终状态和错误码口径一致。
 
@@ -189,7 +192,7 @@
 
 提供只读管理端点，让 ArgusTriage 能区分“Nacos 期望配置”和“网关进程实际加载配置”。
 
-建议使用 `GET /actuator/info` 的自定义贡献者，或等价的只读 Actuator 端点。最终路径和 JSON 结构必须在 `docs/observability.md` 冻结。
+使用独立只读 Actuator 端点 `GET /actuator/configsnapshot`，不复用 `/actuator/info`，避免与 build、git 等 InfoContributor 的顶层字段合并后产生结构漂移。路径和 JSON 结构在 `docs/observability.md` 冻结。
 
 响应至少包含：
 
@@ -300,7 +303,7 @@ PromQL 示例至少覆盖：
 
 ### 管理面与健康
 
-- 管理端口与业务端口分离，业务路由不能访问管理端点。
+- 管理端口与业务端口分离，业务路由不能访问管理端点；`server.port=-1` 时主 Web 服务器不监听业务端口，内嵌 Tomcat 只承载 `127.0.0.1:18081` 管理面，Netty 仍监听业务 `8080`。
 - 只暴露允许的 Actuator 端点，敏感端点不可访问。
 - liveness 不受 Nacos、Redis、下游故障影响。
 - 初始配置未就绪、服务器未启动、关闭中 readiness 非 `UP`。
