@@ -170,7 +170,7 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 运行时快照（`GatewayConfigSnapshot`）属于 `gateway-core`，将版本号、加载时间、编译后的 RouteTable、ApiKeyAuthenticator 及路由和 Key 数量组合为不可变对象。`GatewayConfigCompiler` 负责整份候选的冲突和引用校验，再排序路由、解析 Key 哈希；这些工作只在装配与更新时执行。单条 Route、ApiKey 的规则由领域模型负责，文本字段解析由来源适配器负责。
 
-`GatewayConfigStore` 只提供进程内的完整配置更新入口。初始配置由 `GatewayProperties` 从现有 YAML 绑定后转换一次，经编译生成版本 1；初始配置非法则启动失败。更新入口串行完成校验、编译和版本分配，保证成功版本在单进程内依次递增。编译在独立的 `publicationLock` 之外进行，此时请求仍可读取旧快照；`current()` 的读取、发布时的原子引用替换与 `onReconcile` 关键运行状态协调共用该锁。熔断注册表使用 `onReconcile`，新请求只有在协调完成后才能取得新快照，避免新配置先于对应熔断状态被使用。服务订阅和普通观察者使用 `onPublish`，在释放请求读取锁后按发布顺序接收已提交快照；慢观察者可能延后下一次发布，但不会阻塞请求读取当前快照。非法候选不消耗版本号，也不替换当前快照；监听器异常只记录安全日志，不撤销已经提交的发布。保留已验证的旧配置能避免配置输入错误中断现有服务。
+`GatewayConfigStore` 只提供进程内的完整配置更新入口。初始配置由 `GatewayProperties` 从现有 YAML 绑定后转换一次，经编译生成版本 1；初始配置非法则启动失败。更新先在独立的编译锁内从上一编译版本预留下一个版本号并编译，非法候选不消耗版本号，此时请求仍可读取旧快照；发布阶段再由发布票据保证已预留版本按序提交。提交顺序固定为 `onReconcile -> current.set(next) -> onPublish -> 更新日志/更新监听器`。熔断注册表使用 `onReconcile`，新请求只有在协调完成后才能取得新快照，避免新配置先于对应熔断状态被使用。服务订阅和普通观察者使用 `onPublish`，每个监听器按版本递增至多接收一次；初始快照在注册时同步送达，但同样在存储锁之外。监听器异常只记录安全日志，不撤销已经提交的发布，也不影响其他监听器。慢监听器可能延后下一次发布，但从不阻塞 `current()` 读取旧快照或已提交新快照。保留已验证的旧配置能避免配置输入错误中断现有服务。
 
 路由与 API Key 必须同属一份快照：路由声明鉴权策略，Key 权限引用 Route ID。分别替换会产生未经校验的新旧组合，可能改变访问边界。一次原子替换使请求只会读取到完整的一份配置。
 
@@ -266,9 +266,9 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 
 | 组件 | 锁范围与保护的不变量 | 锁内禁止事项与慢回调边界 |
 |---|---|---|
-| `GatewayConfigStore` | `current()` 无锁读取 `AtomicReference`；`update()` / `onReconcile()` / `onPublish()` 使用写侧同步，保证版本号单调递增、`reconcile -> current.set(next) -> publish` 顺序及有序通知 | 新快照在 `onReconcile`（如 `CircuitBreakerRegistry::reconcile`）完成后才通过 `current.set(next)` 发布，确保读者看到新快照时熔断状态已协调完成；慢编译、慢协调、慢普通观察者和发布日志均不阻塞 `current()` 读取旧快照或已提交新快照 |
-| `CircuitBreakerRegistry` | 全局锁仅保护生命周期协调与弱快照映射查找；单个 `CircuitBreaker` 锁保护计数窗口与状态转换 | `reconcile` 先在锁外构建目标策略映射，锁内完成状态更新与快照绑定，锁外输出日志；`admit`/`record` 取得实例并释放全局锁后再执行准入与日志 |
-| `ServiceDirectory` | `ConcurrentHashMap.compute*` 与服务级 `Entry` 锁保护实例列表替换、SWRR 与被动健康状态 | 健康事件日志在退出 `computeIfPresent` 后输出，慢日志不阻塞同服务或无关服务的替换与选择 |
+| `GatewayConfigStore` | `current()` 无锁读取 `AtomicReference`；编译锁保护版本预留与编译，发布锁/条件票据保护提交顺序，保证预留版本单调提交及 `reconcile -> current.set(next) -> publish` 顺序 | 初始快照回调在注册时于存储锁外送达；发布监听器按版本递增调用且不持有存储锁；慢协调、慢监听器和发布日志均不阻塞 `current()` 读取旧快照或已提交新快照 |
+| `CircuitBreakerRegistry` | 全局锁仅保护 observer 安装、生命周期协调与弱快照映射查找；单个 `CircuitBreaker` 锁保护计数窗口与状态转换 | observer 是单槽：安装后旧句柄失效；状态视图携带路由生命周期与状态代次，过期事件不能覆盖新状态；`reconcile` 先在锁外构建目标策略映射，锁内完成状态更新与快照绑定，日志与 observer 通知在锁外执行；`admit`/`record` 取得实例并释放全局锁后再执行准入与通知 |
+| `ServiceDirectory` | 生命周期锁保护 observer 安装与服务 Entry 的创建/删除；`ConcurrentHashMap.compute*` 与服务级 `Entry` 锁保护实例列表替换、SWRR 与被动健康状态 | observer 是单槽：安装时返回当前服务生命周期快照，旧句柄不能移除新 observer；替换/删除通知在生命周期锁外执行；健康事件日志在退出 `computeIfPresent` 后输出，慢回调不阻塞同服务或无关服务的替换与选择 |
 | `RequestContext` / `GatewayRequestProcessor` / `ResilientUpstreamExecutor` | `RequestContext` 监视器保护单次请求的 `SettlementState` 所有权转移、尝试派发（`invoker.invoke`）与尝试级健康更新，防止取消滑入派发窗口或与完成重复结算 | 熔断 `admit`/`record`/`release`、在途 Future 取消、监听注册、`output.complete`/`cancel`、过滤器链与 `AccessLogFilter` 均在锁外执行 |
 
 ### 路由 YAML 定向严格校验
@@ -306,13 +306,23 @@ Netty 仍是唯一业务入口；Spring Boot 的内嵌 Tomcat 只承载管理面
 
 ### 指标埋点边界
 
-Micrometer 类型不进入路由、鉴权、限流、熔断状态机等领域规则。`GatewayMetrics` 是热路径的窄接口，`MicrometerGatewayMetrics` 是唯一适配器，所有记录方法自行隔离异常，指标系统故障不会改变响应或状态转换。
+Micrometer 类型不进入路由、鉴权、限流、熔断状态机等领域规则。`GatewayMetrics` 只保留热路径的四组记录方法：逻辑请求、上游尝试、重试与限流判断；状态 gauge 与状态事件 counter 不再经过该接口。`MicrometerGatewayMetrics` 是唯一门面，把热路径记录、状态指标协调（`StateMetrics`）和四类状态适配器（`CircuitMetrics`、`ServiceMetrics`、`ConfigMetrics`、`DependencyMetrics`）分开；记录方法自行隔离异常，指标系统故障不会改变响应或状态转换。门面关闭幂等，构造中途失败会回滚已经安装的观测者。
 
 `CircuitBreakerRegistry.Observer`、`ServiceDirectory.Observer`、`GatewayConfigStore.UpdateListener` 和 `DependencyStateRegistry.onEvent` 提供单向观测：领域组件只通知自定义事件，不依赖 MeterRegistry。注册表用 observer 输出状态 gauge、转换/拒绝 counter、实例数量和实例健康事件；配置存储用 update listener 记录成功/失败更新，JSON 解析在进入存储前失败时由更新器显式报告；依赖注册表只在状态转换时发事件，并由适配器维护禁用依赖的 gauge。
 
 逻辑请求指标在 `GatewayRequestProcessor` 的单一请求边界记录一次：最终状态码 `< 400` 为 `success`，`>= 400` 为 `failure`，取消为 `outcome="cancelled"`、`status="-"`。`ResilientUpstreamExecutor` 在每次真实调用后记录尝试结果与耗时，在真正重新发起尝试时记录重试原因；重试不会重复记录逻辑请求。取消的尝试在 `RequestContext` 监视器内取得唯一所有权后，于锁外记录。`RateLimitFilter` 只记录实际执行的限流判断，未配置限流不伪造序列。
 
 标签只来自固定枚举或安全归一化函数：未匹配路由为 `unmatched`，未知方法为 `OTHER`，路由/服务名去除不安全字符并限长。路径、traceId、Key、owner、IP、实例 ID、完整 URL 和配置修订都不进入标签。路由或服务删除时移除对应 gauge；counter 保留到进程重启。
+
+### 观测者注册与初始状态一致性
+
+所有 observer 注册返回可关闭的 `ObservationHandle`。关闭句柄只移除自己的注册，重复关闭无副作用；持有旧句柄不会移除后来安装的 observer。`CircuitBreakerRegistry` 与 `ServiceDirectory` 使用单槽 observer：新注册原子替换旧 observer 并使旧句柄失效；`GatewayConfigStore` 与 `DependencyStateRegistry` 使用多监听器，每个句柄独立注销且监听器异常互不影响。
+
+单槽注册在所有者锁内先安装 observer，再读取当前状态快照，并随注册结果返回该快照；因此注册与并发状态变化之间不存在“先扫描、后安装”的丢失窗口。适配器先应用快照再处理通知，或把迟到通知与快照按代次比较：
+
+- 熔断状态事件携带路由生命周期（新建路由递增）和状态代次（每次转换递增）。适配器只在代次不旧于已应用状态时更新 gauge；路由删除后保留生命周期墓碑，旧生命周期的迟到事件既不能重建 gauge，也不能删除新生命周期的 gauge。同一路由重新创建会获得更大生命周期并替换整组 meter，而不是叠加。
+- 服务事件携带服务生命周期。替换、删除与重新创建使用单调递增的生命周期；删除后保留墓碑，旧生命周期的迟到替换不能复活 gauge，旧生命周期的迟到删除也不能影响新服务。
+- `DependencyStateRegistry` 在单个 `ConcurrentHashMap.compute` 内完成状态读取、转换判定、`lastSuccess` 单调推进（取较新值）与新状态发布；只有真正发生连接形态转换时才分配事件票据。每个依赖的事件票据门保证监听器按提交顺序接收转换事件，状态发布不等待慢监听器，监听器在门与状态锁之外执行。禁用依赖忽略运行期更新，监听器异常只记录安全日志。
 
 ### 健康状态与依赖缓存
 

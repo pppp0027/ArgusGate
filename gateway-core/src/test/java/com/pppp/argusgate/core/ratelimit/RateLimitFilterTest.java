@@ -23,6 +23,7 @@ import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.filter.FilterChain;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
@@ -56,7 +57,7 @@ class RateLimitFilterTest {
             return CompletableFuture.completedFuture(new RateLimitDecision(true, 1, 0, 1));
         };
 
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP),
                 context, terminal, new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(200);
@@ -84,7 +85,7 @@ class RateLimitFilterTest {
             return CompletableFuture.completedFuture(new RateLimitDecision(true, 4, 0, 1234));
         };
 
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP),
                 context, terminal, new GatewayResponse(200, downstreamHeaders, new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(200);
@@ -110,7 +111,7 @@ class RateLimitFilterTest {
     @Test
     void asynchronousTerminalFailureAfterAllowedStillCarriesRateLimitHeaders() {
         RequestContext context = context(POLICY);
-        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP);
 
         GatewayResponse response = executeWithTerminal(filter, context,
                 () -> CompletableFuture.failedFuture(new HttpConnectTimeoutException("test-only-private"))).join();
@@ -129,7 +130,7 @@ class RateLimitFilterTest {
     @Test
     void asynchronousTerminalTimeoutAfterAllowedStillCarriesRateLimitHeaders() {
         RequestContext context = context(POLICY);
-        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP);
 
         GatewayResponse response = executeWithTerminal(filter, context,
                 () -> CompletableFuture.failedFuture(new HttpTimeoutException("test-only-private"))).join();
@@ -147,7 +148,7 @@ class RateLimitFilterTest {
     @Test
     void synchronousTerminalGatewayExceptionAfterAllowedStillCarriesRateLimitHeaders() {
         RequestContext context = context(POLICY);
-        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP);
 
         GatewayResponse response = executeWithTerminal(filter, context,
                 () -> { throw new GatewayException(GatewayErrorCode.INTERNAL_ERROR); }).join();
@@ -165,7 +166,7 @@ class RateLimitFilterTest {
     @Test
     void terminalErrorHeadersArePreservedWhileRateLimitHeadersAreReplacedWithoutDuplicates() {
         RequestContext context = context(POLICY);
-        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN);
+        RateLimitFilter filter = new RateLimitFilter(allowedChecker(), true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP);
         GatewayException failure = new GatewayException(GatewayErrorCode.SERVICE_UNAVAILABLE, Map.of(
                 "Retry-After", "7",
                 "X-RateLimit-Limit", "999",
@@ -191,7 +192,7 @@ class RateLimitFilterTest {
         RateLimitChecker checker = (routeId, policy, value) -> CompletableFuture.completedFuture(
                 new RateLimitDecision(false, 0, 2500, 1300));
 
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_CLOSED),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_CLOSED, GatewayMetrics.NOOP),
                 context, terminal, new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(429);
@@ -219,7 +220,7 @@ class RateLimitFilterTest {
         RequestContext context = context(POLICY);
         RateLimitChecker checker = (routeId, policy, value) -> CompletableFuture.completedFuture(
                 new RateLimitDecision(false, 0, retryAfterMillis, 1300));
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP),
                 context, new AtomicInteger(), new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.headers().get("Retry-After"))
@@ -232,7 +233,7 @@ class RateLimitFilterTest {
         AtomicInteger terminal = new AtomicInteger();
         RateLimitChecker checker = (routeId, policy, value) -> CompletableFuture.failedFuture(
                 new RateLimitUnavailableException("test-only-private-address"));
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP),
                 context, terminal, new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(200);
@@ -253,7 +254,7 @@ class RateLimitFilterTest {
         AtomicInteger terminal = new AtomicInteger();
         RateLimitChecker checker = (routeId, policy, value) -> CompletableFuture.failedFuture(
                 new RateLimitUnavailableException("test-only-private-address"));
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_CLOSED),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_CLOSED, GatewayMetrics.NOOP),
                 context, terminal, new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(503);
@@ -275,7 +276,7 @@ class RateLimitFilterTest {
             RateLimitChecker checker = (routeId, policy, value) -> {
                 throw new IllegalStateException("test-only-private-address");
             };
-            GatewayResponse response = execute(new RateLimitFilter(checker, true, mode), context, terminal,
+            GatewayResponse response = execute(new RateLimitFilter(checker, true, mode, GatewayMetrics.NOOP), context, terminal,
                     new GatewayResponse(200, Map.of(), new byte[0])).join();
 
             assertThat(response.status()).isEqualTo(mode == RateLimitFailureMode.FAIL_OPEN ? 200 : 503);
@@ -296,7 +297,7 @@ class RateLimitFilterTest {
             return CompletableFuture.completedFuture(new RateLimitDecision(true, 1, 0, 1));
         };
 
-        GatewayResponse response = execute(new RateLimitFilter(checker, false, RateLimitFailureMode.FAIL_OPEN),
+        GatewayResponse response = execute(new RateLimitFilter(checker, false, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP),
                 context, terminal, new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(503);
@@ -312,7 +313,7 @@ class RateLimitFilterTest {
         RequestContext context = context(POLICY);
         CompletableFuture<RateLimitDecision> pending = new CompletableFuture<>();
         RateLimitFilter filter = new RateLimitFilter((routeId, policy, value) -> pending, true,
-                RateLimitFailureMode.FAIL_OPEN);
+                RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP);
         AtomicInteger terminal = new AtomicInteger();
 
         CompletableFuture<GatewayResponse> output = filter.filter(context, () -> {
@@ -337,7 +338,7 @@ class RateLimitFilterTest {
             return CompletableFuture.completedFuture(new RateLimitDecision(true, 1, 0, 1));
         };
 
-        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN),
+        GatewayResponse response = execute(new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP),
                 context, new AtomicInteger(), new GatewayResponse(200, Map.of(), new byte[0])).join();
 
         assertThat(response.status()).isEqualTo(500);

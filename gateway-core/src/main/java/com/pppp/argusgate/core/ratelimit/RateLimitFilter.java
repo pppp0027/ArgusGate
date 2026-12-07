@@ -29,10 +29,6 @@ public final class RateLimitFilter implements GatewayFilter {
     private final RateLimitFailureMode failureMode;
     private final GatewayMetrics metrics;
 
-    public RateLimitFilter(RateLimitChecker checker, boolean enabled, RateLimitFailureMode failureMode) {
-        this(checker, enabled, failureMode, GatewayMetrics.NOOP);
-    }
-
     public RateLimitFilter(RateLimitChecker checker, boolean enabled, RateLimitFailureMode failureMode,
                            GatewayMetrics metrics) {
         this.checker = Objects.requireNonNull(checker);

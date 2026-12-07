@@ -1,12 +1,15 @@
 package com.pppp.argusgate.core.observability;
 
 /**
- * Narrow telemetry boundary for gateway domain rules. Implementations must never throw into a
+ * Narrow telemetry boundary for the request path. Implementations must never throw into a
  * request path; the default methods keep tests and disabled deployments allocation-free.
  */
 public interface GatewayMetrics {
 
     GatewayMetrics NOOP = new GatewayMetrics() {
+        // Not part of the telemetry contract: management closes the adapter bean by this method.
+        public void close() {
+        }
     };
 
     default void request(String route, String method, String status, String errorCode,
@@ -20,20 +23,5 @@ public interface GatewayMetrics {
     }
 
     default void rateLimit(String route, String dimension, String outcome) {
-    }
-
-    default void circuitTransition(String route, String fromState, String toState, String reason) {
-    }
-
-    default void circuitRejection(String route, String state) {
-    }
-
-    default void instanceHealth(String service, String event, String reason) {
-    }
-
-    default void configUpdate(String source, String result) {
-    }
-
-    default void dependencyEvent(String dependency, String event, String result) {
     }
 }

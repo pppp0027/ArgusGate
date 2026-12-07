@@ -29,6 +29,7 @@ import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
@@ -137,7 +138,8 @@ class GracefulShutdownIntegrationTest {
         ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(
                 new HttpUpstreamInvoker(HttpClient.newHttpClient(), Duration.ofSeconds(1), new HttpHeaderPolicy()),
                 new UpstreamTargetResolver(directory), directory, circuits, noRetries,
-                Duration.ofSeconds(1), Clock.systemUTC());
+                Duration.ofSeconds(1), Clock.systemUTC(), System::nanoTime, new BackoffCalculator(() -> 0.5),
+                GatewayMetrics.NOOP);
         GatewayRequestProcessor processor = new GatewayRequestProcessor(store, List.of(slowFilter), executor,
                 new GatewayErrors(new ObjectMapper()), inFlight, GatewayMetrics.NOOP);
         server = new NettyHttpServer(properties, processor, inFlight, lifecycle);

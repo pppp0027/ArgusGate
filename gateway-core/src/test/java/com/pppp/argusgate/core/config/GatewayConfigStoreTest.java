@@ -22,6 +22,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.AppenderBase;
 import ch.qos.logback.core.read.ListAppender;
+import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.CircuitDecision;
 import com.pppp.argusgate.core.resilience.CircuitState;
@@ -446,6 +447,31 @@ class GatewayConfigStoreTest {
             threads.shutdownNow();
             assertThat(threads.awaitTermination(5, TimeUnit.SECONDS)).isTrue();
         }
+    }
+
+    @Test
+    void updateListenerHandlesAreIdempotentAndListenerFailuresStayIsolated() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate("old"), CLOCK);
+        List<String> first = new ArrayList<>();
+        List<String> second = new ArrayList<>();
+        ObservationHandle firstHandle = store.onUpdate(
+                (source, success) -> first.add(source + ":" + success));
+        store.onUpdate((source, success) -> {
+            throw new IllegalStateException("test-only-update-listener-failure");
+        });
+        store.onUpdate((source, success) -> second.add(source + ":" + success));
+        firstHandle.close();
+        firstHandle.close();
+        assertThat(first).isEmpty();
+        assertThat(second).isEmpty();
+
+        store.update(candidate("new"));
+        assertThat(first).isEmpty();
+        assertThat(second).containsExactly("STATIC:true");
+
+        assertThatIllegalArgumentException().isThrownBy(
+                () -> store.update(new GatewayConfigCandidate(List.of(), List.of())));
+        assertThat(second).containsExactly("STATIC:true", "STATIC:false");
     }
 
     private static void awaitLatch(CountDownLatch latch, String name) {

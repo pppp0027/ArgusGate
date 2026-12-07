@@ -29,6 +29,7 @@ import com.pppp.argusgate.core.registry.UpstreamInstance;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.CircuitOutcome;
@@ -482,7 +483,8 @@ class ResilientUpstreamExecutorTest {
                         return responses.removeFirst();
                     });
             executor = new ResilientUpstreamExecutor(invoker, new UpstreamTargetResolver(directory), directory,
-                    circuits, delays, Duration.ofSeconds(3), clock, nanos::get, new BackoffCalculator(() -> 0));
+                    circuits, delays, Duration.ofSeconds(3), clock, nanos::get, new BackoffCalculator(() -> 0),
+                    GatewayMetrics.NOOP);
         }
 
         RequestContext context(String method) {

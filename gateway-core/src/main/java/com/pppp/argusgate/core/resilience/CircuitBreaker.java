@@ -12,6 +12,19 @@ import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
  */
 public final class CircuitBreaker {
 
+    /** Atomic state/generation pair used for observer registration and gauge application. */
+    public record Snapshot(CircuitState state, long generation) {
+
+        public Snapshot {
+            if (state == null) {
+                throw new IllegalArgumentException("circuit snapshot state must not be null");
+            }
+            if (generation < 0) {
+                throw new IllegalArgumentException("circuit snapshot generation must not be negative");
+            }
+        }
+    }
+
     private final SlidingWindow window;
     private CircuitBreakerPolicy policy;
     private CircuitState state = CircuitState.CLOSED;
@@ -125,6 +138,10 @@ public final class CircuitBreaker {
         return state;
     }
 
+    public synchronized Snapshot snapshot() {
+        return new Snapshot(state, generation);
+    }
+
     public synchronized long generation() {
         return generation;
     }
@@ -169,7 +186,7 @@ public final class CircuitBreaker {
             openUntil = openedAt.plus(policy.waitDurationInOpenState());
             halfOpenPermits = 0;
             halfOpenSuccesses = 0;
-            return new CircuitTransition(from, next, reason, openUntil);
+            return new CircuitTransition(from, next, reason, openUntil, generation);
         }
         openedAt = null;
         openUntil = null;
@@ -178,6 +195,6 @@ public final class CircuitBreaker {
         if (next == CircuitState.CLOSED) {
             window.clear();
         }
-        return new CircuitTransition(from, next, reason, null);
+        return new CircuitTransition(from, next, reason, null, generation);
     }
 }
