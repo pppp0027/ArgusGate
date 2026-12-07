@@ -39,6 +39,7 @@ import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
@@ -288,7 +289,8 @@ class RequestCancellationIntegrationTest {
             };
             ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(invoker,
                     new UpstreamTargetResolver(directory), directory, circuits, unusedDelays,
-                    Duration.ofSeconds(1), clock);
+                    Duration.ofSeconds(1), clock, System::nanoTime, new BackoffCalculator(() -> 0.5),
+                    GatewayMetrics.NOOP);
             GatewayFilter capture = (context, chain) -> {
                 capturedContext.set(context);
                 return chain.next();

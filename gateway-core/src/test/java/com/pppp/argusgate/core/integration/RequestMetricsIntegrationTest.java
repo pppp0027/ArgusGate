@@ -39,6 +39,7 @@ import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
@@ -269,7 +270,7 @@ class RequestMetricsIntegrationTest {
             ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(
                     new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
                     new UpstreamTargetResolver(directory), directory, circuits, immediate,
-                    responseTimeout, clock, metrics);
+                    responseTimeout, clock, System::nanoTime, new BackoffCalculator(() -> 0.5), metrics);
             processor = new GatewayRequestProcessor(store,
                     List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter(),
                             new RateLimitFilter((routeId, policy, value) -> {

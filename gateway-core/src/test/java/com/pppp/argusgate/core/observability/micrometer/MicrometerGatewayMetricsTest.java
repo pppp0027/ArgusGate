@@ -76,20 +76,35 @@ class MicrometerGatewayMetricsTest {
 
     @Test
     void recordsCountersAndTimersWithOnlyFrozenLowCardinalityLabels() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-12-07T04:05:06Z"));
+        ServiceDirectory liveDirectory = new ServiceDirectory(
+                new InstanceHealthSettings(1, Duration.ofMillis(100), Duration.ofSeconds(1)), clock);
         dependencies.configure(Dependency.NACOS_CONFIG, true);
-        circuits.reconcile(store.current());
-        MicrometerGatewayMetrics metrics = metrics();
+        store.onReconcile(circuits::reconcile);
+        MicrometerGatewayMetrics metrics = new MicrometerGatewayMetrics(
+                registry, store, liveDirectory, circuits, dependencies);
 
         metrics.request("bad route/with spaces", "brew", "429", "RATE_LIMITED", "failure", 2_000_000);
         metrics.request(null, "get", "200", "none", "success", 1_000_000);
         metrics.upstreamAttempt("bad route/with spaces", "failure", 3_000_000);
         metrics.retry("bad route/with spaces", "status_503");
         metrics.rateLimit("rate route", "API_KEY", "degraded");
-        metrics.circuitTransition("circuit route", "closed", "open", "failure_rate_exceeded");
-        metrics.circuitRejection("circuit route", "open");
-        metrics.instanceHealth("demo service", "ejected", "connect_timeout");
-        metrics.configUpdate("NACOS", "success");
-        metrics.dependencyEvent("nacos_config", "connection_lost", "failure");
+
+        String routeId = CIRCUIT_ROUTE.routeId();
+        CircuitDecision.Allowed admission =
+                (CircuitDecision.Allowed) circuits.admit(routeId, clock.instant());
+        circuits.record(routeId, admission, CircuitResult.FAILURE, clock.instant());
+        circuits.admit(routeId, clock.instant());
+
+        liveDirectory.replace("demo-provider", List.of(new UpstreamInstance(
+                "demo-provider", "instance-1", "127.0.0.1", 18082, 1.0, true, true, "http")));
+        InstanceSelection selection = liveDirectory.selectForAttempt(
+                "demo-provider", Set.of(), clock.instant()).orElseThrow();
+        liveDirectory.recordAttempt(selection, AttemptOutcome.FAILURE);
+
+        store.update(new GatewayConfigCandidate(List.of(SERVICE_ROUTE, CIRCUIT_ROUTE), List.of()));
+        dependencies.update(Dependency.NACOS_CONFIG, DependencyState.UP,
+                Instant.parse("2026-12-07T04:05:06Z"));
 
         Counter requests = registry.get("argusgate.http.requests")
                 .tag("route", "bad_route_with_spaces").tag("method", "OTHER").tag("status", "429")
@@ -110,18 +125,19 @@ class MicrometerGatewayMetricsTest {
                 .isEqualTo(1.0);
         assertThat(registry.get("argusgate.rate.limit.decisions").tag("route", "rate_route")
                 .tag("dimension", "api_key").tag("outcome", "degraded").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("argusgate.circuit.transitions").tag("route", "circuit_route")
+        assertThat(registry.get("argusgate.circuit.transitions").tag("route", "cb_route_with_spaces")
                 .tag("from_state", "closed").tag("to_state", "open").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("argusgate.circuit.rejections").tag("state", "open").counter().count())
                 .isEqualTo(1.0);
-        assertThat(registry.get("argusgate.instance.health.events").tag("service", "demo_service")
-                .tag("event", "ejected").tag("reason", "connect_timeout").counter().count()).isEqualTo(1.0);
-        assertThat(registry.get("argusgate.config.updates").tag("source", "nacos")
+        assertThat(registry.get("argusgate.instance.health.events").tag("service", "demo-provider")
+                .tag("event", "ejected").tag("reason", "failure_threshold").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("argusgate.config.updates").tag("source", "static")
                 .tag("result", "success").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("argusgate.dependency.events").tag("dependency", "nacos_config")
-                .tag("event", "connection_lost").counter().count()).isEqualTo(1.0);
+                .tag("event", "connection_restored").counter().count()).isEqualTo(1.0);
         FROZEN_NAMES.forEach(name -> assertThat(registry.find(name).meters())
                 .as("frozen metric %s", name).isNotEmpty());
+        metrics.close();
     }
 
     @Test
@@ -262,6 +278,7 @@ class MicrometerGatewayMetricsTest {
             }
         };
         dependencies.configure(Dependency.NACOS_CONFIG, true);
+        store.onReconcile(circuits::reconcile);
         MicrometerGatewayMetrics metrics = new MicrometerGatewayMetrics(
                 failing, store, directory, circuits, dependencies);
 
@@ -270,14 +287,24 @@ class MicrometerGatewayMetricsTest {
             metrics.upstreamAttempt("route", "success", 1);
             metrics.retry("route", "status_503");
             metrics.rateLimit("route", "ROUTE", "allowed");
-            metrics.circuitTransition("route", "closed", "open", "x");
-            metrics.circuitRejection("route", "open");
-            metrics.instanceHealth("service", "ejected", "x");
-            metrics.configUpdate("static", "success");
-            metrics.dependencyEvent("nacos_config", "connection_lost", "failure");
+            String routeId = CIRCUIT_ROUTE.routeId();
+            CircuitDecision.Allowed admission =
+                    (CircuitDecision.Allowed) circuits.admit(routeId, CLOCK.instant());
+            circuits.record(routeId, admission, CircuitResult.FAILURE, CLOCK.instant());
+            circuits.admit(routeId, CLOCK.instant());
             store.update(new GatewayConfigCandidate(List.of(SERVICE_ROUTE), List.of()));
             dependencies.update(Dependency.NACOS_CONFIG, DependencyState.UP, Instant.now());
         }).doesNotThrowAnyException();
+        metrics.close();
+    }
+
+    @Test
+    void closeIsIdempotent() {
+        dependencies.configure(Dependency.NACOS_CONFIG, true);
+        MicrometerGatewayMetrics metrics = metrics();
+
+        metrics.close();
+        assertThatCode(metrics::close).doesNotThrowAnyException();
     }
 
     private MicrometerGatewayMetrics metrics() {

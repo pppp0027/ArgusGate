@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -170,10 +171,164 @@ class CircuitBreakerRegistryTest {
         }
     }
 
+    @Test
+    void observerRegistrationSnapshotsInitialStateAndReplacementInvalidatesOldHandle() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate(route("first", POLICY)), CLOCK);
+        CircuitBreakerRegistry registry = new CircuitBreakerRegistry();
+        store.onReconcile(registry::reconcile);
+
+        RecordingObserver first = new RecordingObserver();
+        CircuitBreakerRegistry.Observation firstObservation = registry.observe(first);
+        assertThat(firstObservation.initialStates()).singleElement().satisfies(view -> {
+            assertThat(view.routeId()).isEqualTo("first");
+            assertThat(view.lifecycle()).isPositive();
+            assertThat(view.state()).isEqualTo(CircuitState.CLOSED);
+            assertThat(view.generation()).isZero();
+        });
+        long lifecycle = firstObservation.initialStates().get(0).lifecycle();
+
+        RecordingObserver second = new RecordingObserver();
+        CircuitBreakerRegistry.Observation secondObservation = registry.observe(second);
+        assertThat(secondObservation.initialStates()).singleElement()
+                .satisfies(view -> assertThat(view.lifecycle()).isEqualTo(lifecycle));
+
+        firstObservation.close();
+        CircuitDecision.Allowed admitted = (CircuitDecision.Allowed) registry.admit("first", NOW);
+        registry.record("first", admitted, CircuitResult.FAILURE, NOW);
+
+        assertThat(first.transitions).isEmpty();
+        assertThat(second.transitions).singleElement()
+                .satisfies(view -> assertThat(view.state()).isEqualTo(CircuitState.OPEN));
+    }
+
+    @Test
+    void removedAndRecreatedRouteIsReportedWithIncreasingLifecycles() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate(route("first", POLICY)), CLOCK);
+        CircuitBreakerRegistry registry = new CircuitBreakerRegistry();
+        store.onReconcile(registry::reconcile);
+        RecordingObserver observer = new RecordingObserver();
+        CircuitBreakerRegistry.Observation observation = registry.observe(observer);
+        long firstLifecycle = observation.initialStates().get(0).lifecycle();
+
+        store.update(candidate(route("second", POLICY)));
+        assertThat(observer.removals).containsExactly("first:" + firstLifecycle);
+
+        store.update(candidate(route("first", POLICY)));
+        assertThat(observer.registrations)
+                .filteredOn(view -> view.routeId().equals("first"))
+                .singleElement()
+                .satisfies(view -> assertThat(view.lifecycle()).isGreaterThan(firstLifecycle));
+    }
+
+    @Test
+    void blockingObserverNotificationDoesNotHoldTheRegistryLock() throws Exception {
+        GatewayConfigStore store = new GatewayConfigStore(
+                candidate(route("first", POLICY), route("second", POLICY)), CLOCK);
+        CircuitBreakerRegistry registry = new CircuitBreakerRegistry();
+        store.onReconcile(registry::reconcile);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        registry.observe(new CircuitBreakerRegistry.Observer() {
+            @Override
+            public void transitioned(CircuitBreakerRegistry.StateView view, CircuitState from, String reason) {
+                if (view.routeId().equals("first")) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("observer was not released");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(exception);
+                    }
+                }
+            }
+        });
+        var threads = Executors.newFixedThreadPool(2);
+        try {
+            var transition = threads.submit(() -> {
+                CircuitDecision decision = registry.admit("first", NOW);
+                if (decision instanceof CircuitDecision.Allowed allowed) {
+                    registry.record("first", allowed, CircuitResult.FAILURE, NOW);
+                }
+                return null;
+            });
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(threads.submit(() -> registry.admit("second", NOW)).get(1, TimeUnit.SECONDS))
+                    .isInstanceOf(CircuitDecision.Allowed.class);
+
+            release.countDown();
+            transition.get(2, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void observerFailuresDoNotChangeCircuitBehavior() {
+        GatewayConfigStore store = new GatewayConfigStore(candidate(route("first", POLICY)), CLOCK);
+        CircuitBreakerRegistry registry = new CircuitBreakerRegistry();
+        store.onReconcile(registry::reconcile);
+        registry.observe(new CircuitBreakerRegistry.Observer() {
+            @Override
+            public void registered(CircuitBreakerRegistry.StateView view) {
+                throw new IllegalStateException("test-only-registered-failure");
+            }
+
+            @Override
+            public void transitioned(CircuitBreakerRegistry.StateView view, CircuitState from, String reason) {
+                throw new IllegalStateException("test-only-transitioned-failure");
+            }
+
+            @Override
+            public void rejected(String routeId, long lifecycle, CircuitState state) {
+                throw new IllegalStateException("test-only-rejected-failure");
+            }
+
+            @Override
+            public void removed(String routeId, long lifecycle) {
+                throw new IllegalStateException("test-only-removed-failure");
+            }
+        });
+
+        CircuitDecision.Allowed admitted = (CircuitDecision.Allowed) registry.admit("first", NOW);
+        registry.record("first", admitted, CircuitResult.FAILURE, NOW);
+        assertThat(registry.state("first")).contains(CircuitState.OPEN);
+        assertThat(registry.admit("first", NOW)).isInstanceOf(CircuitDecision.Rejected.class);
+
+        store.update(candidate(route("second", POLICY)));
+        assertThat(registry.size()).isEqualTo(1);
+        assertThat(registry.state("second")).contains(CircuitState.CLOSED);
+    }
+
+    private static final class RecordingObserver implements CircuitBreakerRegistry.Observer {
+
+        private final List<CircuitBreakerRegistry.StateView> registrations = new CopyOnWriteArrayList<>();
+        private final List<CircuitBreakerRegistry.StateView> transitions = new CopyOnWriteArrayList<>();
+        private final List<String> removals = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void registered(CircuitBreakerRegistry.StateView view) {
+            registrations.add(view);
+        }
+
+        @Override
+        public void transitioned(CircuitBreakerRegistry.StateView view, CircuitState from, String reason) {
+            transitions.add(view);
+        }
+
+        @Override
+        public void removed(String routeId, long lifecycle) {
+            removals.add(routeId + ":" + lifecycle);
+        }
+    }
+
     private static GatewayConfigCandidate candidate(Route... routes) {
         return new GatewayConfigCandidate(List.of(routes), List.of());
     }
-
     private static Route route(String id, CircuitBreakerPolicy policy) {
         return new Route(id, "/" + id + "/**", Set.of("GET"), URI.create("http://localhost:12345"),
                 0, AuthPolicy.NONE, null, policy == null ? null : new ResiliencePolicy(null, null, policy));

@@ -7,7 +7,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongSupplier;
 
 import com.pppp.argusgate.core.error.GatewayErrorCode;
@@ -44,29 +43,6 @@ public final class ResilientUpstreamExecutor {
     private final LongSupplier nanoTime;
     private final BackoffCalculator backoff;
     private final GatewayMetrics metrics;
-
-    public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
-                                     ServiceDirectory directory, CircuitBreakerRegistry circuits,
-                                     DelayScheduler delays, Duration defaultTimeout, Clock clock) {
-        this(invoker, resolver, directory, circuits, delays, defaultTimeout, clock, System::nanoTime,
-                new BackoffCalculator(() -> ThreadLocalRandom.current().nextDouble()), GatewayMetrics.NOOP);
-    }
-
-    public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
-                                     ServiceDirectory directory, CircuitBreakerRegistry circuits,
-                                     DelayScheduler delays, Duration defaultTimeout, Clock clock,
-                                     GatewayMetrics metrics) {
-        this(invoker, resolver, directory, circuits, delays, defaultTimeout, clock, System::nanoTime,
-                new BackoffCalculator(() -> ThreadLocalRandom.current().nextDouble()), metrics);
-    }
-
-    public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
-                                     ServiceDirectory directory, CircuitBreakerRegistry circuits,
-                                     DelayScheduler delays, Duration defaultTimeout, Clock clock,
-                                     LongSupplier nanoTime, BackoffCalculator backoff) {
-        this(invoker, resolver, directory, circuits, delays, defaultTimeout, clock, nanoTime, backoff,
-                GatewayMetrics.NOOP);
-    }
 
     public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
                                      ServiceDirectory directory, CircuitBreakerRegistry circuits,

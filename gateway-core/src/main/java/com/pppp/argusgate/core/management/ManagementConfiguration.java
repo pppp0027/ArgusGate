@@ -5,8 +5,8 @@ import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.observability.micrometer.MicrometerGatewayMetrics;
+import com.pppp.argusgate.core.registry.DiscoveryReadiness;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
-import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
@@ -17,7 +17,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration(proxyBeanMethods = false)
 public class ManagementConfiguration {
 
-    @Bean
+    @Bean(destroyMethod = "close")
     GatewayMetrics gatewayMetrics(ObjectProvider<MeterRegistry> meterRegistries, GatewayConfigStore configStore,
                                   ServiceDirectory directory, CircuitBreakerRegistry circuits,
                                   DependencyStateRegistry dependencies) {
@@ -34,8 +34,8 @@ public class ManagementConfiguration {
     @Bean
     GatewayReadinessHealthIndicator argusgateReadiness(GatewayLifecycleState lifecycle, GatewayConfigStore store,
                                                       DependencyStateRegistry dependencies,
-                                                      ObjectProvider<ServiceSubscriptionCoordinator> subscriptions) {
-        return new GatewayReadinessHealthIndicator(lifecycle, store, dependencies, subscriptions.getIfAvailable());
+                                                      ObjectProvider<DiscoveryReadiness> discovery) {
+        return new GatewayReadinessHealthIndicator(lifecycle, store, dependencies, discovery.getIfAvailable());
     }
 
     @Bean

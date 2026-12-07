@@ -15,6 +15,7 @@ import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
 
@@ -62,7 +63,8 @@ public final class GatewayTestProcessors {
         store.onReconcile(circuits::reconcile);
         ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(invoker,
                 new UpstreamTargetResolver(directory), directory, circuits, NO_RETRIES,
-                responseTimeout, Clock.systemUTC());
+                responseTimeout, Clock.systemUTC(), System::nanoTime, new BackoffCalculator(() -> 0.5),
+                metrics);
         return new GatewayRequestProcessor(store, filters, executor, errors, inFlight, metrics);
     }
 }

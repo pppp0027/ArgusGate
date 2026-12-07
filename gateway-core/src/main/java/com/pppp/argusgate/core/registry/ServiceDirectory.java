@@ -7,14 +7,18 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.core.resilience.AttemptOutcome;
 
 /** Per-service discovery list, SWRR state and passive endpoint health. */
@@ -26,11 +30,43 @@ public final class ServiceDirectory {
     public interface Observer {
         Observer NOOP = new Observer() { };
 
-        default void instancesReplaced(String service) { }
+        default void instancesReplaced(String service, long lifecycle) { }
 
-        default void serviceRemoved(String service) { }
+        default void serviceRemoved(String service, long lifecycle) { }
 
         default void healthEvent(InstanceHealthEvent event) { }
+    }
+
+    /** Immutable view of one service lifecycle captured at observer registration. */
+    public record ServiceView(String service, long lifecycle) {
+
+        public ServiceView {
+            Objects.requireNonNull(service, "service");
+            if (lifecycle <= 0) {
+                throw new IllegalArgumentException("service lifecycle must be positive");
+            }
+        }
+    }
+
+    /** Atomic result of installing an observer together with the directory's current services. */
+    public static final class Observation implements ObservationHandle {
+
+        private final ObservationHandle registration;
+        private final List<ServiceView> initialServices;
+
+        private Observation(ObservationHandle registration, List<ServiceView> initialServices) {
+            this.registration = registration;
+            this.initialServices = initialServices;
+        }
+
+        public List<ServiceView> initialServices() {
+            return initialServices;
+        }
+
+        @Override
+        public void close() {
+            registration.close();
+        }
     }
 
     public enum InstanceState {
@@ -45,12 +81,30 @@ public final class ServiceDirectory {
     private final InstanceHealthSettings healthSettings;
     private final Clock clock;
     private final AtomicReference<Observer> observer = new AtomicReference<>(Observer.NOOP);
+    private final ReentrantLock lifecycleLock = new ReentrantLock();
+    private final AtomicLong nextLifecycle = new AtomicLong();
 
-    /** Installs the single metric observer; the returned handle clears it only while still current. */
-    public Runnable observer(Observer observer) {
+    /**
+     * Installs the single metric observer atomically with the current service lifecycles. The
+     * observer is installed before the snapshot is read, so a replacement racing with registration
+     * either is already visible in the snapshot or reaches the observer with its lifecycle.
+     */
+    public Observation observe(Observer observer) {
         Observer next = observer == null ? Observer.NOOP : observer;
-        this.observer.set(next);
-        return () -> this.observer.compareAndSet(next, Observer.NOOP);
+        List<ServiceView> initial;
+        lifecycleLock.lock();
+        try {
+            this.observer.set(next);
+            initial = services.entrySet().stream()
+                    .map(entry -> new ServiceView(entry.getKey(), entry.getValue().lifecycle()))
+                    .toList();
+        } catch (RuntimeException | Error failure) {
+            this.observer.compareAndSet(next, Observer.NOOP);
+            throw failure;
+        } finally {
+            lifecycleLock.unlock();
+        }
+        return new Observation(() -> this.observer.compareAndSet(next, Observer.NOOP), initial);
     }
 
     public ServiceDirectory() {
@@ -79,12 +133,21 @@ public final class ServiceDirectory {
         if (selectable.size() != instances.size()) {
             LOG.warn("discovery instances filtered rejectedCount={}", instances.size() - selectable.size());
         }
-        services.compute(service, (name, current) -> {
-            Entry entry = current == null ? new Entry() : current;
-            entry.replace(selectable);
-            return entry;
-        });
-        notifyObserver(() -> observer.get().instancesReplaced(service));
+        long lifecycle;
+        lifecycleLock.lock();
+        try {
+            long[] assigned = new long[1];
+            services.compute(service, (name, current) -> {
+                Entry entry = current == null ? new Entry(nextLifecycle.incrementAndGet()) : current;
+                entry.replace(selectable);
+                assigned[0] = entry.lifecycle();
+                return entry;
+            });
+            lifecycle = assigned[0];
+        } finally {
+            lifecycleLock.unlock();
+        }
+        notifyObserver(() -> observer.get().instancesReplaced(service, lifecycle));
     }
 
     public List<UpstreamInstance> instances(String service) {
@@ -135,10 +198,17 @@ public final class ServiceDirectory {
     }
 
     public void remove(String service) {
-        Entry removed = services.remove(service);
+        Entry removed;
+        lifecycleLock.lock();
+        try {
+            removed = services.remove(service);
+        } finally {
+            lifecycleLock.unlock();
+        }
         if (removed != null) {
             removed.retire();
-            notifyObserver(() -> observer.get().serviceRemoved(service));
+            long lifecycle = removed.lifecycle();
+            notifyObserver(() -> observer.get().serviceRemoved(service, lifecycle));
         }
     }
 
@@ -164,9 +234,18 @@ public final class ServiceDirectory {
     }
 
     private static final class Entry {
+        private final long lifecycle;
         private volatile List<UpstreamInstance> instances = List.of();
         private final SmoothWeightedRoundRobin selector = new SmoothWeightedRoundRobin();
         private final Map<InstanceKey, InstanceHealthState> health = new HashMap<>();
+
+        private Entry(long lifecycle) {
+            this.lifecycle = lifecycle;
+        }
+
+        private long lifecycle() {
+            return lifecycle;
+        }
 
         private synchronized void replace(List<UpstreamInstance> latest) {
             Map<InstanceKey, InstanceHealthState> next = new HashMap<>();

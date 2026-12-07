@@ -8,6 +8,7 @@ import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.Dependency;
 import com.pppp.argusgate.core.dependency.DependencyState;
 import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
+import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,7 +24,7 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
     private volatile boolean running;
     private boolean closed;
     private volatile boolean monitorFailureLogged;
-    private Runnable publicationRegistration = () -> { };
+    private ObservationHandle publicationRegistration = () -> { };
 
     public NacosGatewayRuntime(NacosConfigSource source, GatewayConfigStore store,
                               ServiceSubscriptionCoordinator subscriptions,
@@ -113,9 +114,9 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
         if (closed) { return; }
         closed = true;
         running = false;
-        Runnable registration = publicationRegistration;
+        ObservationHandle registration = publicationRegistration;
         publicationRegistration = () -> { };
-        registration.run();
+        registration.close();
         monitor.shutdownNow();
         try { source.close(); }
         finally { subscriptions.close(); }

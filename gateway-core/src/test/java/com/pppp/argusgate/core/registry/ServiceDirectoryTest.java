@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -235,6 +236,195 @@ class ServiceDirectoryTest {
             blockingAppender.stop();
             threads.shutdownNow();
             assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void observerCapturesInitialLifecyclesAndOldHandleDoesNotRemoveTheReplacement() {
+        ServiceDirectory directory = new ServiceDirectory();
+        directory.replace("demo", List.of(instance("A", 1)));
+
+        RecordingObserver first = new RecordingObserver();
+        ServiceDirectory.Observation firstObservation = directory.observe(first);
+        assertThat(firstObservation.initialServices()).singleElement().satisfies(view -> {
+            assertThat(view.service()).isEqualTo("demo");
+            assertThat(view.lifecycle()).isPositive();
+        });
+        long lifecycle = firstObservation.initialServices().get(0).lifecycle();
+
+        RecordingObserver second = new RecordingObserver();
+        ServiceDirectory.Observation secondObservation = directory.observe(second);
+        assertThat(secondObservation.initialServices()).singleElement()
+                .satisfies(view -> assertThat(view.lifecycle()).isEqualTo(lifecycle));
+
+        firstObservation.close();
+        directory.replace("demo", List.of(instance("B", 1)));
+        assertThat(first.replacements).isEmpty();
+        assertThat(second.replacements).singleElement()
+                .satisfies(view -> assertThat(view.lifecycle()).isEqualTo(lifecycle));
+
+        directory.remove("demo");
+        assertThat(second.removals).containsExactly("demo:" + lifecycle);
+    }
+
+    @Test
+    void removeAndRecreateUseIncreasingLifecyclesAndOldRetirementLeavesTheNewEntryIntact() {
+        ServiceDirectory directory = new ServiceDirectory();
+        directory.replace("demo", List.of(instance("A", 1)));
+        RecordingObserver observer = new RecordingObserver();
+        ServiceDirectory.Observation observation = directory.observe(observer);
+        long firstLifecycle = observation.initialServices().get(0).lifecycle();
+
+        directory.remove("demo");
+        directory.replace("demo", List.of(instance("B", 1)));
+
+        assertThat(observer.removals).containsExactly("demo:" + firstLifecycle);
+        assertThat(observer.replacements).singleElement()
+                .satisfies(view -> assertThat(view.lifecycle()).isGreaterThan(firstLifecycle));
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("B");
+        assertThat(directory.select("demo").orElseThrow().instanceId()).isEqualTo("B");
+    }
+
+    @Test
+    void blockingRemovalNotificationDoesNotBlockReplacementOrSelection() throws Exception {
+        ServiceDirectory directory = new ServiceDirectory();
+        directory.replace("demo", List.of(instance("A", 1)));
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        directory.observe(new ServiceDirectory.Observer() {
+            @Override
+            public void serviceRemoved(String service, long lifecycle) {
+                entered.countDown();
+                try {
+                    if (!release.await(5, TimeUnit.SECONDS)) {
+                        throw new AssertionError("removal observer was not released");
+                    }
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(exception);
+                }
+            }
+        });
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            var removal = threads.submit(() -> {
+                directory.remove("demo");
+                return null;
+            });
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            var replacement = threads.submit(() -> {
+                directory.replace("demo", List.of(instance("B", 1)));
+                return null;
+            });
+            replacement.get(1, TimeUnit.SECONDS);
+            assertThat(threads.submit(() -> directory.select("demo").orElseThrow().instanceId())
+                    .get(1, TimeUnit.SECONDS)).isEqualTo("B");
+
+            release.countDown();
+            removal.get(2, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void removalAfterAConcurrentReplacementLeavesNoResidualService() throws Exception {
+        ServiceDirectory directory = new ServiceDirectory();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        directory.observe(new ServiceDirectory.Observer() {
+            @Override
+            public void instancesReplaced(String service, long lifecycle) {
+                if (service.equals("demo")) {
+                    entered.countDown();
+                    try {
+                        if (!release.await(5, TimeUnit.SECONDS)) {
+                            throw new AssertionError("replacement observer was not released");
+                        }
+                    } catch (InterruptedException exception) {
+                        Thread.currentThread().interrupt();
+                        throw new AssertionError(exception);
+                    }
+                }
+            }
+        });
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try {
+            var replacement = threads.submit(() -> {
+                directory.replace("demo", List.of(instance("B", 1)));
+                return null;
+            });
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+
+            // The replacement's map update committed before its observer blocked; removal now
+            // linearizes after it and must leave no service behind.
+            var removal = threads.submit(() -> {
+                directory.remove("demo");
+                return null;
+            });
+            removal.get(1, TimeUnit.SECONDS);
+            assertThat(directory.select("demo")).isEmpty();
+
+            release.countDown();
+            replacement.get(2, TimeUnit.SECONDS);
+            assertThat(directory.select("demo")).isEmpty();
+        } finally {
+            release.countDown();
+            threads.shutdownNow();
+            assertThat(threads.awaitTermination(2, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void observerFailuresDoNotChangeDirectoryBehavior() {
+        Instant now = Instant.parse("2030-01-01T00:00:00Z");
+        ServiceDirectory directory = new ServiceDirectory(
+                new InstanceHealthSettings(1, Duration.ofSeconds(10), Duration.ofSeconds(60)),
+                Clock.fixed(now, ZoneOffset.UTC));
+        directory.observe(new ServiceDirectory.Observer() {
+            @Override
+            public void instancesReplaced(String service, long lifecycle) {
+                throw new IllegalStateException("test-only-replaced-failure");
+            }
+
+            @Override
+            public void serviceRemoved(String service, long lifecycle) {
+                throw new IllegalStateException("test-only-removed-failure");
+            }
+
+            @Override
+            public void healthEvent(InstanceHealthEvent event) {
+                throw new IllegalStateException("test-only-health-failure");
+            }
+        });
+
+        directory.replace("demo", List.of(instance("A", 1)));
+        assertThat(directory.select("demo").orElseThrow().instanceId()).isEqualTo("A");
+
+        InstanceSelection selection = directory.selectForAttempt("demo", Set.of(), now).orElseThrow();
+        directory.recordAttempt(selection, AttemptOutcome.FAILURE);
+        assertThat(directory.instanceCount("demo", ServiceDirectory.InstanceState.EJECTED)).isEqualTo(1);
+
+        directory.remove("demo");
+        assertThat(directory.select("demo")).isEmpty();
+    }
+
+    private static final class RecordingObserver implements ServiceDirectory.Observer {
+
+        private final List<ServiceDirectory.ServiceView> replacements = new CopyOnWriteArrayList<>();
+        private final List<String> removals = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void instancesReplaced(String service, long lifecycle) {
+            replacements.add(new ServiceDirectory.ServiceView(service, lifecycle));
+        }
+
+        @Override
+        public void serviceRemoved(String service, long lifecycle) {
+            removals.add(service + ":" + lifecycle);
         }
     }
 

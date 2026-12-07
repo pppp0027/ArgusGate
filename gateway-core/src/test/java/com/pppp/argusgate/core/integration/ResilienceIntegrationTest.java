@@ -41,6 +41,7 @@ import com.pppp.argusgate.core.ratelimit.RateLimitFilter;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
@@ -205,12 +206,13 @@ class ResilienceIntegrationTest {
                 public void close() { }
             };
             var executor = new ResilientUpstreamExecutor(new HttpUpstreamInvoker(client, Duration.ofSeconds(3), new HttpHeaderPolicy()),
-                    new UpstreamTargetResolver(null), null, circuits, immediate, Duration.ofSeconds(3), clock);
+                    new UpstreamTargetResolver(null), null, circuits, immediate, Duration.ofSeconds(3), clock,
+                    System::nanoTime, new BackoffCalculator(() -> 0.5), GatewayMetrics.NOOP);
             processor = new GatewayRequestProcessor(store, List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter(),
                     new RateLimitFilter((id, p, value) -> {
                         checks.incrementAndGet();
                         return CompletableFuture.completedFuture(new RateLimitDecision(allow, allow ? 2 : 0, allow ? 0 : 1000, 1234));
-                    }, true, RateLimitFailureMode.FAIL_OPEN)), executor, new GatewayErrors(MAPPER),
+                    }, true, RateLimitFailureMode.FAIL_OPEN, GatewayMetrics.NOOP)), executor, new GatewayErrors(MAPPER),
                     new InFlightRequests(), GatewayMetrics.NOOP);
         }
 

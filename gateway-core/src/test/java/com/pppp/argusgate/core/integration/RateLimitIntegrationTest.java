@@ -33,6 +33,7 @@ import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
 import com.pppp.argusgate.core.ratelimit.RateLimitDecision;
 import com.pppp.argusgate.core.ratelimit.RateLimitFailureMode;
@@ -451,7 +452,7 @@ class RateLimitIntegrationTest {
         List<GatewayFilter> filters = new ArrayList<>(List.of(new AccessLogFilter(), new RouteFilter(),
                 new ApiKeyFilter()));
         filters.addAll(beforeRateLimit);
-        filters.add(new RateLimitFilter(checker, true, mode));
+        filters.add(new RateLimitFilter(checker, true, mode, GatewayMetrics.NOOP));
         filters.addAll(afterRateLimit);
         GatewayRequestProcessor processor = GatewayTestProcessors.create(store, filters, invoker,
                 Duration.ofSeconds(1), new GatewayErrors(MAPPER));

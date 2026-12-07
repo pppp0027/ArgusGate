@@ -17,6 +17,7 @@ import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
 import org.junit.jupiter.api.Test;
@@ -179,7 +180,7 @@ class GatewayResilienceConfigTest {
         var captured = store.current();
         List<GatewayConfigSnapshot> first = new ArrayList<>();
         List<GatewayConfigSnapshot> second = new ArrayList<>();
-        Runnable removeFirst = store.onPublish(first::add);
+        ObservationHandle removeFirst = store.onPublish(first::add);
         store.onPublish(snapshot -> { throw new IllegalStateException("test-only-listener-failure"); });
         store.onPublish(second::add);
         assertThat(first).containsExactly(captured);
@@ -198,8 +199,8 @@ class GatewayResilienceConfigTest {
         assertThat(store.current()).isSameAs(published);
         assertThat(first).hasSize(2);
         assertThat(second).hasSize(2);
-        removeFirst.run();
-        removeFirst.run();
+        removeFirst.close();
+        removeFirst.close();
         store.update(jsonCandidate(null));
         assertThat(first).hasSize(2);
         assertThat(second).containsExactly(captured, published, store.current());
