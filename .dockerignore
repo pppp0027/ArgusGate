@@ -1,0 +1,9 @@
+.git
+.gitignore
+.idea
+*.iml
+**/target
+deploy/.env
+deploy/nacos/README.md
+deploy/redis/README.md
+docs
