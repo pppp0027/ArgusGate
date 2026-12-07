@@ -10,6 +10,9 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
+import com.pppp.argusgate.core.dependency.Dependency;
+import com.pppp.argusgate.core.dependency.DependencyState;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.ConnectionFuture;
 import io.lettuce.core.RedisClient;
@@ -31,6 +34,7 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
 
     private final RedisRateLimitSettings settings;
     private final Clock clock;
+    private final DependencyStateRegistry dependencies;
     private RedisClient client;
     private StatefulRedisConnection<String, String> connection;
     private RedisAsyncCommands<String, String> commands;
@@ -38,9 +42,11 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
     private volatile boolean connected;
     private volatile Instant lastSuccess;
 
-    public LettuceScriptExecutor(RedisRateLimitSettings settings, Clock clock) {
+    public LettuceScriptExecutor(RedisRateLimitSettings settings, Clock clock,
+                                 DependencyStateRegistry dependencies) {
         this.settings = settings;
         this.clock = clock;
+        this.dependencies = dependencies;
     }
 
     @Override
@@ -74,6 +80,7 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
             commands = established.async();
             connected = true;
             lastSuccess = Instant.now(clock);
+            dependencies.update(Dependency.REDIS, DependencyState.UP, lastSuccess);
         } catch (Exception exception) {
             if (future != null) {
                 future.cancel(true);
@@ -163,6 +170,7 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
             connected = true;
             LOG.info("redis rate limit connection=UP lastSuccessfulCheck={}", lastSuccess);
         }
+        dependencies.update(Dependency.REDIS, DependencyState.UP, lastSuccess);
     }
 
     private void markFailure() {
@@ -171,6 +179,7 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
             LOG.warn("redis rate limit connection=DOWN lastSuccessfulCheck={}",
                     lastSuccess == null ? "-" : lastSuccess);
         }
+        dependencies.update(Dependency.REDIS, DependencyState.DEGRADED, lastSuccess);
     }
 
     private static boolean isCancellation(Throwable error) {
@@ -223,5 +232,6 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
             }
         }
         connected = false;
+        dependencies.update(Dependency.REDIS, DependencyState.DOWN, lastSuccess);
     }
 }

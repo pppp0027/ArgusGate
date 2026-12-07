@@ -11,6 +11,8 @@ import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
@@ -42,11 +44,25 @@ public final class GatewayTestProcessors {
     public static GatewayRequestProcessor create(GatewayConfigStore store, List<GatewayFilter> filters,
                                                   HttpUpstreamInvoker invoker, Duration responseTimeout,
                                                   GatewayErrors errors, ServiceDirectory directory) {
+        return create(store, filters, invoker, responseTimeout, errors, directory, new InFlightRequests());
+    }
+
+    public static GatewayRequestProcessor create(GatewayConfigStore store, List<GatewayFilter> filters,
+                                                  HttpUpstreamInvoker invoker, Duration responseTimeout,
+                                                  GatewayErrors errors, ServiceDirectory directory,
+                                                  InFlightRequests inFlight) {
+        return create(store, filters, invoker, responseTimeout, errors, directory, inFlight, GatewayMetrics.NOOP);
+    }
+
+    public static GatewayRequestProcessor create(GatewayConfigStore store, List<GatewayFilter> filters,
+                                                  HttpUpstreamInvoker invoker, Duration responseTimeout,
+                                                  GatewayErrors errors, ServiceDirectory directory,
+                                                  InFlightRequests inFlight, GatewayMetrics metrics) {
         CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
         store.onReconcile(circuits::reconcile);
         ResilientUpstreamExecutor executor = new ResilientUpstreamExecutor(invoker,
                 new UpstreamTargetResolver(directory), directory, circuits, NO_RETRIES,
                 responseTimeout, Clock.systemUTC());
-        return new GatewayRequestProcessor(store, filters, executor, errors);
+        return new GatewayRequestProcessor(store, filters, executor, errors, inFlight, metrics);
     }
 }

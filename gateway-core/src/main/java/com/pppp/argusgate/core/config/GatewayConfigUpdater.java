@@ -106,6 +106,7 @@ public final class GatewayConfigUpdater implements AutoCloseable {
                         if (closed) { return; }
                         lastProcessedDigest = digest;
                     }
+                    store.reportRejectedUpdate("NACOS");
                     LOG.warn("config update failed currentVersion={} sourceRevision={} reason={}",
                             store.current().version(), digest.substring(0, 12), safeReason(exception));
                     continue;
@@ -124,6 +125,7 @@ public final class GatewayConfigUpdater implements AutoCloseable {
                                 store.current().version(), digest.substring(0, 12), safeReason(exception));
                     } catch (RuntimeException exception) {
                         lastProcessedDigest = digest;
+                        store.reportRejectedUpdate("NACOS");
                         LOG.warn("config update failed currentVersion={} sourceRevision={} reason=internal",
                                 store.current().version(), digest.substring(0, 12));
                     }

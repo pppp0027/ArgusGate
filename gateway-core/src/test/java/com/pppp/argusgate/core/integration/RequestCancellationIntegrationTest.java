@@ -30,6 +30,8 @@ import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.registry.InstanceHealthSettings;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
@@ -295,7 +297,7 @@ class RequestCancellationIntegrationTest {
                     ? List.of(capture, new AccessLogFilter(), new RouteFilter())
                     : List.of(new RouteFilter());
             processor = new GatewayRequestProcessor(store, filters, executor,
-                    new GatewayErrors(new ObjectMapper()));
+                    new GatewayErrors(new ObjectMapper()), new InFlightRequests(), GatewayMetrics.NOOP);
         }
     }
 

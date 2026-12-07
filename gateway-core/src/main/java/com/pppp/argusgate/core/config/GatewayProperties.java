@@ -27,6 +27,7 @@ import org.springframework.util.unit.DataSize;
 public class GatewayProperties {
 
     private final Server server = new Server();
+    private final Lifecycle lifecycle = new Lifecycle();
     private final Upstream upstream = new Upstream();
     private final Redis redis = new Redis();
     private final InstanceHealth instanceHealth = new InstanceHealth();
@@ -41,6 +42,7 @@ public class GatewayProperties {
                 || server.maxRequestSize.toBytes() > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("argusgate.server.max-request-size must be between 1B and 2147483647B");
         }
+        lifecycle.validate();
         validateTimeout(upstream.connectTimeout, "connect-timeout");
         validateTimeout(upstream.responseTimeout, "response-timeout");
         instanceHealth.validate();
@@ -163,6 +165,7 @@ public class GatewayProperties {
     }
 
     public Server getServer() { return server; }
+    public Lifecycle getLifecycle() { return lifecycle; }
     public Upstream getUpstream() { return upstream; }
     public Redis getRedis() { return redis; }
     public InstanceHealth getInstanceHealth() { return instanceHealth; }
@@ -189,6 +192,25 @@ public class GatewayProperties {
         public void setConnectTimeout(Duration connectTimeout) { this.connectTimeout = connectTimeout; }
         public Duration getResponseTimeout() { return responseTimeout; }
         public void setResponseTimeout(Duration responseTimeout) { this.responseTimeout = responseTimeout; }
+    }
+
+    public static class Lifecycle {
+        private Duration shutdownTimeout = Duration.ofSeconds(10);
+
+        public void validate() {
+            try {
+                if (shutdownTimeout == null || shutdownTimeout.compareTo(Duration.ofSeconds(1)) < 0
+                        || shutdownTimeout.compareTo(Duration.ofSeconds(60)) > 0) {
+                    throw new IllegalArgumentException(
+                            "argusgate.lifecycle.shutdown-timeout must be between 1s and 60s");
+                }
+            } catch (ArithmeticException exception) {
+                throw new IllegalArgumentException("argusgate.lifecycle.shutdown-timeout is too large");
+            }
+        }
+
+        public Duration getShutdownTimeout() { return shutdownTimeout; }
+        public void setShutdownTimeout(Duration shutdownTimeout) { this.shutdownTimeout = shutdownTimeout; }
     }
 
     public static class Redis {

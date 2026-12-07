@@ -18,6 +18,9 @@ import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
@@ -32,12 +35,14 @@ class NettyHttpServerTest {
     void startsOnEphemeralPortAndStopsListenerAndEventLoops() throws Exception {
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
+        InFlightRequests inFlight = new InFlightRequests();
         HttpUpstreamInvoker invoker = new HttpUpstreamInvoker(HttpClient.newHttpClient(),
                 Duration.ofSeconds(1), new HttpHeaderPolicy());
         GatewayRequestProcessor service = GatewayTestProcessors.create(
                 store(), List.of(new AccessLogFilter(), new RouteFilter()), invoker, Duration.ofSeconds(1),
-                new GatewayErrors(new ObjectMapper()));
-        NettyHttpServer server = new NettyHttpServer(properties, service);
+                new GatewayErrors(new ObjectMapper()), new ServiceDirectory(), inFlight);
+        NettyHttpServer server = new NettyHttpServer(properties, service, inFlight,
+                new GatewayLifecycleState());
         server.start();
         try {
             assertThat(server.isRunning()).isTrue();
@@ -59,10 +64,12 @@ class NettyHttpServerTest {
     void stopIsSafeBeforeStartAndCanBeRepeated() {
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
+        InFlightRequests inFlight = new InFlightRequests();
         NettyHttpServer server = new NettyHttpServer(properties, GatewayTestProcessors.create(
                 store(), List.of(new AccessLogFilter(), new RouteFilter()),
                 new HttpUpstreamInvoker(HttpClient.newHttpClient(), Duration.ofSeconds(1), new HttpHeaderPolicy()),
-                Duration.ofSeconds(1), new GatewayErrors(new ObjectMapper())));
+                Duration.ofSeconds(1), new GatewayErrors(new ObjectMapper()), new ServiceDirectory(), inFlight),
+                inFlight, new GatewayLifecycleState());
         server.stop();
         assertThat(server.isRunning()).isFalse();
     }

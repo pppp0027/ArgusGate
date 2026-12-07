@@ -1,9 +1,13 @@
 package com.pppp.argusgate.core.config.nacos;
 
+import java.time.Instant;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.dependency.Dependency;
+import com.pppp.argusgate.core.dependency.DependencyState;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,6 +18,7 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
     private final NacosConfigSource source;
     private final GatewayConfigStore store;
     private final ServiceSubscriptionCoordinator subscriptions;
+    private final DependencyStateRegistry dependencies;
     private final ScheduledThreadPoolExecutor monitor;
     private volatile boolean running;
     private boolean closed;
@@ -21,10 +26,12 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
     private Runnable publicationRegistration = () -> { };
 
     public NacosGatewayRuntime(NacosConfigSource source, GatewayConfigStore store,
-                              ServiceSubscriptionCoordinator subscriptions) {
+                              ServiceSubscriptionCoordinator subscriptions,
+                              DependencyStateRegistry dependencies) {
         this.source = source;
         this.store = store;
         this.subscriptions = subscriptions;
+        this.dependencies = dependencies;
         monitor = new ScheduledThreadPoolExecutor(1, task -> {
             Thread thread = new Thread(task, "argusgate-nacos-status");
             thread.setDaemon(true);
@@ -41,6 +48,8 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
             publicationRegistration = store.onPublish(
                     snapshot -> subscriptions.reconcile(snapshot.version(), snapshot.referencedServices()));
             source.activate();
+            dependencies.update(Dependency.NACOS_CONFIG, DependencyState.UP, source.lastSuccessfulSync());
+            updateDiscoveryState(false);
             monitor.scheduleWithFixedDelay(this::checkConnectionsOnce, 0, 1, TimeUnit.SECONDS);
             running = true;
         } catch (RuntimeException exception) {
@@ -51,22 +60,48 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
 
     void checkConnectionsOnce() {
         boolean failed = false;
+        boolean configFailed = false;
         try {
             source.checkConnection();
         } catch (RuntimeException exception) {
             failed = true;
+            configFailed = true;
         }
+        updateConfigState(configFailed);
+        boolean discoveryFailed = false;
         try {
             subscriptions.checkConnection();
         } catch (RuntimeException exception) {
             failed = true;
+            discoveryFailed = true;
         }
+        updateDiscoveryState(discoveryFailed);
         if (!failed) {
             monitorFailureLogged = false;
         } else if (!monitorFailureLogged) {
             monitorFailureLogged = true;
             LOG.warn("nacos status check failed; monitor remains active");
         }
+    }
+
+    private void updateConfigState(boolean checkFailed) {
+        Boolean connected = checkFailed ? Boolean.FALSE : source.connected();
+        DependencyState state = Boolean.TRUE.equals(connected) ? DependencyState.UP : DependencyState.DEGRADED;
+        dependencies.update(Dependency.NACOS_CONFIG, state, source.lastSuccessfulSync());
+    }
+
+    private void updateDiscoveryState(boolean checkFailed) {
+        Boolean connected = checkFailed ? Boolean.FALSE : subscriptions.connected();
+        Instant lastSuccess = subscriptions.lastSuccessfulSync();
+        DependencyState state;
+        if (Boolean.TRUE.equals(connected)) {
+            state = DependencyState.UP;
+        } else if (lastSuccess == null) {
+            state = DependencyState.DOWN;
+        } else {
+            state = DependencyState.DEGRADED;
+        }
+        dependencies.update(Dependency.NACOS_DISCOVERY, state, lastSuccess);
     }
 
     @Override public void stop() { close(); }

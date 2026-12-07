@@ -22,6 +22,9 @@ import java.util.concurrent.Executors;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayProperties;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
@@ -88,9 +91,11 @@ class HttpForwardingIntegrationTest {
                 key("test-disabled", "test-only-disabled-key", ApiKey.Status.DISABLED, null, "demo"),
                 key("test-expired", "test-only-expired-key", ApiKey.Status.ACTIVE,
                         java.time.Instant.EPOCH, "demo"))), Clock.systemUTC());
+        InFlightRequests inFlight = new InFlightRequests();
         gateway = new NettyHttpServer(properties, GatewayTestProcessors.create(store,
                 List.of(new AccessLogFilter(), new RouteFilter(), new ApiKeyFilter()), invoker,
-                properties.getUpstream().getResponseTimeout(), new GatewayErrors(MAPPER)));
+                properties.getUpstream().getResponseTimeout(), new GatewayErrors(MAPPER),
+                new ServiceDirectory(), inFlight), inFlight, new GatewayLifecycleState());
         gateway.start();
         gatewayPort = gateway.port();
         client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)

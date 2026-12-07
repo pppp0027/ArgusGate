@@ -1,0 +1,102 @@
+package com.pppp.argusgate.core.management;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.Map;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.server.NettyHttpServer;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalManagementPort;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Boots the real application with the business listener on an ephemeral port and the management
+ * plane on a separate ephemeral loopback port. Nothing here depends on fixed external ports.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT, properties = {
+        "server.port=-1",
+        "management.server.port=0",
+        "management.server.address=127.0.0.1",
+        "argusgate.server.port=0",
+        "argusgate.api-keys[0].key-id=local-demo",
+        "argusgate.api-keys[0].owner=local",
+        "argusgate.api-keys[0].key-hash=84a3441a2ab0ae44267ee4a2d80df899b645f71fec8b5d50547946fa820946cc",
+        "argusgate.api-keys[0].status=ACTIVE",
+        "argusgate.api-keys[0].allowed-routes[0]=demo-http"
+})
+class ManagementEndpointIntegrationTest {
+
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @LocalManagementPort
+    private int managementPort;
+
+    @Autowired
+    private NettyHttpServer nettyServer;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    void managementPlaneExposesOnlyHealthPrometheusAndConfigSnapshot() throws Exception {
+        HttpResponse<String> health = get(managementPort, "/actuator/health");
+        assertThat(health.statusCode()).isEqualTo(200);
+        assertThat(health.body()).contains("\"status\":\"UP\"", "\"argusgateLiveness\"",
+                "\"argusgateReadiness\"");
+        assertThat(get(managementPort, "/actuator/health/liveness").statusCode()).isEqualTo(200);
+        assertThat(get(managementPort, "/actuator/health/readiness").body()).contains("\"status\":\"UP\"");
+
+        // A business request creates the request counter/timer series the scrape must expose.
+        assertThat(get(nettyServer.port(), "/not-a-route").statusCode()).isEqualTo(404);
+        HttpResponse<String> prometheus = get(managementPort, "/actuator/prometheus");
+        assertThat(prometheus.statusCode()).isEqualTo(200);
+        assertThat(prometheus.headers().firstValue("Content-Type").orElse("")).startsWith("text/plain");
+        assertThat(prometheus.body())
+                .contains("argusgate_http_requests_total")
+                .contains("argusgate_http_request_duration_seconds_bucket")
+                .contains("argusgate_config_version")
+                .contains("argusgate_dependency_state")
+                .contains("route=\"unmatched\"");
+
+        HttpResponse<String> snapshot = get(managementPort, "/actuator/configsnapshot");
+        assertThat(snapshot.statusCode()).isEqualTo(200);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> body = objectMapper.readValue(snapshot.body(), Map.class);
+        assertThat(body).containsEntry("configVersion", 1).containsEntry("source", "STATIC")
+                .containsEntry("routeCount", 1).containsEntry("apiKeyCount", 1);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> route = ((java.util.List<Map<String, Object>>) body.get("routes")).get(0);
+        assertThat(route).containsEntry("routeId", "demo-http").containsEntry("targetKind", "STATIC");
+        assertThat(snapshot.body()).doesNotContain("localhost:8082", "keyHash", "owner").doesNotContain("84a3441a");
+
+        for (String sensitive : new String[]{"env", "beans", "metrics", "loggers", "threaddump",
+                "heapdump", "caches", "mappings", "configprops"}) {
+            assertThat(get(managementPort, "/actuator/" + sensitive).statusCode())
+                    .as("exposed sensitive endpoint %s", sensitive).isEqualTo(404);
+        }
+    }
+
+    @Test
+    void businessAndManagementPlanesAreIsolated() throws Exception {
+        assertThat(managementPort).isNotEqualTo(nettyServer.port());
+
+        HttpResponse<String> actuatorOnBusiness = get(nettyServer.port(), "/actuator/health");
+        assertThat(actuatorOnBusiness.statusCode()).isEqualTo(404);
+        assertThat(actuatorOnBusiness.body()).doesNotContain("\"status\":\"UP\"");
+
+        HttpResponse<String> routeOnManagement = get(managementPort, "/api/demo/echo");
+        assertThat(routeOnManagement.statusCode()).isEqualTo(404);
+    }
+
+    private HttpResponse<String> get(int port, String path) throws IOException, InterruptedException {
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+}

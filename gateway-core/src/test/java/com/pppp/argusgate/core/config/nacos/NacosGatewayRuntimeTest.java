@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Set;
 
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
@@ -28,7 +29,8 @@ class NacosGatewayRuntimeTest {
         ServiceSubscriptionCoordinator subscriptions = mock(ServiceSubscriptionCoordinator.class);
         GatewayConfigStore store = new GatewayConfigStore(
                 candidate("first", "lb://demo-provider"), Clock.systemUTC(), true, null);
-        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions);
+        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions,
+                new DependencyStateRegistry());
         try {
             runtime.start();
             runtime.start();
@@ -55,7 +57,8 @@ class NacosGatewayRuntimeTest {
         GatewayConfigStore store = new GatewayConfigStore(
                 candidate("first", "lb://demo-provider"), Clock.systemUTC(), true, null);
         doThrow(new IllegalStateException("test-only-monitor-failure")).when(source).checkConnection();
-        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions);
+        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions,
+                new DependencyStateRegistry());
         try {
             runtime.checkConnectionsOnce();
             runtime.checkConnectionsOnce();

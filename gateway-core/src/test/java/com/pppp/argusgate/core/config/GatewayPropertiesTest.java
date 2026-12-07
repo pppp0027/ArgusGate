@@ -64,9 +64,20 @@ class GatewayPropertiesTest {
             "argusgate.routes[0].strip-prefix=2",
             "argusgate.upstream.connect-timeout=0s", "argusgate.upstream.response-timeout=-1s",
             "argusgate.upstream.response-timeout=1ns", "argusgate.server.max-request-size=0B",
-            "argusgate.server.max-request-size=3GB", "argusgate.server.port=65536"})
+            "argusgate.server.max-request-size=3GB", "argusgate.server.port=65536",
+            "argusgate.lifecycle.shutdown-timeout=500ms", "argusgate.lifecycle.shutdown-timeout=61s",
+            "argusgate.lifecycle.shutdown-timeout=forever"})
     void invalidConfigurationFailsContextStartup(String property) {
         runner.withPropertyValues(property).run(context -> assertThat(context).hasFailed());
+    }
+
+    @Test
+    void bindsBoundedShutdownTimeout() {
+        runner.withPropertyValues("argusgate.lifecycle.shutdown-timeout=15s").run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(GatewayProperties.class).getLifecycle().getShutdownTimeout())
+                    .isEqualTo(Duration.ofSeconds(15));
+        });
     }
 
     @Test
