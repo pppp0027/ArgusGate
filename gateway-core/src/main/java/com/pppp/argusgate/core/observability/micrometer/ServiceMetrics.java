@@ -17,10 +17,12 @@ import static com.pppp.argusgate.core.observability.MetricsContract.SERVICE_INST
 
 /**
  * Service-instance gauges and health counters driven by lifecycle-tagged directory events.
- * Placeholders for configured services that have not synced yet are reconciled from published
- * config snapshots; directory-backed gauges remain owned by directory lifecycles. Removed
- * services keep a tombstone so a late replacement notification for the old lifecycle cannot
- * re-create a gauge or delete a newer lifecycle's gauge.
+ * Each entry keeps two independently written states: {@code lifecycle}/{@code removed} are the
+ * directory lifecycle and its tombstone, while the registered meter pair expresses placeholder
+ * or real gauge presence. Config reconciliation only creates or removes the meter pair and never
+ * mutates the lifecycle tombstone; directory notifications never delete a placeholder restored
+ * over an already-tombstoned lifecycle. A new lifecycle takes over the same meter pair, and a
+ * tombstone only rejects late notifications for retired lifecycles.
  */
 final class ServiceMetrics implements ServiceDirectory.Observer {
 
@@ -42,9 +44,9 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
     }
 
     /**
-     * Reconciles placeholders with the services referenced by the published config. Only
-     * placeholder entries are touched here: services that already have a directory lifecycle keep
-     * their gauges until the directory removal notification retires them.
+     * Reconciles placeholders with the services referenced by the published config. Only the
+     * meter pair is touched here: a service with a live directory lifecycle keeps its real
+     * gauges, while a tombstoned service regains a zero-valued placeholder.
      */
     void configuredServicesChanged(Set<String> services) {
         if (closed.getAsBoolean()) {
@@ -60,7 +62,7 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
         }
     }
 
-    /** Registers a zero-valued gauge for a configured service that has not synced yet. */
+    /** Registers the gauge pair for a configured service and leaves a live lifecycle untouched. */
     void ensurePlaceholder(String service) {
         if (closed.getAsBoolean()) {
             return;
@@ -70,10 +72,8 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
                 if (closed.getAsBoolean()) {
                     return current;
                 }
-                Meters next = current == null ? new Meters(NO_LIFECYCLE, false) : current;
-                if (next.lifecycle == NO_LIFECYCLE || !next.removed) {
-                    next.ensure(registry, directory, name);
-                }
+                Meters next = current == null ? new Meters() : current;
+                next.ensure(registry, directory, name);
                 return next;
             });
         } catch (RuntimeException ignored) {
@@ -81,14 +81,19 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
         }
     }
 
+    /**
+     * Removes the placeholder when the service is no longer configured. A live directory
+     * lifecycle keeps its gauge pair; a tombstoned entry loses its meters but stays as a
+     * tombstone, and a never-synced entry is dropped entirely.
+     */
     private void removePlaceholder(String service) {
         try {
             meters.compute(service, (name, current) -> {
-                if (closed.getAsBoolean() || current == null || current.lifecycle != NO_LIFECYCLE) {
+                if (closed.getAsBoolean() || current == null || current.liveDirectory()) {
                     return current;
                 }
                 current.remove(registry);
-                return null;
+                return current.lifecycle == NO_LIFECYCLE ? null : current;
             });
         } catch (RuntimeException ignored) {
             // Best-effort telemetry.
@@ -105,18 +110,15 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
                 if (closed.getAsBoolean()) {
                     return current;
                 }
-                Meters next = current == null ? new Meters(NO_LIFECYCLE, false) : current;
+                Meters next = current == null ? new Meters() : current;
                 if (lifecycle < next.lifecycle) {
                     return next;
                 }
-                if (lifecycle == next.lifecycle) {
-                    if (next.removed) {
-                        return next;
-                    }
-                } else {
-                    next.lifecycle = lifecycle;
-                    next.removed = false;
+                if (lifecycle == next.lifecycle && next.removed) {
+                    return next;
                 }
+                next.lifecycle = lifecycle;
+                next.removed = false;
                 next.ensure(registry, directory, name);
                 return next;
             });
@@ -135,18 +137,18 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
                 if (closed.getAsBoolean()) {
                     return current;
                 }
-                if (current == null) {
-                    return new Meters(lifecycle, true);
+                Meters next = current == null ? new Meters() : current;
+                if (lifecycle < next.lifecycle) {
+                    return next;
                 }
-                if (lifecycle < current.lifecycle) {
-                    return current;
+                if (lifecycle == next.lifecycle && next.removed) {
+                    // Duplicate or late removal: a placeholder restored after the tombstone stays.
+                    return next;
                 }
-                current.remove(registry);
-                if (lifecycle > current.lifecycle) {
-                    current.lifecycle = lifecycle;
-                }
-                current.removed = true;
-                return current;
+                next.lifecycle = lifecycle;
+                next.removed = true;
+                next.remove(registry);
+                return next;
             });
         } catch (RuntimeException ignored) {
             // Best-effort telemetry.
@@ -170,14 +172,15 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
 
     private static final class Meters {
 
+        /** Last observed directory lifecycle; {@link #NO_LIFECYCLE} means the service never synced. */
         private long lifecycle;
+        /** Set once that lifecycle was removed; only directory notifications write this tombstone. */
         private boolean removed;
         private Meter availableMeter;
         private Meter ejectedMeter;
 
-        private Meters(long lifecycle, boolean removed) {
-            this.lifecycle = lifecycle;
-            this.removed = removed;
+        private boolean liveDirectory() {
+            return lifecycle != NO_LIFECYCLE && !removed;
         }
 
         private void ensure(MeterRegistry registry, ServiceDirectory directory, String service) {
