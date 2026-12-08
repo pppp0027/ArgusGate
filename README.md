@@ -102,7 +102,9 @@ liveness 只反映进程和 Netty 生命周期；Nacos、Redis 或下游运行�
 
 ### 完整 Compose 环境
 
-`deploy/docker-compose.yml` 提供 gateway、两个 demo、Nacos、Redis 和 Prometheus 的本地完整环境，全部宿主机端口绑定 `127.0.0.1`，固定镜像版本，密码与 Key 哈希通过未提交的 `deploy/.env` 注入。启动顺序、Nacos 配置发布、验证入口、停止与数据卷清理见 [本地 Compose 环境](deploy/README.md)。该环境只用于开发与演练，不具备生产所需的 TLS、鉴权、高可用、备份和审计能力。任务 008 的真实 Compose 演练需要用户当次明确批准；在批准并实际执行前，部署文件只经过静态校验，不能宣称已经完成容器、配置发布或实例注册演练。
+`deploy/docker-compose.yml` 提供 gateway、两个 demo、Nacos、Redis 和 Prometheus 的本地完整环境，全部宿主机端口绑定 `127.0.0.1`，固定镜像版本，密码与 Key 哈希通过未提交的 `deploy/.env` 注入。启动顺序、Nacos 配置发布、验证入口、停止与数据卷清理见 [本地 Compose 环境](deploy/README.md)。该环境只用于开发与演练，不具备生产所需的 TLS、鉴权、高可用、备份和审计能力。
+
+任务 008 §12 的九项真实 Compose 演练已于 2026-12-08 实际执行：完成镜像构建、6 个容器启动、健康检查、Prometheus 抓取、正常请求、限流/熔断、配置热更新、实例停止、优雅关闭与清理恢复，脱敏记录见 [故障演练](docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练的源码快照为 `d8c9b68`，不含随后合并的 008.2.2 实现；演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有 10 个容器，因此结论只覆盖功能与语义，不作为性能或可复现构建结论。再次执行涉及容器和配置写操作的演练仍应先取得明确批准。
 
 ### 超时、重试、熔断与实例健康
 

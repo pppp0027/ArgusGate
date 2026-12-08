@@ -6,6 +6,8 @@
 
 **任务 007.1 已于 2026-12-06 完成真实 Nacos 3.3.0、Redis 8.12.0 与本地双 `demo-provider` 实例的手动故障演练，全部 10 项必检证据已归档至文末“任务 007.1 真实故障演练记录（2026-12-06）”，任务 007 可关闭。**
 
+任务 008 §12 的九项真实 Compose 演练已于 2026-12-08 完成，记录见文末；该次演练的源码快照为 `d8c9b68`，不含随后合并的 008.2.2 实现，版本关系与可复现性边界见对应章节。
+
 第 1～6 节继续保留为可复现的操作步骤与预期观察，不与实际结果混写；自动化测试不替代真实环境演练。文末按时间顺序保留 2026-12-06 首轮受阻尝试（801 项）与后续优化自动化验收（824 项）的历史记录，不改写历史；本轮演练未直接覆盖的高并发竞态、慢响应 `504` 与请求取消边界，继续明确标注由确定性自动化测试证明。
 
 ## 1. 准备本地服务与安全证据目录
@@ -220,13 +222,13 @@ argusgate_request -i http://127.0.0.1:8080/api/demo/echo/no-instances
 | 静态目标熔断、半开恢复 | 待执行 | 失败请求数、CIRCUIT_OPEN、Retry-After、转换日志 |
 | POST 不重试 | 待执行 | 失败响应与 upstreamAttempts=1 |
 | 正常全部下线 | 待执行 | SERVICE_UNAVAILABLE、0 次尝试、不计熔断 |
-| 自动化验收 | `mvn test` 全模块通过：801 项，0 失败/错误/跳过；`git diff --check` 通过；已运行 `git status --short` | 变更仍在工作区，未提交 Git；自动化不依赖真实外部服务 |
+| 自动化验收 | `mvn test` 全模块通过：801 项，0 失败/错误/跳过；`git diff --check` 通过；已运行 `git status --short` | 变更已提交并合并于 `c98b852`（PR #9）；自动化不依赖真实外部服务 |
 
 未完成原因：旧 Nacos 配置发布 API 返回 HTTP 404；v3 配置发布与实例注册的写操作被权限检查拦截，需用户明确批准后才能继续，未绕过限制。已确认 Docker 可用，不能把接口或审批阻塞描述成 Docker 不可用。尚未证明的请求分布、真实故障恢复与双实例演练均保持待执行；并发、取消与迟到结果边界已有确定性自动化测试，但不能将其写成手动结果。
 
 ### 后续代码优化的自动化验收（2026-12-06）
 
-优化请求取消竞争、配置校验与发布协调后，重新执行 `mvn test`：全模块共 824 项测试，0 失败、0 错误、0 跳过。新增回归覆盖取消与结算顺序、YAML 启动错误脱敏、profile 和平铺配置校验，以及慢观察者和熔断日志的锁隔离。`git diff --check` 通过，已检查 `git status --short`；变更未提交。
+优化请求取消竞争、配置校验与发布协调后，重新执行 `mvn test`：全模块共 824 项测试，0 失败、0 错误、0 跳过。新增回归覆盖取消与结算顺序、YAML 启动错误脱敏、profile 和平铺配置校验，以及慢观察者和熔断日志的锁隔离。`git diff --check` 通过，已检查 `git status --short`；变更已提交并合并于 `c98b852`（PR #9）。
 
 本次仅执行自动化验证，未重新启动真实 Nacos、Redis 和双实例，也未进行配置发布或请求采样。上表的手动演练项目仍待执行；先前的 801 项记录保留为历史结果。
 
@@ -300,16 +302,17 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 
 - 宿主机：腾讯云 OpenCloudOS 9.4，4 vCPU / 3.6 GiB 内存 / 4 GiB swap，Docker 29.6.1、Compose v5.3.0。
 - 演练窗口：2026-12-08 13:20–13:23（CST）；窗口内停止宿主机原有 10 个 Docker 容器，结束后按预演练清单全部恢复；sshd、tailscale、面板等非 Docker 服务未动。
-- 源码：工作区 HEAD `d8c9b68`（无未提交改动）打包传输到服务器 `/opt/argusgate/src`；私有仓库且服务器无 GitHub 凭据，未在服务器 clone。
+- 源码：工作区快照 `d8c9b68`（无未提交改动）打包传输到服务器 `/opt/argusgate/src`。该提交只新增 008.2.2 任务文档，不包含 008.2.2 的 ServiceMetrics 状态机实现（`2c7566a`，合并于 `d8be6848`）。2026-12-08 复核服务器源码：`ServiceMetrics.java`、`StateMetrics.java` 与 `docs/architecture.md` 的哈希均与 `d8c9b68` 一致、与 `d8be6848` 不一致，因此本轮证据对应 008.2.2 实现前的代码线；私有仓库且服务器无 GitHub 凭据，未在服务器 clone。
 - 部署文件：仓库 `deploy/docker-compose.yml` 原样使用；宿主机适配写在 `/opt/argusgate/compose.override.yml`，未改仓库文件：
   - gateway 业务口映射 `127.0.0.1:18090:8080`（宿主机 8080 被既有 nginx 占用）；
   - 去掉 Redis 宿主机端口映射（6379 被既有 Redis 占用），网关走 Compose 内网；
   - 内存上限 Nacos 1 GiB、gateway 768 MiB、每个 demo 448 MiB、Prometheus 384 MiB；
   - 所有发布端口仅绑 `127.0.0.1`。
 - 镜像：`argusgate/gateway-core:0.1.0-SNAPSHOT`（577 MB）、`argusgate/demo-provider:0.1.0-SNAPSHOT`（526 MB）、`nacos/nacos-server:v3.3.0`、`redis:8.12.0-alpine`、`prom/prometheus:v3.1.0`。
-- 构建环境适配：BuildKit 内 Maven 从 Maven Central 下载 `surefire-shared-utils-3.5.6.jar` 时连接挂起约 57 分钟；终止后在服务器源码副本增加 `.mvn/settings.xml` 与 `.mvn/maven.config` 指向腾讯云 Maven 镜像后构建成功。仓库 Dockerfile/pom 未改，最终镜像不包含这些文件。
+- 构建环境适配：BuildKit 内 Maven 从 Maven Central 下载 `surefire-shared-utils-3.5.6.jar` 时连接挂起约 57 分钟；终止后在服务器源码副本增加 `.mvn/settings.xml` 与 `.mvn/maven.config` 指向腾讯云 Maven 镜像后构建成功。仓库 Dockerfile/pom 未改，最终镜像不包含这些文件。该适配只用于本次受限网络环境，构建耗时也不属于仓库可复现构建时间。
 - Nacos 3.3.0 首次管理员初始化通过控制台 API 完成；初始化响应回显了初始密码，已当场轮换为新随机值并仅保存在服务器 `deploy/.env`（600）。本记录不含凭据、API Key 明文或可用哈希。
 - 与任务 008 §12「本地演练」的差异：本次在共享云主机上执行同一份 Compose 演练，并设置有内存上限；结论只覆盖功能与语义，不作为性能结论。
+- 证据可复现性：服务器侧 Maven 镜像、Compose override、内存上限和临时停止原有 10 个容器都属于本次环境适配；构建耗时、热更新时延、关闭时序、`request_duration_seconds_sum` 和日志条数速率等均为单次观测，不得引用为延迟、吞吐或可复现构建结论。
 
 **九项实测**
 
@@ -325,6 +328,8 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 | 8 优雅关闭 | 关闭期间 readiness 轮询：`200 UP` → `503 DOWN`，`reason=shutting_down`、`phase=stopped`，随后端口不再接受连接；容器 `exited`、退出码 143（SIGTERM 语义），`18090`/`18081` 已释放。gateway 关闭日志同样出现 Nacos 客户端 logback 日志目录缺失的 ERROR；readiness 先行转 DOWN，未发现资源未释放或超时。 |
 | 9 清理与恢复 | `compose down -v` 删除 6 个容器、项目网络和 2 个项目卷，未残留 `argusgate` 容器/网络/卷；演练前宿主机无本地命名卷。按预演练清单恢复原有 10 个容器：MySQL、pgvector、Redis healthy；nginx 80 返回 302，管理端 8081/8082 返回 200，业务 API 9999 返回 401（鉴权要求，符合原行为），group-buy 8091 与 gbm-nginx 8083 正常响应。宿主机 SSH、tailscale、面板与 actions-runner 未受影响。 |
 
+表中的 `request_duration_seconds_sum`、热更新约 2 秒等时间数字只用于证明指标或配置版本发生变化，是共享宿主机上的单次观测，不是延迟或吞吐结论。
+
 **关键脱敏日志摘录**（容器日志时间戳为 UTC）
 
 ```text
@@ -337,8 +342,8 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 
 **限制、未覆盖与后续**
 
-- 本轮只执行任务 008 §12 的九项；未重复任务 007.1 已覆盖的被动健康摘除、半开恢复，也未做 Nacos/Redis 运行期断连演练和压测。
-- 共享宿主机内存紧张（演练窗口内原有容器全部停止），所有服务带内存上限并可能使用 swap；本轮延迟与吞吐数据不具备性能参考价值。
+- 本轮只执行任务 008 §12 的九项；未重复任务 007.1 已覆盖的被动健康摘除、半开恢复，也未做 Nacos/Redis 运行期断连演练和压测。源码基线不含 008.2.2 实现；008.2.2 的 ServiceMetrics 状态机由自动化测试覆盖，不能引用本记录作为其真实容器证据。
+- 共享宿主机内存紧张（演练窗口内原有容器全部停止），所有服务带内存上限并可能使用 swap；本轮延迟与吞吐数据不具备性能参考价值，不得引用为性能结论。
 - 构建使用了服务器侧 Maven 镜像适配与源码传输，不属于仓库可复现构建的一部分；后续在受限网络重建时应记录同样的适配或改用自有制品仓库。
 - 观察到 gateway/demo 关闭时 Nacos 客户端 logback 对 `/home/argusgate/logs/nacos/*.log` 与 `/home/demo/logs/nacos/*.log` 报 `FileNotFoundException`。未影响 readiness 转换、注销、退出码和端口释放，但会产生关闭期 ERROR 日志。已修复：两个应用入口在 Spring 启动前设置 `nacos.logging.default.config.enabled=false`，Nacos 默认文件日志配置不再加载；`NacosDefaultLoggingTest` 覆盖该行为，已于同日重跑复核，见下节。
 - 证据文件保存在服务器 `/opt/argusgate/evidence/`（脱敏输出），未提交到仓库；含哈希的临时配置已删除。
@@ -349,13 +354,13 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 
 - 复核上一轮遗留的关闭期 Nacos logback `FileNotFoundException`：两个应用入口在 `SpringApplication.run` 前设置 `nacos.logging.default.config.enabled=false`，使 Nacos 不再加载默认 `nacos-logback14.xml` 文件 appender。
 - 重跑中发现独立部署缺陷：镜像使用 `useradd --no-create-home`，容器内 `HOME=/home/argusgate` 或 `/home/demo` 不存在，Nacos naming 缓存无法建目录，gateway 日志约每 100 ms 报一次 `failed to create cache`（约 1 分钟 612 条 ERROR）。两个 Dockerfile 改为 `--create-home`，并补充 `DeploymentFilesTest` 契约断言。
-- 本次仓库改动：两个 `*Application.java`、两个 `NacosDefaultLoggingTest`、两个 Dockerfile、`DeploymentFilesTest`。未提交 Git。
+- 本次仓库改动：两个 `*Application.java`、两个 `NacosDefaultLoggingTest`、两个 Dockerfile、`DeploymentFilesTest`；连同下节日志脱敏改动，已提交为 `17a18a0` 并合并于 `2fa4eca`（PR #16）。
 
 **环境与边界**
 
 - 宿主机同上一轮：腾讯云 OpenCloudOS 9.4，4 vCPU / 3.6 GiB / 4 GiB swap，Docker 29.6.1、Compose v5.3.0。
 - 演练窗口：2026-12-08 13:41–13:51（CST）；窗口内停止原有 10 个 Docker 容器，结束后全部恢复；非 Docker 服务未动。
-- 服务器源码 `/opt/argusgate/src` 同步了上述改动；仍保留服务器侧 Maven 镜像适配 `.mvn`（不属于仓库可复现构建）。
+- 服务器源码 `/opt/argusgate/src` 仍以 `d8c9b68` 快照为基线，仅同步了本轮 logback/Dockerfile 改动，未包含 `d8be6848` 的 008.2.2 实现；仍保留服务器侧 Maven 镜像适配 `.mvn`（不属于仓库可复现构建）。
 - 镜像：`argusgate/gateway-core:0.1.0-SNAPSHOT`（`sha256:0f2808eced08...`，577 MB）、`argusgate/demo-provider:0.1.0-SNAPSHOT`（`sha256:7fdc5ba7c68c...`，526 MB）；Nacos/Redis/Prometheus 版本同上一轮。
 - Nacos 首次管理员初始化通过控制台 API 完成，使用 `.env` 中既有密码，登录验证成功；本记录不含凭据、API Key 明文或可用哈希。
 
@@ -363,7 +368,7 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 
 | 项 | 结果 |
 |---|---|
-| 1 构建 | 两个镜像重建成功，`BUILD SUCCESS`；Maven 依赖层缓存命中，约 1 分钟。 |
+| 1 构建 | 两个镜像重建成功，`BUILD SUCCESS`；Maven 依赖层缓存命中，构建耗时约 1 分钟为单次观测，不作为可复现构建结论。 |
 | 2 启动 | 6 个容器全部 healthy：Nacos、Redis、两个 demo、gateway、Prometheus；gateway 容器健康检查通过。 |
 | 3 健康/抓取 | `/actuator/health`、`/actuator/health/liveness`、`/actuator/health/readiness` 均 `UP`；readiness 显示 `configVersion=1`，`nacos_config`、`nacos_discovery`、`redis` 三项 `up`；`/actuator/configsnapshot` 返回 `source=NACOS`、3 条路由；Prometheus target `gateway-core:18081` 为 `up`。 |
 | 4 正常请求 | 11 次 GET `/api/demo/echo/...` 全部 `200`；`argusgate_http_requests_total` 与 `argusgate_http_upstream_attempts_total{result="success"}` 各 +11，`request_duration_seconds_sum` +0.159991287s；访问日志显示 `172.28.0.21:8082` 与 `172.28.0.22:8082` 都被选中。 |
@@ -372,6 +377,8 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 | 7 停 demo | `demo-provider-b` 优雅停止，退出码 143；`service_instances{state="available"}` 2→1；随后 6 次 GET 全部 `200`，访问日志只出现 `172.28.0.21:8082`；readiness 保持 `UP`（configVersion=2）。demo 关闭日志中 logback 文件错误 0 条，Nacos naming 缓存错误 0 条。 |
 | 8 优雅关闭 | gateway 退出码 143，`18081`/`18090` 端口释放；关闭日志中 logback `FileNotFoundException`/父目录创建错误 0 条，Nacos naming 缓存错误 0 条。停止前 readiness 为 `UP`；本次无在途请求，管理端口在 1 秒内停止接受连接，0.5 秒轮询只捕获 `200`→连接失败，未捕获 `503 reason=shutting_down` 的瞬时窗口；该语义由上一轮记录和自动化测试覆盖。 |
 | 9 清理与恢复 | `compose down -v` 后本项目容器/网络/卷均为 0；按清单恢复原有 10 个容器，运行集合与演练前一致（`set_match=yes`）；HTTP 复核：80=302、8081=200、8082=200、9999=401、8091=302、8083=200；MySQL/Redis/pgvector healthy。 |
+
+表中的构建耗时和 `request_duration_seconds_sum` 只用于证明构建与指标更新，是共享宿主机上的单次观测，不是延迟、吞吐或可复现构建结论。
 
 **修复复核**
 
@@ -382,10 +389,10 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 **限制与证据**
 
 - 本地全量 `mvn test`：演练时 932 项通过；日志脱敏修复新增 3 项后 935 项通过，0 失败、0 错误、0 跳过；`git diff --check` 通过。
-- 仍是共享云主机、内存上限与 swap 环境；本轮延迟和吞吐数据不具备性能参考价值。
+- 仍是共享云主机、内存上限与 swap 环境；本轮延迟和吞吐数据不具备性能参考价值，不得引用为性能结论。
 - 服务器 `/opt/argusgate/src` 保留服务器侧 Maven 镜像适配，不属于仓库可复现构建。
 - 证据保存在服务器 `/opt/argusgate/evidence/rerun-20261208/`（已脱敏）；含哈希的临时配置和初始化响应已删除。
-- 未提交 Git。
+- 本记录对应的代码改动已提交为 `17a18a0`，合并于 `2fa4eca`（PR #16）。
 
 ## 任务 008 日志脱敏真实容器验证（2026-12-08）
 
@@ -398,7 +405,7 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 **环境与发布**
 
 - 宿主机同前：腾讯云 OpenCloudOS 9.4，4 vCPU / 3.6 GiB / 4 GiB swap；演练窗口 2026-12-08 14:07–14:24（CST），窗口内停止原有 10 个 Docker 容器，结束后全部恢复。
-- 新镜像由服务器 `/opt/argusgate/src` 构建（`package -DskipTests`）：gateway `sha256:1adaeb647abc...`，demo `sha256:5ac572ddd233...`；改动前源码备份在 `/opt/argusgate/backup-redaction-20261208/`。
+- 新镜像由服务器 `/opt/argusgate/src` 构建（`package -DskipTests`）：gateway `sha256:1adaeb647abc...`，demo `sha256:5ac572ddd233...`；源码基线同前两轮（`d8c9b68` + 已同步的 logback/Dockerfile 修复），本轮仅叠加日志脱敏改动，仍未包含 008.2.2 实现；改动前源码备份在 `/opt/argusgate/backup-redaction-20261208/`。
 - Nacos 3.3.0 管理员初始化和登录走根路径 `/v3/auth/user/admin`、`/v3/auth/user/login`，配置发布走 `POST /v3/console/cs/config`，均为 form-urlencoded；发布 `argusgate-gateway.json` / `ARGUSGATE` / `public`，回读内容长度 1507、md5 `1eba5a15d34fde03bbabbffcd968e629`。本记录不包含凭据、API Key 明文或可用哈希。
 - 6 个容器启动后均为 healthy；gateway readiness 为 `UP`，`configVersion=1`，`nacos_config`、`nacos_discovery`、`redis` 三项为 `up`；正常请求 `GET /api/demo/echo/redaction-1` 返回 `200`，访问日志字段完整。
 
@@ -424,5 +431,5 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 - 本轮是日志脱敏专项复测，不是任务 008 §12 九项完整复验；未重复限流、熔断、热更新和故障切换项目，只做了启动健康检查、正常请求和关闭期失败路径。
 - 脱敏是模式匹配，已验证本次观察到的 Nacos 消息和异常文本；未来新增第三方日志格式仍需补测试。`Client-RequestToken` 当前按关联标识保留，若后续它承载凭据，需要重新定义字段边界。
 - 演练中因 Nacos 管理员初始化请求格式不符，清理并重建了本项目演练栈的 Nacos 数据卷；只影响临时 Compose 栈，未触碰原有容器和数据卷。
-- 共享云主机、内存上限与 swap 环境下，时延和吞吐数据不具备性能参考价值。
-- 本地 `mvn test`：935 项通过，0 失败、0 错误、0 跳过；`git diff --check` 通过。证据保存在服务器 `/opt/argusgate/evidence/redaction-20261208/`（已脱敏），未提交 Git。
+- 共享云主机、内存上限与 swap 环境下，本轮未做性能采样；任何时延或吞吐数据都不具备性能参考价值。
+- 本地 `mvn test`：935 项通过，0 失败、0 错误、0 跳过；`git diff --check` 通过。证据保存在服务器 `/opt/argusgate/evidence/redaction-20261208/`（已脱敏）；对应代码与文档改动已提交为 `17a18a0`，合并于 `2fa4eca`（PR #16）。
