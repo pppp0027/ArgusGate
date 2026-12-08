@@ -181,7 +181,11 @@ class MicrometerGatewayMetricsTest {
                 .tag("event", "connection_restored").counter().count()).isEqualTo(1.0);
 
         directory.remove("demo-provider");
-        assertThat(registry.find("argusgate.service.instances").gauges()).isEmpty();
+        // The service is still referenced by the published config, so its gauge pair remains as
+        // a zero-valued placeholder after the directory lifecycle is tombstoned.
+        assertThat(registry.find("argusgate.service.instances").gauges()).hasSize(2);
+        assertThat(gauge("argusgate.service.instances", "service", "demo-provider", "state", "available"))
+                .isZero();
         metrics.close();
     }
 
