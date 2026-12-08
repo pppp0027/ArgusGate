@@ -433,3 +433,43 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 - 演练中因 Nacos 管理员初始化请求格式不符，清理并重建了本项目演练栈的 Nacos 数据卷；只影响临时 Compose 栈，未触碰原有容器和数据卷。
 - 共享云主机、内存上限与 swap 环境下，本轮未做性能采样；任何时延或吞吐数据都不具备性能参考价值。
 - 本地 `mvn test`：935 项通过，0 失败、0 错误、0 跳过；`git diff --check` 通过。证据保存在服务器 `/opt/argusgate/evidence/redaction-20261208/`（已脱敏）；对应代码与文档改动已提交为 `17a18a0`，合并于 `2fa4eca`（PR #16）。
+
+## 任务 008.2.2 真实 Compose 定向复测（2026-12-08）
+
+**目的与源码快照**
+
+- 目的：在当前 `main` 上补齐 008.2.2 `ServiceMetrics` 状态机实现后的真实 Compose 证据，并定向复验六项：6 个容器 healthy、正常请求、Prometheus `service_instances`、配置热更新、停一个 demo 后实例数 2→1、gateway 优雅停止与清理。
+- 源码：本地 `main` HEAD `2fa4eca`（含 008.2.2 实现 `2c7566a` 与 Nacos 日志修复 `17a18a0`），工作区无未提交改动；`git archive` 打包 `sha256=34ac77f885187c19595f2dbc10012c40c3fb6ff700cb396019569db54baf1705` 传输到服务器 `/opt/argusgate/src`。同步后 `ServiceMetrics.java`、`StateMetrics.java`、`docs/architecture.md`、两个 `application.yml` 的 SHA-256 均与本地 HEAD 一致；服务器侧 `.mvn` Maven 镜像适配与 `deploy/.env` 保留，不属于仓库可复现构建。
+- 镜像：gateway `sha256:2e65d11b2f48...`、demo `sha256:2c2fd422b10e...`；Nacos 3.3.0、Redis 8.12.0、Prometheus v3.1.0 版本同前。Nacos 数据卷在本轮重建，管理员初始化与配置发布走控制台 API（宿主机 `127.0.0.1:18080`；客户端口 8848 不提供 v3 控制台 API）。
+
+**环境与边界**
+
+- 宿主机同前：腾讯云 OpenCloudOS 9.4，4 vCPU / 3.6 GiB / 4 GiB swap，Docker 29.6.1、Compose v5.3.0。
+- 演练窗口：2026-12-08 16:04–16:14（CST）；窗口内停止原有 10 个 Docker 容器，结束后按清单全部恢复；sshd、tailscale 未动。
+- 服务器源码与镜像均在本窗口内重建；部署文件仍为仓库原样加 `/opt/argusgate/compose.override.yml`（gateway 业务口 18090、Redis 去掉宿主机映射、内存上限），未修改仓库部署文件。
+- 本轮是定向复测，不是任务 008 §12 九项完整复验；未重复限流、熔断、被动摘除与半开恢复。
+
+**六项实测**
+
+| 项 | 结果 |
+|---|---|
+| 1 启动健康 | 6 个容器全部 healthy：Nacos、Redis、两个 demo、gateway、Prometheus；readiness `UP`，`configVersion=1`，`nacos_config`、`nacos_discovery`、`redis` 均为 `up`。 |
+| 2 正常请求 | 8 次 GET `/api/demo/echo/retest-N` 全部 `200`；访问日志显示 `172.28.0.21:8082` 与 `172.28.0.22:8082` 都被选中，`upstreamAttempts=1`。 |
+| 3 Prometheus | target `gateway-core:18081` 为 `up`，`lastError` 为空；`argusgate_service_instances{service="demo-provider",state="available"}=2`、`state="ejected"=0`。 |
+| 4 热更新 | 通过 Nacos 控制台 API 整份发布 v2（新增 `drill-hot`）：`configVersion` 1→2，`sourceRevision` `cd2f91e81f1b`→`ca7b598a7c2d`，`routeCount` 3→4；从发布到快照更新观测约 706 ms；`/api/hot/echo/hot-1` 未重启返回 `200`；`argusgate_config_version=2`、`argusgate_config_updates_total{result="success",source="nacos"}=1`。 |
+| 5 停 demo | `demo-provider-b` 优雅停止，退出码 143；`service_instances{state="available"}` 2→1，观测约 1.8 s；随后 6 次 GET 全部 `200`，访问日志只出现 `172.28.0.21:8082`；readiness 保持 `UP`（configVersion=2）。demo 关闭日志中 `FileNotFoundException`、`Send request fail`、未脱敏 `accessToken`/`password` 均为 0；匹配到的 2 行 `naming.cache` 是 `ServiceInfoHolder do shutdown` 的 INFO，不是错误。 |
+| 6 优雅关闭与清理 | `gateway-core` 退出码 143；日志包含 Netty/Nacos 客户端关闭与 Tomcat `Graceful shutdown complete`；`18081`/`18090` 端口已释放。readiness 轮询捕获 6 次 `200` 后连接失败，本轮未捕获到 `503 shutting_down` 瞬时窗口（语义由自动化测试与 008 首轮记录覆盖）。项目级 `down -v` 后容器/网络/卷残留均为 0。 |
+
+**恢复与最终状态**
+
+- 按预演练清单恢复原有 10 个容器，运行集合与演练前一致（`set_match=yes`）；MySQL、Redis、pgvector 为 healthy。
+- 恢复后 HTTP 复核：80=302、8081=200、8082=200、9999=401、8091=302、8083=200；其中 8081/8082 仍只绑定 `172.17.0.1`，按该地址访问正常。
+- `sshd`、`tailscaled` 均为 active。
+
+**限制与证据**
+
+- 共享云主机、内存上限与 swap 环境下，本轮延迟、热更新时延与构建耗时只作为单次环境观测，不具备可复现性能参考价值。
+- 服务器源码包含 `.mvn` Maven 镜像适配；仓库 Dockerfile 与 pom 未改，最终镜像不包含该适配。
+- Nacos 数据卷为本轮重建，管理员密码沿用服务器 `deploy/.env` 中的既有值；记录与证据不含凭据、API Key 明文或可用哈希。
+- 本轮只覆盖上述定向六项；008.2.2 的自动化测试结论不变。
+- 证据保存在服务器 `/opt/argusgate/evidence/retest-20261208/`（脱敏输出）；本节为该次复测的仓库归档记录。
