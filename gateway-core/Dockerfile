@@ -11,7 +11,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 argusgate \
-    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin argusgate
+    && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin argusgate
 WORKDIR /app
 COPY --from=build /workspace/gateway-core/target/gateway-core-*.jar /app/app.jar
 RUN chown -R argusgate:argusgate /app

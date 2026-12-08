@@ -36,6 +36,7 @@ class DeploymentFilesTest {
                     .contains("FROM eclipse-temurin:17.0.13_11-jre-jammy")
                     .contains("groupadd --gid " + user.uid() + " " + user.name())
                     .contains("useradd --uid " + user.uid() + " --gid " + user.uid())
+                    .contains("--create-home")
                     .containsPattern("(?m)^USER " + user.uid() + ":" + user.uid() + "\\s*$")
                     .doesNotContain("USER root")
                     .contains("HEALTHCHECK")

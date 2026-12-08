@@ -215,6 +215,8 @@ rateLimitDimension={} rateLimitRemaining={}
 
 `traceId`、`method`、`path`、`routeId`、`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner` 在输出前把空白和控制字符替换为 `_`，最长 512 字符，保证单行可解析。日志不记录查询参数、请求头、请求体、响应体、API Key 明文、Authorization、完整哈希、Redis Key、完整上游 URL 或凭据。
 
+控制台日志在输出前对 `accessToken`、`refreshToken`、独立字段 `token`、`password`、`secret`/`secretKey`、`clientSecret`、API Key 字段值和 `Bearer` 凭据做 `<redacted>` 替换，覆盖日志消息和异常文本。字段名边界避免把 `Client-RequestToken` 等关联标识误判为凭据。该规则定义在两个可部署模块的 `logging.pattern.console` 中，`LogRedactionTest` 读取真实配置验证；替换只作用于字段值，不改变访问日志字段顺序。
+
 指标与访问日志的取消口径不同：访问日志使用 `status=499` 便于按日志统计，指标使用 `outcome="cancelled"`、`status="-"`，两者都不伪造真实 HTTP 响应。
 
 关停期间被拒绝的新请求不会进入过滤器链、执行器或客户端，但仍输出一行访问日志并计入请求指标：`status=503`、`errorCode=SERVICE_UNAVAILABLE`、`routeId=-`，`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner` 等均为 `-`。
