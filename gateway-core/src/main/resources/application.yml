@@ -4,6 +4,12 @@ spring:
   main:
     web-application-type: servlet
 
+# Nacos and other third-party clients may include credentials in log messages.
+# Keep the console single-line timestamp contract while replacing sensitive values.
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p ${PID:- } --- [${APPLICATION_NAME:-}] [%15.15t] %-40.40logger{39} : %replace(%m%n%ex){'(?i)((?:accessToken|refreshToken|clientSecret|secretKey|secret|password|api[_-]?key)\\s*=\\s*|(?:^|[,;\\s])token\\s*=\\s*|Bearer\\s+)[^,\\s]+','$1<redacted>'}"
+
 # The Spring web server exists only for the management plane. Business traffic stays on Netty.
 server:
   port: -1

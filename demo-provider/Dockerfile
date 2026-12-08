@@ -11,7 +11,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10002 demo \
-    && useradd --uid 10002 --gid 10002 --no-create-home --shell /usr/sbin/nologin demo
+    && useradd --uid 10002 --gid 10002 --create-home --shell /usr/sbin/nologin demo
 WORKDIR /app
 COPY --from=build /workspace/demo-provider/target/demo-provider-*.jar /app/app.jar
 RUN chown -R demo:demo /app
