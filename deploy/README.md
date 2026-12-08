@@ -2,7 +2,7 @@
 
 本目录提供任务 008 的完整本地环境：`gateway-core`、两个 `demo-provider` 实例、Nacos、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`。这是开发与故障演练环境，不是生产部署方案。
 
-> 当前仓库只包含部署文件与静态校验。真实容器演练需要用户当次明确批准；在批准并实际执行前，不得把下列操作写成已完成的验收结果。真实记录只追加到 [docs/fault-drills.md](../../docs/fault-drills.md)。
+> 部署文件已通过静态校验，并于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
 
 ## 1. 准备本地变量
 
@@ -35,9 +35,9 @@ printf '%s' "$ARGUSGATE_DEMO_API_KEY" | sha256sum | cut -d ' ' -f 1  # ARGUSGATE
 docker compose -f deploy/docker-compose.yml up -d nacos redis
 ```
 
-打开 <http://127.0.0.1:18080/index.html> 完成 Nacos 初始化（已有数据卷时使用原密码）。然后在 `public` 命名空间、`Group=ARGUSGATE` 下新建 `Data ID=argusgate-gateway.json` 的 JSON 配置。以 [deploy/nacos/argusgate-gateway.json](../nacos/argusgate-gateway.json) 为基础，将 `key-hash` 替换为 `deploy/.env` 中 `ARGUSGATE_DEMO_API_KEY_HASH` 的真实值后发布。仓库示例中的哈希是故意不可用的占位符。
+打开 <http://127.0.0.1:18080/index.html> 完成 Nacos 初始化（已有数据卷时使用原密码）。然后在 `public` 命名空间、`Group=ARGUSGATE` 下新建 `Data ID=argusgate-gateway.json` 的 JSON 配置。以 [deploy/nacos/argusgate-gateway.json](nacos/argusgate-gateway.json) 为基础，将 `key-hash` 替换为 `deploy/.env` 中 `ARGUSGATE_DEMO_API_KEY_HASH` 的真实值后发布。仓库示例中的哈希是故意不可用的占位符。
 
-演示配置中的 `demo-http` 路由把 `/api/demo/**` 去掉前两段转发到 `lb://demo-provider`。如需限流，按 [deploy/redis/README.md](../redis/README.md) 给该路由增加 `rate-limit` 策略。
+演示配置中的 `demo-http` 路由把 `/api/demo/**` 去掉前两段转发到 `lb://demo-provider`。如需限流，按 [deploy/redis/README.md](redis/README.md) 给该路由增加 `rate-limit` 策略。
 
 ## 3. 启动完整环境
 
@@ -84,7 +84,7 @@ Prometheus target 状态可在 UI 的 `Status -> Targets` 查看，或在本地�
 curl -fsS 'http://127.0.0.1:9090/api/v1/targets?state=active'
 ```
 
-指标语义、标签、PromQL 和故障定位路径见 [docs/observability.md](../../docs/observability.md)。
+指标语义、标签、PromQL 和故障定位路径见 [docs/observability.md](../docs/observability.md)。
 
 ## 5. 停止与清理
 
