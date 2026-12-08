@@ -7,9 +7,6 @@ package com.pppp.argusgate.core.observability;
 public interface GatewayMetrics {
 
     GatewayMetrics NOOP = new GatewayMetrics() {
-        // Not part of the telemetry contract: management closes the adapter bean by this method.
-        public void close() {
-        }
     };
 
     default void request(String route, String method, String status, String errorCode,

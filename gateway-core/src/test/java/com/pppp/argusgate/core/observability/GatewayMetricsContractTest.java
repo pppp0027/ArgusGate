@@ -20,4 +20,15 @@ class GatewayMetricsContractTest {
 
         assertThat(declared).containsExactlyInAnyOrder("request", "upstreamAttempt", "retry", "rateLimit");
     }
+
+    @Test
+    void noopDoesNotCarryCloseOrOtherManagementMethods() {
+        Set<String> exposed = Arrays.stream(GatewayMetrics.NOOP.getClass().getMethods())
+                .filter(method -> !method.isSynthetic())
+                .filter(method -> method.getDeclaringClass() != Object.class)
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+
+        assertThat(exposed).containsExactlyInAnyOrder("request", "upstreamAttempt", "retry", "rateLimit");
+    }
 }
