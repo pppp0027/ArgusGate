@@ -16,17 +16,21 @@ import io.micrometer.core.instrument.MeterRegistry;
  * State-derived metrics: circuit/service/config/dependency gauges and event adaptation.
  * Observer registration, initial-snapshot application, rollback on construction failure and
  * idempotent shutdown live here so lifecycle handling is not repeated in individual callbacks.
+ * The service adapter is closed before its observers are unregistered, which linearizes shutdown
+ * with config reconciliation and directory notifications: once {@link #close()} returns, no
+ * service meter can be created or restored.
  */
 final class StateMetrics implements AutoCloseable {
 
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final ServiceMetrics serviceMetrics;
     private final List<ObservationHandle> registrations;
 
     StateMetrics(MeterRegistry registry, GatewayConfigStore configStore, ServiceDirectory directory,
                  CircuitBreakerRegistry circuits, DependencyStateRegistry dependencies) {
         BooleanSupplier stopped = closed::get;
         CircuitMetrics circuitMetrics = new CircuitMetrics(registry, stopped);
-        ServiceMetrics serviceMetrics = new ServiceMetrics(registry, directory, stopped);
+        ServiceMetrics services = new ServiceMetrics(registry, directory);
         ConfigMetrics configMetrics = new ConfigMetrics(registry, configStore, stopped);
         DependencyMetrics dependencyMetrics = new DependencyMetrics(registry, dependencies, stopped);
 
@@ -38,18 +42,20 @@ final class StateMetrics implements AutoCloseable {
                 circuitMetrics.applyInitial(view);
             }
 
-            ServiceDirectory.Observation directoryObservation = directory.observe(serviceMetrics);
+            ServiceDirectory.Observation directoryObservation = directory.observe(services);
             handles.add(directoryObservation);
             for (ServiceDirectory.ServiceView view : directoryObservation.initialServices()) {
-                serviceMetrics.applyInitial(view);
+                services.instancesReplaced(view.service(), view.lifecycle());
             }
             handles.add(configStore.onPublish(
-                    snapshot -> serviceMetrics.configuredServicesChanged(snapshot.referencedServices())));
+                    snapshot -> services.configuredServicesChanged(
+                            snapshot.version(), snapshot.referencedServices())));
 
             handles.add(configStore.onUpdate(configMetrics));
             handles.add(dependencies.onEvent(dependencyMetrics));
         } catch (RuntimeException | Error failure) {
             closed.set(true);
+            services.close();
             for (ObservationHandle handle : handles) {
                 try {
                     handle.close();
@@ -59,6 +65,7 @@ final class StateMetrics implements AutoCloseable {
             }
             throw failure;
         }
+        serviceMetrics = services;
         registrations = List.copyOf(handles);
     }
 
@@ -67,6 +74,7 @@ final class StateMetrics implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        serviceMetrics.close();
         for (ObservationHandle registration : registrations) {
             try {
                 registration.close();

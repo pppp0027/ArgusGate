@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import static com.pppp.argusgate.core.observability.MetricsContract.CIRCUIT_STATE;
 import static com.pppp.argusgate.core.observability.MetricsContract.CIRCUIT_TRANSITIONS;
 import static com.pppp.argusgate.core.observability.MetricsContract.CONFIG_ROUTES;
+import static com.pppp.argusgate.core.observability.MetricsContract.CONFIG_UPDATES;
 import static com.pppp.argusgate.core.observability.MetricsContract.DEPENDENCY_EVENTS;
 import static com.pppp.argusgate.core.observability.MetricsContract.DEPENDENCY_STATE;
 import static com.pppp.argusgate.core.observability.MetricsContract.INSTANCE_HEALTH_EVENTS;
@@ -49,12 +50,15 @@ class StateMetricsRegistrationTest {
     private static final Instant NOW = Instant.parse("2026-12-07T04:05:06Z");
     private static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
     private static final String SERVICE = "demo-provider";
+    private static final String OTHER_SERVICE = "other-provider";
     private static final Route CIRCUIT_ROUTE = new Route("cb", "/cb/**", Set.of("GET"),
             URI.create("http://localhost:12345"), 0, AuthPolicy.NONE, null,
             new ResiliencePolicy(null, null,
                     new CircuitBreakerPolicy(5, 1, 50, Duration.ofSeconds(1), 1)));
     private static final Route SERVICE_ROUTE = new Route("svc", "/svc/**", Set.of("GET"),
             new UpstreamTarget.Service(SERVICE, ""), 0, AuthPolicy.NONE);
+    private static final Route OTHER_SERVICE_ROUTE = new Route("other-svc", "/other-svc/**", Set.of("GET"),
+            new UpstreamTarget.Service(OTHER_SERVICE, ""), 0, AuthPolicy.NONE);
     private static final Route STATIC_ROUTE = new Route("static", "/static/**", Set.of("GET"),
             URI.create("http://localhost:12345"), 0, AuthPolicy.NONE);
 
@@ -107,6 +111,50 @@ class StateMetricsRegistrationTest {
     }
 
     @Test
+    void initialDirectoryOnlyServiceKeepsRealGaugeAlongsideConfigPlaceholder() {
+        GatewayConfigStore store = new GatewayConfigStore(
+                new GatewayConfigCandidate(List.of(SERVICE_ROUTE), List.of()), CLOCK, true, null);
+        ServiceDirectory directory = directory();
+        directory.replace(OTHER_SERVICE, List.of(instance(OTHER_SERVICE, "B")));
+
+        StateMetrics metrics = new StateMetrics(registry, store, directory, circuits, dependencies);
+
+        assertThat(registry.find(SERVICE_INSTANCES).tag("service", SERVICE).gauges()).hasSize(2);
+        assertThat(instanceGauge(SERVICE, "available")).isZero();
+        assertThat(registry.find(SERVICE_INSTANCES).tag("service", OTHER_SERVICE).gauges()).hasSize(2);
+        assertThat(instanceGauge(OTHER_SERVICE, "available")).isEqualTo(1.0);
+
+        // Config no longer references the placeholder service; the directory-only service stays.
+        store.update(new GatewayConfigCandidate(List.of(STATIC_ROUTE), List.of()));
+        assertThat(registry.find(SERVICE_INSTANCES).tag("service", SERVICE).gauges()).isEmpty();
+        assertThat(instanceGauge(OTHER_SERVICE, "available")).isEqualTo(1.0);
+
+        // Directory removal cleans the directory-owned gauges; no config placeholder remains.
+        directory.remove(OTHER_SERVICE);
+        assertThat(registry.find(SERVICE_INSTANCES).tag("service", OTHER_SERVICE).gauges()).isEmpty();
+
+        metrics.close();
+    }
+
+    @Test
+    void closingStateMetricsIgnoresLaterConfigAndDirectoryChanges() {
+        GatewayConfigStore store = new GatewayConfigStore(
+                new GatewayConfigCandidate(List.of(CIRCUIT_ROUTE), List.of()), CLOCK, true, null);
+        ServiceDirectory directory = directory();
+        StateMetrics metrics = new StateMetrics(registry, store, directory, circuits, dependencies);
+
+        metrics.close();
+        assertThatCode(metrics::close).doesNotThrowAnyException();
+
+        store.update(new GatewayConfigCandidate(List.of(SERVICE_ROUTE, OTHER_SERVICE_ROUTE), List.of()));
+        directory.replace(SERVICE, List.of(instance(SERVICE, "A")));
+        directory.remove(SERVICE);
+
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).isEmpty();
+        assertThat(registry.find(CONFIG_UPDATES).counters()).isEmpty();
+    }
+
+    @Test
     void constructionFailureRollsBackAlreadyInstalledObservers() {
         GatewayConfigStore store = store();
         store.onReconcile(circuits::reconcile);
@@ -141,7 +189,11 @@ class StateMetricsRegistrationTest {
     }
 
     private double instanceGauge(String state) {
-        return registry.get(SERVICE_INSTANCES).tag("service", SERVICE).tag("state", state).gauge().value();
+        return instanceGauge(SERVICE, state);
+    }
+
+    private double instanceGauge(String service, String state) {
+        return registry.get(SERVICE_INSTANCES).tag("service", service).tag("state", state).gauge().value();
     }
 
     private static GatewayConfigStore store() {
@@ -154,6 +206,10 @@ class StateMetricsRegistrationTest {
     }
 
     private static UpstreamInstance instance(String id) {
-        return new UpstreamInstance(SERVICE, id, "127.0.0.1", 18082, 1.0, true, true, "http");
+        return instance(SERVICE, id);
+    }
+
+    private static UpstreamInstance instance(String service, String id) {
+        return new UpstreamInstance(service, id, "127.0.0.1", 18082, 1.0, true, true, "http");
     }
 }
