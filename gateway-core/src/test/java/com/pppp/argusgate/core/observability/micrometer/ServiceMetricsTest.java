@@ -1,6 +1,7 @@
 package com.pppp.argusgate.core.observability.micrometer;
 
 import java.util.List;
+import java.util.Set;
 
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
@@ -83,6 +84,52 @@ class ServiceMetricsTest {
 
         metrics.instancesReplaced("unknown-service", 4);
         assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+    }
+
+    @Test
+    void configuredPlaceholderIsRemovedWithoutADirectoryEntryAndRestoredOnReAdd() {
+        metrics.configuredServicesChanged(Set.of(SERVICE));
+        metrics.configuredServicesChanged(Set.of(SERVICE));
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+        assertThat(instances("available")).isZero();
+        assertThat(instances("ejected")).isZero();
+
+        // The service never entered the directory; config removal must still clean the gauges.
+        metrics.configuredServicesChanged(Set.of());
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).isEmpty();
+
+        metrics.configuredServicesChanged(Set.of(SERVICE));
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+
+        directory.replace(SERVICE, List.of(instance("A")));
+        metrics.instancesReplaced(SERVICE, 1);
+        assertThat(instances("available")).isEqualTo(1.0);
+    }
+
+    @Test
+    void configReconciliationLeavesDirectoryOwnedGaugesToLifecycleRemoval() {
+        directory.replace(SERVICE, List.of(instance("A")));
+        metrics.instancesReplaced(SERVICE, 5);
+        assertThat(instances("available")).isEqualTo(1.0);
+
+        // The service is configured away, but its real gauge belongs to the directory lifecycle.
+        metrics.configuredServicesChanged(Set.of());
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+
+        metrics.serviceRemoved(SERVICE, 5);
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).isEmpty();
+
+        // A late replacement of the retired lifecycle must not rebuild the removed gauge.
+        metrics.instancesReplaced(SERVICE, 4);
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).isEmpty();
+
+        metrics.instancesReplaced(SERVICE, 6);
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+
+        // A late removal of the retired lifecycle must not delete the new lifecycle's gauges.
+        metrics.serviceRemoved(SERVICE, 5);
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+        assertThat(instances("available")).isEqualTo(1.0);
     }
 
     private double instances(String state) {

@@ -26,6 +26,7 @@ import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
 import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -39,6 +40,7 @@ import static com.pppp.argusgate.core.observability.MetricsContract.SERVICE_INST
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -51,6 +53,10 @@ class StateMetricsRegistrationTest {
             URI.create("http://localhost:12345"), 0, AuthPolicy.NONE, null,
             new ResiliencePolicy(null, null,
                     new CircuitBreakerPolicy(5, 1, 50, Duration.ofSeconds(1), 1)));
+    private static final Route SERVICE_ROUTE = new Route("svc", "/svc/**", Set.of("GET"),
+            new UpstreamTarget.Service(SERVICE, ""), 0, AuthPolicy.NONE);
+    private static final Route STATIC_ROUTE = new Route("static", "/static/**", Set.of("GET"),
+            URI.create("http://localhost:12345"), 0, AuthPolicy.NONE);
 
     private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
     private final CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
@@ -79,6 +85,28 @@ class StateMetricsRegistrationTest {
     }
 
     @Test
+    void configuredServicePlaceholdersFollowSnapshotsWithoutDirectoryEntries() {
+        GatewayConfigStore store = new GatewayConfigStore(
+                new GatewayConfigCandidate(List.of(SERVICE_ROUTE), List.of()), CLOCK, true, null);
+        ServiceDirectory directory = directory();
+
+        StateMetrics metrics = new StateMetrics(registry, store, directory, circuits, dependencies);
+
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+        assertThat(instanceGauge("available")).isZero();
+        assertThat(instanceGauge("ejected")).isZero();
+
+        store.update(new GatewayConfigCandidate(List.of(STATIC_ROUTE), List.of()));
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).isEmpty();
+
+        store.update(new GatewayConfigCandidate(List.of(SERVICE_ROUTE), List.of()));
+        assertThat(registry.find(SERVICE_INSTANCES).gauges()).hasSize(2);
+        assertThat(instanceGauge("available")).isZero();
+
+        metrics.close();
+    }
+
+    @Test
     void constructionFailureRollsBackAlreadyInstalledObservers() {
         GatewayConfigStore store = store();
         store.onReconcile(circuits::reconcile);
@@ -87,8 +115,9 @@ class StateMetricsRegistrationTest {
         dependencies.configure(Dependency.NACOS_CONFIG, true);
 
         GatewayConfigStore failingStore = mock(GatewayConfigStore.class);
-        when(failingStore.current()).thenReturn(snapshot)
-                .thenThrow(new IllegalStateException("test-only-initial-snapshot-failure"));
+        when(failingStore.current()).thenReturn(snapshot);
+        when(failingStore.onPublish(any())).thenThrow(
+                new IllegalStateException("test-only-initial-snapshot-failure"));
 
         assertThatThrownBy(() -> new StateMetrics(registry, failingStore, directory, circuits, dependencies))
                 .isInstanceOf(IllegalStateException.class)
@@ -109,6 +138,10 @@ class StateMetricsRegistrationTest {
         // The dependency listener is registered last and was never installed.
         dependencies.update(Dependency.NACOS_CONFIG, DependencyState.UP, NOW);
         assertThat(registry.find(DEPENDENCY_EVENTS).counters()).isEmpty();
+    }
+
+    private double instanceGauge(String state) {
+        return registry.get(SERVICE_INSTANCES).tag("service", SERVICE).tag("state", state).gauge().value();
     }
 
     private static GatewayConfigStore store() {

@@ -43,9 +43,8 @@ final class StateMetrics implements AutoCloseable {
             for (ServiceDirectory.ServiceView view : directoryObservation.initialServices()) {
                 serviceMetrics.applyInitial(view);
             }
-            for (String service : configStore.current().referencedServices()) {
-                serviceMetrics.ensurePlaceholder(service);
-            }
+            handles.add(configStore.onPublish(
+                    snapshot -> serviceMetrics.configuredServicesChanged(snapshot.referencedServices())));
 
             handles.add(configStore.onUpdate(configMetrics));
             handles.add(dependencies.onEvent(dependencyMetrics));

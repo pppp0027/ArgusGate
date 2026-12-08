@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core.observability.micrometer;
 
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
@@ -16,8 +17,10 @@ import static com.pppp.argusgate.core.observability.MetricsContract.SERVICE_INST
 
 /**
  * Service-instance gauges and health counters driven by lifecycle-tagged directory events.
- * Removed services keep a tombstone so a late replacement notification for the old lifecycle
- * cannot re-create a gauge or delete a newer lifecycle's gauge.
+ * Placeholders for configured services that have not synced yet are reconciled from published
+ * config snapshots; directory-backed gauges remain owned by directory lifecycles. Removed
+ * services keep a tombstone so a late replacement notification for the old lifecycle cannot
+ * re-create a gauge or delete a newer lifecycle's gauge.
  */
 final class ServiceMetrics implements ServiceDirectory.Observer {
 
@@ -38,6 +41,25 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
         instancesReplaced(view.service(), view.lifecycle());
     }
 
+    /**
+     * Reconciles placeholders with the services referenced by the published config. Only
+     * placeholder entries are touched here: services that already have a directory lifecycle keep
+     * their gauges until the directory removal notification retires them.
+     */
+    void configuredServicesChanged(Set<String> services) {
+        if (closed.getAsBoolean()) {
+            return;
+        }
+        for (String service : services) {
+            ensurePlaceholder(service);
+        }
+        for (String service : meters.keySet()) {
+            if (!services.contains(service)) {
+                removePlaceholder(service);
+            }
+        }
+    }
+
     /** Registers a zero-valued gauge for a configured service that has not synced yet. */
     void ensurePlaceholder(String service) {
         if (closed.getAsBoolean()) {
@@ -49,10 +71,24 @@ final class ServiceMetrics implements ServiceDirectory.Observer {
                     return current;
                 }
                 Meters next = current == null ? new Meters(NO_LIFECYCLE, false) : current;
-                if (!next.removed) {
+                if (next.lifecycle == NO_LIFECYCLE || !next.removed) {
                     next.ensure(registry, directory, name);
                 }
                 return next;
+            });
+        } catch (RuntimeException ignored) {
+            // Best-effort telemetry.
+        }
+    }
+
+    private void removePlaceholder(String service) {
+        try {
+            meters.compute(service, (name, current) -> {
+                if (closed.getAsBoolean() || current == null || current.lifecycle != NO_LIFECYCLE) {
+                    return current;
+                }
+                current.remove(registry);
+                return null;
             });
         } catch (RuntimeException ignored) {
             // Best-effort telemetry.

@@ -4,7 +4,6 @@ import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
-import com.pppp.argusgate.core.observability.micrometer.MicrometerGatewayMetrics;
 import com.pppp.argusgate.core.registry.DiscoveryReadiness;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
@@ -18,12 +17,18 @@ import org.springframework.context.annotation.Configuration;
 public class ManagementConfiguration {
 
     @Bean(destroyMethod = "close")
-    GatewayMetrics gatewayMetrics(ObjectProvider<MeterRegistry> meterRegistries, GatewayConfigStore configStore,
-                                  ServiceDirectory directory, CircuitBreakerRegistry circuits,
-                                  DependencyStateRegistry dependencies) {
+    GatewayMetricsLifecycle gatewayMetricsLifecycle(ObjectProvider<MeterRegistry> meterRegistries,
+                                                    GatewayConfigStore configStore, ServiceDirectory directory,
+                                                    CircuitBreakerRegistry circuits,
+                                                    DependencyStateRegistry dependencies) {
         MeterRegistry registry = meterRegistries.getIfAvailable();
-        return registry == null ? GatewayMetrics.NOOP
-                : new MicrometerGatewayMetrics(registry, configStore, directory, circuits, dependencies);
+        return registry == null ? GatewayMetricsLifecycle.noop()
+                : GatewayMetricsLifecycle.micrometer(registry, configStore, directory, circuits, dependencies);
+    }
+
+    @Bean
+    GatewayMetrics gatewayMetrics(GatewayMetricsLifecycle lifecycle) {
+        return lifecycle.metrics();
     }
 
     @Bean
