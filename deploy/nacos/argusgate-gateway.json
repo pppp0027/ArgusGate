@@ -8,6 +8,61 @@
       "upstream-uri": "lb://demo-provider",
       "strip-prefix": 2,
       "auth-policy": "API_KEY"
+    },
+    {
+      "route-id": "demo-dubbo-echo",
+      "path-pattern": "/api/dubbo/echo",
+      "methods": ["POST"],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "echo",
+        "parameter-types": ["java.lang.String"]
+      }
+    },
+    {
+      "route-id": "demo-dubbo-add",
+      "path-pattern": "/api/dubbo/add",
+      "methods": ["POST"],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "add",
+        "parameter-types": ["int", "int"]
+      }
+    },
+    {
+      "route-id": "demo-dubbo-fail",
+      "path-pattern": "/api/dubbo/fail",
+      "methods": ["POST"],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "fail",
+        "parameter-types": []
+      }
+    },
+    {
+      "route-id": "demo-dubbo-delay",
+      "path-pattern": "/api/dubbo/delay",
+      "methods": ["POST"],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "delay",
+        "parameter-types": ["long"]
+      },
+      "resilience": {
+        "timeout-ms": 100
+      }
     }
   ],
   "api-keys": [
@@ -16,7 +71,7 @@
       "owner": "local",
       "key-hash": "REPLACE_WITH_LOCAL_SHA256_HASH_NOT_A_USABLE_KEY_HASH",
       "status": "ACTIVE",
-      "allowed-routes": ["demo-http"]
+      "allowed-routes": ["demo-http", "demo-dubbo-echo", "demo-dubbo-add", "demo-dubbo-fail", "demo-dubbo-delay"]
     }
   ]
 }

@@ -17,7 +17,7 @@ public class DemoNacosProperties {
     private String password;
     private final Registration registration = new Registration();
 
-    void validate() {
+    public void validate() {
         requireText(serverAddr, "server-addr");
         if (serverAddr.chars().anyMatch(Character::isWhitespace)
                 || serverAddr.contains("@") || serverAddr.contains("/")
@@ -55,7 +55,7 @@ public class DemoNacosProperties {
         }
     }
 
-    Properties clientProperties() {
+    public Properties clientProperties() {
         Properties properties = new Properties();
         properties.setProperty("serverAddr", serverAddr);
         properties.setProperty("namespace", namespace);

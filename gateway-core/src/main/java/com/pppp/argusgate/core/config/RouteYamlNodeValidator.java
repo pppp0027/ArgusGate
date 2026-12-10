@@ -37,6 +37,7 @@ final class RouteYamlNodeValidator {
             for (var entry : route.entrySet()) {
                 String field = path + "." + entry.getKey();
                 switch (entry.getKey()) {
+                    case "dubbo" -> validateDubbo(entry.getValue(), field);
                     case "resilience" -> validateResilience(entry.getValue(), field, environment);
                     case "rate-limit" -> validatePolicy(entry.getValue(), field,
                             RouteYamlSchema.RATE_LIMIT_FIELDS, environment);
@@ -44,6 +45,28 @@ final class RouteYamlNodeValidator {
                     case "strip-prefix" -> requireInteger(entry.getValue(), field, environment);
                     default -> requireScalar(entry.getValue(), field, Tag.STR);
                 }
+            }
+        }
+    }
+
+    private static void validateDubbo(Node value, String path) {
+        Map<String, Node> dubbo = requireObject(value, path, RouteYamlSchema.DUBBO_FIELDS, false);
+        for (String required : Set.of("service", "interface", "method", "parameter-types")) {
+            if (!dubbo.containsKey(required)) {
+                throw RouteYamlSchema.invalid(path + "." + required, "must be set");
+            }
+        }
+        for (var entry : dubbo.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "parameter-types" -> validateMethods(entry.getValue(), field);
+                case "idempotent" -> {
+                    if (!(entry.getValue() instanceof ScalarNode scalar) || !Tag.BOOL.equals(scalar.getTag())
+                            || !("true".equals(scalar.getValue()) || "false".equals(scalar.getValue()))) {
+                        throw RouteYamlSchema.invalid(field, "must be a boolean");
+                    }
+                }
+                default -> requireScalar(entry.getValue(), field, Tag.STR);
             }
         }
     }

@@ -35,6 +35,14 @@ public final class NacosConfigSource implements AutoCloseable {
     }
 
     public GatewayConfigStore bootstrap(Clock clock, boolean rateLimitEnabled) {
+        return bootstrap(clock, rateLimitEnabled, false);
+    }
+
+    public GatewayConfigStore bootstrap(Clock clock, boolean rateLimitEnabled, boolean dubboEnabled) {
+        return bootstrap(clock, new GatewayConfigCapabilities(true, rateLimitEnabled, dubboEnabled));
+    }
+
+    public GatewayConfigStore bootstrap(Clock clock, GatewayConfigCapabilities capabilities) {
         synchronized (this) {
             if (closed || bootstrapping) { throw new IllegalStateException("Nacos configuration bootstrap already attempted"); }
             bootstrapping = true;
@@ -43,7 +51,7 @@ public final class NacosConfigSource implements AutoCloseable {
             String content = client.readAndListen(this::receive);
             var candidate = parser.parse(content);
             GatewayConfigStore loaded = new GatewayConfigStore(candidate, clock,
-                    new GatewayConfigCapabilities(true, rateLimitEnabled),
+                    capabilities,
                     GatewayConfigOrigin.nacos(content));
             synchronized (this) {
                 if (closed) { throw new IllegalStateException("Nacos configuration source closed during bootstrap"); }

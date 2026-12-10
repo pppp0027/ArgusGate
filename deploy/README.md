@@ -1,6 +1,8 @@
 # 本地 Compose 环境
 
-本目录提供任务 008 的完整本地环境：`gateway-core`、两个 `demo-provider` 实例、Nacos、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`。这是开发与故障演练环境，不是生产部署方案。
+本目录提供完整本地环境：`gateway-core`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`。这是开发与故障演练环境，不是生产部署方案。
+
+任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 008 的历史证据不能证明新增 Dubbo 链路已经真实部署验证。
 
 > 部署文件已通过静态校验，并于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
 
@@ -37,7 +39,7 @@ docker compose -f deploy/docker-compose.yml up -d nacos redis
 
 打开 <http://127.0.0.1:18080/index.html> 完成 Nacos 初始化（已有数据卷时使用原密码）。然后在 `public` 命名空间、`Group=ARGUSGATE` 下新建 `Data ID=argusgate-gateway.json` 的 JSON 配置。以 [deploy/nacos/argusgate-gateway.json](nacos/argusgate-gateway.json) 为基础，将 `key-hash` 替换为 `deploy/.env` 中 `ARGUSGATE_DEMO_API_KEY_HASH` 的真实值后发布。仓库示例中的哈希是故意不可用的占位符。
 
-演示配置中的 `demo-http` 路由把 `/api/demo/**` 去掉前两段转发到 `lb://demo-provider`。如需限流，按 [deploy/redis/README.md](redis/README.md) 给该路由增加 `rate-limit` 策略。
+演示配置中的 `demo-http` 路由把 `/api/demo/**` 去掉前两段转发到 `lb://demo-provider`。另有 `demo-dubbo-echo`、`demo-dubbo-add`、`demo-dubbo-fail`、`demo-dubbo-delay` 四条 POST 路由，接口固定为 `com.pppp.argusgate.demo.dubbo.DemoEchoService`，Key 的 `allowed-routes` 已包括全部五条路由。请求只能提供 JSON 参数数组；客户端不能指定接口、方法或参数类型。如需限流，按 [deploy/redis/README.md](redis/README.md) 给目标路由增加 `rate-limit` 策略。
 
 ## 3. 启动完整环境
 
@@ -49,6 +51,10 @@ docker compose -f deploy/docker-compose.yml ps
 ```
 
 Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gateway 等待 Nacos、Redis 和两个 demo 健康，Prometheus 在 gateway 启动后开始抓取。没有使用固定 `sleep`。镜像构建需要访问 Maven 与 Docker 镜像仓库。
+
+两个现有 demo 容器均设置 `DEMO_DUBBO_ENABLED=true`、`DEMO_DUBBO_PORT=20880`、`DEMO_DUBBO_SERVICE_NAME=demo-dubbo-provider`。每个容器同时注册普通 Nacos 临时实例：HTTP 服务 `demo-provider` 使用容器内 `8082` 和 `scheme=http`；RPC 服务 `demo-dubbo-provider` 使用容器内 `20880` 和 `scheme=dubbo`。RPC 实例地址分别为 `172.28.0.21:20880`、`172.28.0.22:20880`，复用 HTTP 的 group 与权重（默认 `DEFAULT_GROUP`，5:1）。在控制台确认两个服务各有两个健康实例，再发业务请求。
+
+RPC 端口仅在 Compose 网络内使用，不向宿主机发布。若另行需要宿主机直连，新增映射也只绑定 `127.0.0.1`，两个容器须使用不同宿主机端口；普通网关调用不需要该映射。Dubbo 固定使用 `${dubbo.version}=3.3.7`、`dubbo` 协议与程序化 `ServiceConfig`，不启用 Dubbo 注册中心、starter 或 SDK 自动注册。网关继续由自己的目录选择实例，并使用直连泛化 Reference、failfast 与零 Dubbo 重试。demo 必须先完成导出和 Nacos 注册才能完成应用启动；注册失败清理导出资源并使启动失败，关闭依次注销 RPC 实例、unexport、关闭其独立 NamingService。
 
 固定版本：
 
@@ -77,6 +83,33 @@ Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gatewa
 curl -fsS -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
   http://127.0.0.1:8080/api/demo/echo
 ```
+
+Dubbo 操作检查（以下均为预期行为，尚未执行真实部署验证）：
+
+```bash
+# 200，JSON 字符串 "echo:hello"
+curl -sS -i -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
+  -H 'Content-Type: application/json' --data '["hello"]' \
+  http://127.0.0.1:8080/api/dubbo/echo
+# 200，JSON 数字 5
+curl -sS -i -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
+  -H 'Content-Type: application/json' --data '[2,3]' \
+  http://127.0.0.1:8080/api/dubbo/add
+# 400，字符串不能隐式转换成 int
+curl -sS -i -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
+  -H 'Content-Type: application/json' --data '["2",3]' \
+  http://127.0.0.1:8080/api/dubbo/add
+# 502，业务异常只返回安全错误类别
+curl -sS -i -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
+  -H 'Content-Type: application/json' --data '[]' \
+  http://127.0.0.1:8080/api/dubbo/fail
+# 504，此路由单次 timeout-ms=100，请求 Provider 延迟 1000ms
+curl -sS -i -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
+  -H 'Content-Type: application/json' --data '[1000]' \
+  http://127.0.0.1:8080/api/dubbo/delay
+```
+
+停止 `demo-provider-b` 会同时注销它的 HTTP 与 RPC 实例。等待两个服务目录收敛后重复 echo/add，结合网关日志中的服务与稳定实例标识，检查是否选中剩余 A；传播期间记录实际 502/504 等确定结果，不把单次 200 当作切换证据。恢复 B 后再检查双实例。热更新演练需在本地完整配置中修改或删除某条 Dubbo 路由（删除时同步移除 Key 的该权限），发布后检查新请求与配置快照版本；不得把任何尚未执行步骤写为通过。
 
 Prometheus target 状态可在 UI 的 `Status -> Targets` 查看，或在本地查询：
 

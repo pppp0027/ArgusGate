@@ -48,6 +48,11 @@ public final class ConfigSnapshotEndpoint {
             if (route.target() instanceof UpstreamTarget.Service service) {
                 summary.put("targetKind", "SERVICE");
                 summary.put("serviceName", service.serviceName());
+            } else if (route.target() instanceof UpstreamTarget.Dubbo dubbo) {
+                summary.put("targetKind", "DUBBO");
+                summary.put("serviceName", dubbo.serviceName());
+                summary.put("interfaceName", dubbo.interfaceName());
+                summary.put("method", dubbo.method());
             } else {
                 // Static URLs are intentionally absent: the target may contain private addressing.
                 summary.put("targetKind", "STATIC");

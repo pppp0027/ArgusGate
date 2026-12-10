@@ -37,10 +37,14 @@ public final class UpstreamTargetResolver {
         if (route.target() instanceof UpstreamTarget.Static target) {
             return Optional.of(new ResolvedTarget(target.uri(), null, null));
         }
-        UpstreamTarget.Service target = (UpstreamTarget.Service) route.target();
-        context.upstreamService(target.serviceName());
+        boolean dubbo = route.target() instanceof UpstreamTarget.Dubbo;
+        String serviceName = dubbo ? ((UpstreamTarget.Dubbo) route.target()).serviceName()
+                : ((UpstreamTarget.Service) route.target()).serviceName();
+        context.upstreamService(serviceName);
         Optional<InstanceSelection> selected = directory == null ? Optional.empty()
-                : directory.selectForAttempt(target.serviceName(), excludedInstanceIds, now, allowProbe);
+                : directory.selectForAttempt(serviceName, excludedInstanceIds, now, allowProbe,
+                        instance -> dubbo ? "dubbo".equals(instance.scheme())
+                                : "http".equals(instance.scheme()) || "https".equals(instance.scheme()));
         if (selected.isEmpty()) {
             return Optional.empty();
         }
@@ -49,7 +53,8 @@ public final class UpstreamTargetResolver {
         try {
             // The instance is written to the access log by the orchestrator only after the call
             // has actually been dispatched.
-            return Optional.of(new ResolvedTarget(origin(instance, target.rawBasePath()), instance, selection));
+            URI base = dubbo ? null : origin(instance, ((UpstreamTarget.Service) route.target()).rawBasePath());
+            return Optional.of(new ResolvedTarget(base, instance, selection));
         } catch (URISyntaxException | IllegalArgumentException exception) {
             directory.releaseAttempt(selection);
             return Optional.empty();

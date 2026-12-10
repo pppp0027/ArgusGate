@@ -74,6 +74,22 @@ class ConfigSnapshotEndpointTest {
     }
 
     @Test
+    void dubboSummaryIncludesOnlyTheAllowlistedTargetIdentity() {
+        var rpc = new Route("rpc", "/rpc", Set.of("POST"), new UpstreamTarget.Dubbo("rpc-provider",
+                "com.example.EchoService", "echo", List.of("com.example.PrivatePayload"),
+                "private-group", "private-version", true), 0, AuthPolicy.NONE);
+        var store = new GatewayConfigStore(candidate(rpc), CLOCK, new GatewayConfigCapabilities(true, false, true), null);
+        var snapshot = new ConfigSnapshotEndpoint(store).snapshot();
+        @SuppressWarnings("unchecked")
+        var summaries = (List<Map<String, Object>>) snapshot.get("routes");
+        assertThat(summaries).singleElement().satisfies(summary -> assertThat(summary)
+                .containsEntry("targetKind", "DUBBO").containsEntry("serviceName", "rpc-provider")
+                .containsEntry("interfaceName", "com.example.EchoService").containsEntry("method", "echo")
+                .doesNotContainKeys("group", "version", "parameterTypes", "upstreamUri", "idempotent"));
+        assertThat(snapshot.toString()).doesNotContain("PrivatePayload", "private-group", "private-version");
+    }
+
+    @Test
     void committedUpdateIsVisibleAndRejectedUpdateKeepsPreviousSnapshot() {
         GatewayConfigStore store = store(candidate(STATIC_ROUTE));
         ConfigSnapshotEndpoint endpoint = new ConfigSnapshotEndpoint(store);

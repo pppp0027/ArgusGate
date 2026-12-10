@@ -41,8 +41,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.env.ConfigurableEnvironment;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(GatewayProperties.class)
-@Import({NacosGatewayConfiguration.class, RedisRateLimitConfiguration.class, ManagementConfiguration.class})
+@EnableConfigurationProperties({GatewayProperties.class, DubboProperties.class})
+@Import({NacosGatewayConfiguration.class, RedisRateLimitConfiguration.class, ManagementConfiguration.class,
+        DubboConfiguration.class})
 public class GatewayConfiguration {
 
     /**
@@ -109,7 +110,7 @@ public class GatewayConfiguration {
     }
 
     @Bean
-    ResilientUpstreamExecutor resilientUpstreamExecutor(HttpUpstreamInvoker invoker,
+    ResilientUpstreamExecutor resilientUpstreamExecutor(com.pppp.argusgate.core.invoker.UpstreamInvoker invoker,
                                                          UpstreamTargetResolver resolver,
                                                          ServiceDirectory directory,
                                                          CircuitBreakerRegistry circuits,
@@ -125,15 +126,16 @@ public class GatewayConfiguration {
 
     @Bean
     GatewayConfigStore gatewayConfigStore(GatewayProperties properties, Clock authClock,
-                                          ObjectProvider<NacosConfigSource> nacosSource) {
+                                          ObjectProvider<NacosConfigSource> nacosSource, DubboProperties dubbo) {
         properties.validateStartup();
+        dubbo.validate();
         boolean rateLimitEnabled = properties.getRedis().isEnabled();
         NacosConfigSource source = nacosSource.getIfAvailable();
         if (source != null) {
-            return source.bootstrap(authClock, rateLimitEnabled);
+            return source.bootstrap(authClock, rateLimitEnabled, dubbo.isEnabled());
         }
         return new GatewayConfigStore(properties.toCandidate(), authClock,
-                new GatewayConfigCapabilities(false, rateLimitEnabled), null);
+                new GatewayConfigCapabilities(false, rateLimitEnabled, dubbo.isEnabled()), null);
     }
 
     @Bean
@@ -144,6 +146,20 @@ public class GatewayConfiguration {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         return new HttpUpstreamInvoker(client, properties.getUpstream().getResponseTimeout(), new HttpHeaderPolicy());
+    }
+
+    @Bean
+    @org.springframework.context.annotation.Primary
+    com.pppp.argusgate.core.invoker.UpstreamInvoker upstreamInvoker(HttpUpstreamInvoker http,
+            ObjectProvider<com.pppp.argusgate.core.invoker.dubbo.DubboUpstreamInvoker> dubbo) {
+        return com.pppp.argusgate.core.invoker.UpstreamInvoker.routing(
+                com.pppp.argusgate.core.invoker.UpstreamInvoker.http(http), dubbo.getIfAvailable());
+    }
+
+    @Bean
+    com.pppp.argusgate.core.lifecycle.GatewayShutdownLifecycle gatewayShutdownLifecycle(
+            ObjectProvider<NettyHttpServer> server) {
+        return new com.pppp.argusgate.core.lifecycle.GatewayShutdownLifecycle(server::getObject);
     }
 
     @Bean
@@ -161,6 +177,6 @@ public class GatewayConfiguration {
     @Bean
     NettyHttpServer nettyHttpServer(GatewayProperties properties, GatewayRequestProcessor processor,
                                     InFlightRequests inFlight, GatewayLifecycleState lifecycle) {
-        return new NettyHttpServer(properties, processor, inFlight, lifecycle);
+        return new NettyHttpServer(properties, processor, inFlight, lifecycle, true);
     }
 }

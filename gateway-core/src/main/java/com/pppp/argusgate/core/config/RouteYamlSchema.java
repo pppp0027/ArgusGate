@@ -11,7 +11,9 @@ final class RouteYamlSchema {
     static final String ROOT = "argusgate.routes";
     static final Set<String> ROUTE_FIELDS = Set.of(
             "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy",
-            "rate-limit", "resilience");
+            "rate-limit", "resilience", "dubbo");
+    static final Set<String> DUBBO_FIELDS = Set.of("service", "interface", "method", "parameter-types",
+            "group", "version", "idempotent");
     static final Set<String> RATE_LIMIT_FIELDS = Set.of("capacity", "refill-tokens",
             "refill-period", "dimension");
     static final Set<String> RESILIENCE_FIELDS = Set.of("timeout", "retry", "circuit-breaker");
@@ -19,7 +21,7 @@ final class RouteYamlSchema {
     static final Set<String> CIRCUIT_BREAKER_FIELDS = Set.of("sliding-window-size", "minimum-calls",
             "failure-rate-threshold", "wait-duration-in-open-state", "permitted-calls-in-half-open");
     static final Set<String> OBJECT_PATHS = Set.of(
-            "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker");
+            "dubbo", "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker");
 
     private static final Set<String> ALLOWED = allAllowed();
     private static final Pattern ROUTE_PROPERTY = Pattern.compile(
@@ -46,18 +48,19 @@ final class RouteYamlSchema {
             throw invalid(name, "must name a route field using a numeric list index");
         }
         String fieldPath = matcher.group(2);
-        if (!ALLOWED.contains(fieldPath) && !METHOD_PROPERTY.matcher(fieldPath).matches()) {
+        if (!ALLOWED.contains(fieldPath) && !METHOD_PROPERTY.matcher(fieldPath).matches()
+                && !fieldPath.matches("dubbo\\.parameter-types\\[(0|[1-9][0-9]*)]")) {
             throw invalid(name, "is unsupported");
         }
         return new RoutePropertyKey(parseIndex(matcher.group(1), ROOT), fieldPath);
     }
 
-    static Integer matchMethodIndex(String fieldName, String routePath) {
-        Matcher matcher = METHOD_PROPERTY.matcher(fieldName);
+    static Integer matchListIndex(String fieldName, String routePath, String listName) {
+        Matcher matcher = Pattern.compile(Pattern.quote(listName) + "\\[(0|[1-9][0-9]*)]").matcher(fieldName);
         if (!matcher.matches()) {
             return null;
         }
-        return parseIndex(matcher.group(1), routePath + ".methods");
+        return parseIndex(matcher.group(1), routePath + "." + listName);
     }
 
     static int parseIndex(String value, String path) {
@@ -76,6 +79,9 @@ final class RouteYamlSchema {
 
     private static Set<String> allAllowed() {
         Set<String> allowed = new HashSet<>(ROUTE_FIELDS);
+        for (String field : DUBBO_FIELDS) {
+            allowed.add("dubbo." + field);
+        }
         for (String field : RATE_LIMIT_FIELDS) {
             allowed.add("rate-limit." + field);
         }

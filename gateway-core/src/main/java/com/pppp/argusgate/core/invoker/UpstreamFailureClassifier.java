@@ -18,6 +18,9 @@ public final class UpstreamFailureClassifier {
 
     public static AttemptFailureKind classify(Throwable failure) {
         Throwable cause = unwrap(failure);
+        if (cause instanceof UpstreamCallException call) {
+            return call.kind();
+        }
         if (cause instanceof CancellationException) {
             return AttemptFailureKind.CANCELLED;
         }

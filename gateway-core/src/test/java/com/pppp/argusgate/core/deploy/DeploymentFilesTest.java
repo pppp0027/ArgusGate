@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
@@ -97,6 +99,65 @@ class DeploymentFilesTest {
         String composeText = Files.readString(ROOT.resolve("deploy/docker-compose.yml"));
         assertThat(composeText).doesNotContain(":latest").doesNotContain("\n    privileged:")
                 .doesNotContain("network_mode: host").doesNotContain("./.env:");
+    }
+
+    @Test
+    void bothExistingDemoContainersExportDubboInternallyUnderOneIndependentServiceName() throws Exception {
+        Map<String, Object> compose = yaml(ROOT.resolve("deploy/docker-compose.yml"));
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, Object>> services = (Map<String, Map<String, Object>>) compose.get("services");
+        for (String name : List.of("demo-provider-a", "demo-provider-b")) {
+            @SuppressWarnings("unchecked")
+            Map<String, String> environment = (Map<String, String>) services.get(name).get("environment");
+            assertThat(environment).containsEntry("DEMO_DUBBO_ENABLED", "true")
+                    .containsEntry("DEMO_DUBBO_PORT", "20880")
+                    .containsEntry("DEMO_DUBBO_SERVICE_NAME", "demo-dubbo-provider")
+                    .containsEntry("DEMO_NACOS_PORT", "8082");
+            assertThat(ports(services.get(name))).noneMatch(port -> port.endsWith(":20880"));
+        }
+        assertThat(services.keySet()).filteredOn(name -> name.startsWith("demo-provider")).hasSize(2);
+    }
+
+    @Test
+    void nacosExampleAllowsOnlyTheFourConfiguredDemoRpcMethodsAndKeepsKeyUnusable() throws Exception {
+        JsonNode config = new ObjectMapper().readTree(ROOT.resolve("deploy/nacos/argusgate-gateway.json").toFile());
+        assertThat(config.path("schemaVersion").intValue()).isEqualTo(1);
+        assertThat(config.path("routes")).hasSize(5);
+        Set<String> methods = Set.of("echo", "add", "fail", "delay");
+        for (JsonNode route : config.path("routes")) {
+            if (!route.has("dubbo")) {
+                assertThat(route.path("route-id").textValue()).isEqualTo("demo-http");
+                assertThat(route.path("upstream-uri").textValue()).isEqualTo("lb://demo-provider");
+                continue;
+            }
+            JsonNode dubbo = route.path("dubbo");
+            String method = dubbo.path("method").textValue();
+            assertThat(methods).contains(method);
+            assertThat(route.path("route-id").textValue()).isEqualTo("demo-dubbo-" + method);
+            assertThat(route.path("path-pattern").textValue()).isEqualTo("/api/dubbo/" + method);
+            assertThat(route.has("upstream-uri")).isFalse();
+            assertThat(route.path("strip-prefix").intValue()).isZero();
+            assertThat(route.path("methods").toString()).isEqualTo("[\"POST\"]");
+            assertThat(route.path("auth-policy").textValue()).isEqualTo("API_KEY");
+            assertThat(dubbo.path("service").textValue()).isEqualTo("demo-dubbo-provider");
+            assertThat(dubbo.path("interface").textValue()).isEqualTo("com.pppp.argusgate.demo.dubbo.DemoEchoService");
+            String signature = switch (method) {
+                case "echo" -> "[\"java.lang.String\"]";
+                case "add" -> "[\"int\",\"int\"]";
+                case "delay" -> "[\"long\"]";
+                default -> "[]";
+            };
+            assertThat(dubbo.path("parameter-types").toString()).isEqualTo(signature);
+            if (method.equals("delay")) {
+                assertThat(route.path("resilience").path("timeout-ms").intValue()).isEqualTo(100);
+            }
+        }
+        JsonNode key = config.path("api-keys").get(0);
+        assertThat(key.path("key-hash").textValue()).startsWith("REPLACE_").doesNotMatch("[0-9a-f]{64}");
+        java.util.Set<String> allowed = new java.util.HashSet<>();
+        key.path("allowed-routes").forEach(route -> allowed.add(route.textValue()));
+        assertThat(allowed).containsExactlyInAnyOrder("demo-http", "demo-dubbo-echo", "demo-dubbo-add",
+                "demo-dubbo-fail", "demo-dubbo-delay");
     }
 
     @Test

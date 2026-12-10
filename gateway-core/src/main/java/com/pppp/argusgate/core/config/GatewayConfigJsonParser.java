@@ -25,6 +25,7 @@ import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
 import com.pppp.argusgate.model.route.RetryPolicy;
 import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 
 /**
  * Strict JSON to candidate conversion. Whole-configuration conflicts and references stay in
@@ -147,6 +148,7 @@ public final class GatewayConfigJsonParser {
         String pattern = null;
         List<String> methods = null;
         String upstream = null;
+        UpstreamTarget.Dubbo dubbo = null;
         Integer strip = null;
         String policy = null;
         RateLimitPolicy rateLimit = null;
@@ -174,6 +176,10 @@ public final class GatewayConfigJsonParser {
                     duplicate(fields, name, field, parser);
                     upstream = readString(parser, field);
                 }
+                case "dubbo" -> {
+                    duplicate(fields, name, field, parser);
+                    dubbo = parseDubbo(parser, field);
+                }
                 case "methods" -> {
                     duplicate(fields, name, field, parser);
                     methods = readStringArray(parser, field, false);
@@ -196,7 +202,10 @@ public final class GatewayConfigJsonParser {
         if (routeId == null) { throw missing(path + ".route-id", parser); }
         if (pattern == null) { throw missing(path + ".path-pattern", parser); }
         if (methods == null) { throw missing(path + ".methods", parser); }
-        if (upstream == null) { throw missing(path + ".upstream-uri", parser); }
+        if (fields.contains("upstream-uri") == fields.contains("dubbo")) {
+            throw new IllegalArgumentException("exactly one of upstream-uri or dubbo must be set at " + path
+                    + location(parser.currentLocation()));
+        }
         if (policy == null) { throw missing(path + ".auth-policy", parser); }
         AuthPolicy authPolicy;
         try {
@@ -205,19 +214,77 @@ public final class GatewayConfigJsonParser {
             throw new IllegalArgumentException("invalid auth-policy at " + path + ".auth-policy"
                     + location(parser.currentLocation()));
         }
-        URI uri;
-        try {
-            uri = URI.create(upstream);
-        } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("invalid upstream-uri at " + path + ".upstream-uri"
-                    + location(parser.currentLocation()));
+        UpstreamTarget target = dubbo;
+        if (upstream != null) {
+            try {
+                target = UpstreamTarget.parse(URI.create(upstream));
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException("invalid upstream-uri at " + path + ".upstream-uri"
+                        + location(parser.currentLocation()));
+            }
         }
         try {
-            return new Route(routeId, pattern, new LinkedHashSet<>(methods), uri,
+            return new Route(routeId, pattern, new LinkedHashSet<>(methods), target,
                     strip == null ? 0 : strip, authPolicy, rateLimit, resilience);
         } catch (IllegalArgumentException exception) {
             throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
                     + routeField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static UpstreamTarget.Dubbo parseDubbo(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.START_OBJECT) {
+            throw invalid(path, parser);
+        }
+        String service = null;
+        String interfaceName = null;
+        String method = null;
+        List<String> parameterTypes = null;
+        String group = "";
+        String version = "";
+        boolean idempotent = false;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) { break; }
+            if (next != JsonToken.FIELD_NAME) { throw invalid(path, parser); }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "service", "interface", "method", "group", "version" -> {
+                    duplicate(fields, name, field, parser);
+                    String value = readString(parser, field);
+                    switch (name) {
+                        case "service" -> service = value;
+                        case "interface" -> interfaceName = value;
+                        case "method" -> method = value;
+                        case "group" -> group = value;
+                        default -> version = value;
+                    }
+                }
+                case "parameter-types" -> {
+                    duplicate(fields, name, field, parser);
+                    parameterTypes = readStringArray(parser, field, false);
+                }
+                case "idempotent" -> {
+                    duplicate(fields, name, field, parser);
+                    JsonToken value = token(parser, field);
+                    if (value != JsonToken.VALUE_TRUE && value != JsonToken.VALUE_FALSE) {
+                        throw invalid(field, parser);
+                    }
+                    idempotent = value == JsonToken.VALUE_TRUE;
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        for (String required : List.of("service", "interface", "method", "parameter-types")) {
+            if (!fields.contains(required)) { throw missing(path + "." + required, parser); }
+        }
+        try {
+            return new UpstreamTarget.Dubbo(service, interfaceName, method, parameterTypes, group, version, idempotent);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path
+                    + location(parser.currentLocation()));
         }
     }
 

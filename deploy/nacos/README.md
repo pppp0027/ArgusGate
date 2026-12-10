@@ -2,6 +2,8 @@
 
 本目录保留任务 005 的 Nacos 操作步骤与历史演练记录；当前网关已支持任务 007 的路由超时、有限重试、熔断及实例被动健康，新的故障演练入口为 [docs/fault-drills.md](../../docs/fault-drills.md)。Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
 
+任务 009 已在本目录主示例加入四条 Dubbo 路由；以下新步骤仅为操作说明，新增 Dubbo 的真实 Compose/Nacos 发布、实例注册与故障演练尚未执行，需用户当次明确批准。第 9 节仍是任务 005 的历史记录，不涵盖 Dubbo。
+
 Nacos 只能运行在可信内网。本 Compose 仅供本机开发，缺少生产所需的 TLS、集群、外部存储和安全运维配置，不可直接用于生产。不要打印 `docker compose config`、容器环境或客户端 Properties，它们可能包含凭据；不要开启 shell 的 `set -x`。以下步骤是操作说明，**不是已执行的验收结果**。
 
 ## 1. 生成临时密钥并启动 Nacos
@@ -59,7 +61,7 @@ PY
 
 在控制台 `public` 命名空间的配置管理中，新建 `Data ID=argusgate-gateway.json`、`Group=ARGUSGATE`、格式 JSON；将临时文件中的完整 JSON 填入并发布。保持文件本地，不把真实哈希粘贴进验收记录、聊天或仓库。路由 `demo-http` 将 `/api/demo/**` 去掉前两段后转发到 `lb://demo-provider`，仅允许 GET/POST，使用 `API_KEY`。
 
-网关启用 Nacos 后仅从 Nacos 加载路由与 Key。配置缺失、空、非法、读取失败或服务端不可达都使网关启动失败；不得依赖 YAML 或 SDK 磁盘缓存兜底。JSON 必须整份发布，含 `schemaVersion=1`、`routes`、`api-keys`，未知字段和重复字段会被拒绝。路由可选的 `resilience` 与限流策略随完整配置热更新；时长用 `timeout-ms`、`initial-backoff-ms` 等整数毫秒字段，具体必填项和范围见 [配置参考](../../docs/config-reference.md)。仓库主示例不加入 `resilience`，此时全局超时、一次调用、不启用熔断的行为保持；`lb://` 实例仍受默认被动健康约束。
+网关启用 Nacos 后仅从 Nacos 加载路由与 Key。配置缺失、空、非法、读取失败或服务端不可达都使网关启动失败；不得依赖 YAML 或 SDK 磁盘缓存兜底。JSON 必须整份发布，含 `schemaVersion=1`、`routes`、`api-keys`，未知字段和重复字段会被拒绝。路由可选的 `resilience` 与限流策略随完整配置热更新；时长用 `timeout-ms`、`initial-backoff-ms` 等整数毫秒字段，具体必填项和范围见 [配置参考](../../docs/config-reference.md)。HTTP 示例不加入 `resilience`，保持全局超时、一次调用、不启用熔断；新增 Dubbo `delay` 路由配置 `timeout-ms=100` 用于超时检查，其余 Dubbo 路由使用全局超时。示例不配置重试，`lb://` 与 Dubbo 实例仍受默认被动健康约束。四条 Dubbo 路由均使用 POST、`strip-prefix=0`、独立服务名 `demo-dubbo-provider` 与固定接口 `com.pppp.argusgate.demo.dubbo.DemoEchoService`，Key 权限已同步包含对应路由 ID。
 
 ## 3. 启动网关和两个 demo 实例
 
@@ -69,11 +71,11 @@ PY
 mvn -pl demo-provider -am package -DskipTests
 mvn -pl gateway-core -am package -DskipTests
 
-SERVER_PORT=8082 DEMO_NACOS_WEIGHT=5 \
+SERVER_PORT=8082 DEMO_NACOS_WEIGHT=5 DEMO_DUBBO_ENABLED=true DEMO_DUBBO_PORT=20880 \
   java -jar demo-provider/target/demo-provider-0.1.0-SNAPSHOT.jar \
   > "$ARGUSGATE_NACOS_WORK/demo-8082.log" 2>&1 &
 ARGUSGATE_DEMO_A_PID=$!
-SERVER_PORT=8083 DEMO_NACOS_WEIGHT=1 \
+SERVER_PORT=8083 DEMO_NACOS_WEIGHT=1 DEMO_DUBBO_ENABLED=true DEMO_DUBBO_PORT=20881 \
   java -jar demo-provider/target/demo-provider-0.1.0-SNAPSHOT.jar \
   > "$ARGUSGATE_NACOS_WORK/demo-8083.log" 2>&1 &
 ARGUSGATE_DEMO_B_PID=$!
@@ -83,6 +85,8 @@ ARGUSGATE_GATEWAY_PID=$!
 ```
 
 等待两个 demo 的注册成功日志及网关监听成功日志，在控制台服务管理中确认 `DEFAULT_GROUP@@demo-provider` 有 `127.0.0.1:8082`、`127.0.0.1:8083` 两个健康、启用的临时实例，权重分别为 `5`、`1`，元数据只有 `scheme=http`。demo 注册失败采用 fail-fast：启动失败并清理已取得的 NamingService；关闭时先主动注销，再调用 SDK `shutDown()`。SDK 注册 RPC 的异常不附带原文或凭据进入应用错误日志。
+
+同时确认 `DEFAULT_GROUP@@demo-dubbo-provider` 有 `127.0.0.1:20880`、`127.0.0.1:20881` 两个健康临时实例，元数据 `scheme=dubbo`，权重同样为 5、1。本机两个进程共用网络命名空间，因此 RPC 端口必须不同；完整 Compose 复用现有两个 demo 容器，它们各自可用容器内 `20880`，且不发布 RPC 宿主机端口。HTTP `DEMO_NACOS_PORT` 仍只校验 HTTP 监听端口，RPC 注册一律读取实际导出端口，不借用 HTTP 端口字段。启用 Dubbo 后必须先导出、再完成普通 NamingService 注册，应用才能完成启动；失败会注销可能已注册实例、unexport 并关闭客户端。关闭时顺序同样为注销、unexport、客户端 shutdown。
 
 ### demo 启动参数
 
@@ -99,8 +103,11 @@ ARGUSGATE_GATEWAY_PID=$!
 | `argusgate.nacos.registration.port` | `DEMO_NACOS_PORT` | 不设置时读取 WebServerInitializedEvent 的实际端口；设置则必须在 1～65535 且与实际监听端口相同 |
 | `argusgate.nacos.registration.weight` | `DEMO_NACOS_WEIGHT` | `1.0`；有限正数，拒绝 0、负数、NaN 和无穷大 |
 | `server.port` | `SERVER_PORT` | `8082`；可设 `0` 由操作系统分配，注册仍使用事件中的实际端口 |
+| `argusgate.demo.dubbo.enabled` | `DEMO_DUBBO_ENABLED` | `false`；开启时要求 Nacos enabled，默认本地旧 HTTP 行为不变 |
+| `argusgate.demo.dubbo.port` | `DEMO_DUBBO_PORT` | `20880`；0～65535，`0` 使用 OS 临时可用端口再 export，注册使用实际 export 结果 |
+| `argusgate.demo.dubbo.service-name` | `DEMO_DUBBO_SERVICE_NAME` | `demo-dubbo-provider`；安全服务名且不得等于 HTTP 服务名 |
 
-注册 group 默认为 `DEFAULT_GROUP`，可通过 `DEMO_NACOS_GROUP` 修改，注册与注销使用同一配置分组。启用注册时，demo 的 `DEMO_NACOS_GROUP` 必须与网关 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关看不到实例并返回 503。分组在创建 Nacos 客户端前校验：非空、最多 128 个字母、数字、点、下划线或连字符。不实现 SDK 注解扫描、生产自动注册或额外重试。显式注册端口不是端口映射功能；当网关与 demo 不在同一主机时，必须配置真实可达 IP，不能继续注册回环地址。此例两个 demo 均运行在本机，Nacos 容器里的回环地址不会成为它们的监听地址。
+注册 group 默认为 `DEFAULT_GROUP`，可通过 `DEMO_NACOS_GROUP` 修改，注册与注销使用同一配置分组。启用注册时，demo 的 `DEMO_NACOS_GROUP` 必须与网关 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关看不到实例并返回 503。分组在创建 Nacos 客户端前校验：非空、最多 128 个字母、数字、点、下划线或连字符。HTTP 与 Dubbo 各持有独立普通 NamingService，复用同一客户端 Factory 和 Nacos 地址/凭据配置。Dubbo 使用固定 3.3.7 核心 API、`dubbo` 协议和程序化 `ServiceConfig`，没有 starter 或 Dubbo 注册中心；此例不新增 SDK 能力，不实现 SDK 注解扫描、生产自动注册或额外重试。显式注册端口不是端口映射功能；当网关与 demo 不在同一主机时，必须配置真实可达 IP，不能继续注册回环地址。此例两个 demo 均运行在本机，Nacos 容器里的回环地址不会成为它们的监听地址。
 
 ## 4. 收集安全的请求与分布证据
 
@@ -118,6 +125,28 @@ for argusgate_i in $(seq 1 600); do
     "http://127.0.0.1:8080/api/demo/echo/distribution-$argusgate_i"
 done > "$ARGUSGATE_NACOS_WORK/statuses.txt"
 ```
+
+Dubbo 请求同样通过上述函数发送 JSON 参数数组，以下状态和结果为待验证预期：
+
+```bash
+# 200，JSON "echo:hello"
+argusgate_request -i -H 'Content-Type: application/json' --data '["hello"]' \
+  http://127.0.0.1:8080/api/dubbo/echo
+# 200，JSON 5
+argusgate_request -i -H 'Content-Type: application/json' --data '[2,3]' \
+  http://127.0.0.1:8080/api/dubbo/add
+# 400，参数类型错误
+argusgate_request -i -H 'Content-Type: application/json' --data '["2",3]' \
+  http://127.0.0.1:8080/api/dubbo/add
+# 502，Provider 业务异常
+argusgate_request -i -H 'Content-Type: application/json' --data '[]' \
+  http://127.0.0.1:8080/api/dubbo/fail
+# 504，delay 路由时限为 100ms
+argusgate_request -i -H 'Content-Type: application/json' --data '[1000]' \
+  http://127.0.0.1:8080/api/dubbo/delay
+```
+
+后续停止 demo B 会同时注销 `8083` HTTP 与 `20881` RPC 实例；等待两个目录收敛后重复 Dubbo echo/add，按访问日志确认改选 A，记录传播期间实际错误。热更新可修改或删除 Dubbo 路由（删除时同步移除 Key 的权限），对照新请求行为和快照版本；重启 B、恢复完整配置后再清理。Dubbo 实例选择仍由网关自己的 ServiceDirectory、负载均衡与容错负责；直连泛化调用使用 failfast、Dubbo retries=0，不引入第二套发现或重试。任何真实结果只在获批并执行后另行追加记录。
 
 请求回显不含实例端口，不要把单次 200 当成负载均衡证据。使用网关访问日志中的上游服务/稳定实例标识，筛选 `/api/demo/echo/distribution-` 这 600 条请求，按实例标识计数并记录：实例集合与权重、总次数、每个实例次数、实际比例、非 200 次数、采样时的 configVersion。固定健康实例 `5:1` 且无其他流量时，一个完整 6 次周期应为 5/1，600 次应为 500/100；若采样时实例仍在同步或变化，等待稳定后重新采样并说明原因，不能改写结果迎合预期。
 

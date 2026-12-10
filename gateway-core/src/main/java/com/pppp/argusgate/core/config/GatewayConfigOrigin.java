@@ -35,7 +35,19 @@ public record GatewayConfigOrigin(String source, String revision) {
             field(digest, route.pathPattern());
             field(digest, Integer.toString(route.methods().size()));
             route.methods().stream().sorted().forEach(value -> field(digest, value));
-            field(digest, route.upstreamUri().toASCIIString());
+            if (route.target() instanceof com.pppp.argusgate.model.route.UpstreamTarget.Dubbo dubbo) {
+                field(digest, "dubbo:target");
+                field(digest, dubbo.serviceName());
+                field(digest, dubbo.interfaceName());
+                field(digest, dubbo.method());
+                field(digest, Integer.toString(dubbo.parameterTypes().size()));
+                dubbo.parameterTypes().forEach(value -> field(digest, value));
+                field(digest, dubbo.group());
+                field(digest, dubbo.version());
+                field(digest, Boolean.toString(dubbo.idempotent()));
+            } else {
+                field(digest, route.upstreamUri().toASCIIString());
+            }
             field(digest, Integer.toString(route.stripPrefix()));
             field(digest, route.authPolicy().name());
             var rateLimit = route.rateLimitPolicy();
