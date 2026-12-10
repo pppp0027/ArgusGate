@@ -28,10 +28,27 @@ import org.apache.dubbo.rpc.service.GenericService;
 public final class DubboReferenceCache implements AutoCloseable {
     public record Key(String service, String interfaceName, String group, String version,
                       String host, int port, int timeoutMillis) {
-        public static Key of(UpstreamTarget.Dubbo target, UpstreamInstance instance, Duration timeout) {
+        public static Key of(UpstreamTarget.Dubbo target, UpstreamInstance instance, Duration attemptTimeout) {
             return new Key(target.serviceName(), target.interfaceName(), target.group(),
-                    target.version(), instance.host(), instance.port(),
-                    (int) Math.max(1, Math.min(Integer.MAX_VALUE, timeout.toMillis())));
+                    target.version(), instance.host(), instance.port(), timeoutMillis(attemptTimeout));
+        }
+
+        /**
+         * Dubbo Reference timeouts are whole milliseconds. Sub-millisecond values become 1 ms,
+         * non-integral values round up so a configured timeout is never shortened, and values
+         * beyond the int range saturate. The same fixed attempt timeout always yields the same
+         * millisecond value, so the cache key is stable across requests and retries.
+         */
+        static int timeoutMillis(Duration attemptTimeout) {
+            if (attemptTimeout == null || attemptTimeout.isZero() || attemptTimeout.isNegative()) {
+                return 1;
+            }
+            long seconds = attemptTimeout.getSeconds();
+            if (seconds > Integer.MAX_VALUE / 1000L) {
+                return Integer.MAX_VALUE;
+            }
+            long millis = seconds * 1000L + (attemptTimeout.getNano() + 999_999L) / 1_000_000L;
+            return (int) Math.max(1, Math.min(Integer.MAX_VALUE, millis));
         }
     }
 

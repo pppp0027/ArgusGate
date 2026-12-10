@@ -12,6 +12,7 @@ import java.util.function.BooleanSupplier;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.invoker.AttemptTiming;
 import com.pppp.argusgate.core.invoker.ResolvedTarget;
 import com.pppp.argusgate.core.invoker.UpstreamCallException;
 import com.pppp.argusgate.core.invoker.UpstreamInvoker;
@@ -42,8 +43,9 @@ public final class DubboUpstreamInvoker implements UpstreamInvoker {
         DubboArgumentConverter.Arguments arguments = converter.convert(context.request(), target.parameterTypes());
         return new PreparedCall() {
             @Override public boolean retryAllowed() { return target.idempotent(); }
-            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget resolved, Duration timeout,
+            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget resolved, AttemptTiming timing,
                                                                          BooleanSupplier started) {
+                Duration timeout = timing.effectiveTimeout();
                 long deadline = System.nanoTime() + timeout.toNanos();
                 var dispatched = new java.util.concurrent.atomic.AtomicBoolean();
                 var responded = new java.util.concurrent.atomic.AtomicBoolean();
@@ -52,7 +54,8 @@ public final class DubboUpstreamInvoker implements UpstreamInvoker {
                         if (resolved.instance() == null || !"dubbo".equals(resolved.instance().scheme())) {
                             throw DubboCallExecutor.unavailable();
                         }
-                        var service = references.get(DubboReferenceCache.Key.of(target, resolved.instance(), timeout));
+                        var service = references.get(DubboReferenceCache.Key.of(target, resolved.instance(),
+                                timing.attemptTimeout()));
                         Object[] attemptArguments = arguments.copy();
                         clearContext();
                         RpcContext.getClientAttachment().setAttachment("traceId", context.traceId());
