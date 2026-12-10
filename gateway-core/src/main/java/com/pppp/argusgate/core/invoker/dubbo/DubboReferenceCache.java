@@ -7,10 +7,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Predicate;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.invoker.UpstreamCallException;
@@ -24,7 +23,14 @@ import org.apache.dubbo.rpc.model.ApplicationModel;
 import org.apache.dubbo.rpc.model.FrameworkModel;
 import org.apache.dubbo.rpc.service.GenericService;
 
-/** Owns single-flight, bounded direct References and rejects retired targets at creation publication. */
+/**
+ * Owns bounded, single-flight direct References keyed by the fixed attempt timeout. Callers hold
+ * a lease: retirement, eviction, and shutdown never physically close a Reference that still has a
+ * lease. Entries move through CREATING (one factory call, waiters reserved), ACTIVE (leases may be
+ * granted), RETIRED (only eligible old-snapshot leases may be granted), CLOSING (detached,
+ * physical close in flight), and CLOSED (terminal). Only this cache's monitor protects entry
+ * state, lease counts, and the capacity counters; physical closes always run outside that monitor.
+ */
 public final class DubboReferenceCache implements AutoCloseable {
     public record Key(String service, String interfaceName, String group, String version,
                       String host, int port, int timeoutMillis) {
@@ -56,15 +62,62 @@ public final class DubboReferenceCache implements AutoCloseable {
         GenericService service();
         @Override void close();
     }
+
     @FunctionalInterface interface Factory { Reference create(Key key); }
+
+    /**
+     * Read-only validity view owned by the lifecycle that owns current configuration and discovery
+     * state. Implementations must be lock-free and must not throw; the cache reads them only to
+     * decide when an entry starts or stops being reusable, never to reject a fixed old snapshot.
+     */
+    @FunctionalInterface interface Validity {
+        Target inspect(Key key);
+
+        record Target(boolean configured, boolean instancePresent, long version) {
+            public Target {
+                if (version < 0) { throw new IllegalArgumentException("validity version must not be negative"); }
+            }
+        }
+    }
+
+    /** One use of a cached Reference; close is idempotent and triggers cleanup if it was the last. */
+    public final class Lease implements AutoCloseable {
+        private final Entry entry;
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        private Lease(Entry entry) { this.entry = entry; }
+
+        public GenericService service() { return entry.reference.service(); }
+
+        @Override public void close() {
+            if (released.compareAndSet(false, true)) { release(entry); }
+        }
+    }
+
+    private enum State { CREATING, ACTIVE, RETIRED, CLOSING, CLOSED }
+
+    private static final class Entry {
+        private final Key key;
+        private State state = State.CREATING;
+        private Reference reference;
+        private int leases;
+        private Long retireCutoff;
+        private UpstreamCallException failure;
+
+        private Entry(Key key) { this.key = key; }
+    }
+
+    private static final Validity ALWAYS_VALID = key -> new Validity.Target(true, true, 0);
 
     private final int maximum;
     private final Factory factory;
     private final AutoCloseable model;
-    private final Map<Key, CompletableFuture<Reference>> entries = new LinkedHashMap<>(16, .75f, true);
-    private Predicate<Key> allowed = key -> true;
-    private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Map<Key, Entry> entries = new LinkedHashMap<>(16, .75f, true);
+    private final AtomicBoolean closed = new AtomicBoolean();
+    private Validity validity = ALWAYS_VALID;
     private int closing;
+    private int creations;
+    private int leases;
 
     public DubboReferenceCache(int maximum, Duration connectTimeout) {
         if (maximum < 1) { throw new IllegalArgumentException("maximum references must be positive"); }
@@ -84,115 +137,234 @@ public final class DubboReferenceCache implements AutoCloseable {
         this.model = () -> { };
     }
 
-    synchronized void admission(Predicate<Key> allowed) {
-        this.allowed = Objects.requireNonNull(allowed);
+    synchronized void validity(Validity validity) {
+        this.validity = Objects.requireNonNull(validity);
     }
 
-    public GenericService get(Key key) throws InterruptedException {
+    /**
+     * Acquires one lease for a request fixed on {@code snapshotVersion}. Admission never consults
+     * current configuration or discovery to reject that snapshot: a configuration-retired entry
+     * grants only versions earlier than its cutoff, while an entry retired only by instance loss
+     * grants every caller because the caller's already-selected target is authoritative.
+     */
+    public Lease acquire(Key key, long snapshotVersion) throws InterruptedException {
         while (true) {
-            CompletableFuture<Reference> slot;
+            Entry entry;
             boolean creator = false;
             Reference evicted = null;
+            Reference rejectedOrphan = null;
+            UpstreamCallException rejected = null;
             synchronized (this) {
-                checkAllowed(key);
-                slot = entries.get(key);
-                if (slot == null) {
+                if (closed.get()) { throw unavailable(); }
+                entry = entries.get(key);
+                if (entry == null) {
                     if (entries.size() + closing >= maximum) {
                         evicted = detachEvictionVictim();
-                    }
-                    if (evicted == null) {
-                        slot = new CompletableFuture<>();
-                        entries.put(key, slot);
+                        if (evicted == null) { throw unavailable(); }
+                    } else {
+                        entry = new Entry(key);
+                        reserve(entry);
+                        creations++;
+                        entries.put(key, entry);
                         creator = true;
                     }
+                } else if (entry.state == State.CREATING) {
+                    reserve(entry);
+                    try {
+                        while (entry.state == State.CREATING) { wait(); }
+                    } catch (InterruptedException failure) {
+                        if (entry.state == State.CREATING) {
+                            unreserve(entry);
+                            notifyAll();
+                            throw failure;
+                        }
+                        Thread.currentThread().interrupt();
+                    }
+                    if (entry.state == State.ACTIVE
+                            || (entry.state == State.RETIRED
+                                && (grantable(entry, snapshotVersion) || reactivate(entry)))) {
+                        return new Lease(entry);
+                    }
+                    unreserve(entry);
+                    rejectedOrphan = detachIdle(entry);
+                    notifyAll();
+                    rejected = entry.failure != null ? entry.failure : unavailable();
+                } else if (entry.state == State.ACTIVE) {
+                    reserve(entry);
+                    return new Lease(entry);
+                } else if (entry.state == State.RETIRED
+                        && (grantable(entry, snapshotVersion) || reactivate(entry))) {
+                    reserve(entry);
+                    return new Lease(entry);
+                } else {
+                    throw unavailable();
                 }
             }
             if (evicted != null) {
                 closeDetached(evicted);
                 continue;
             }
+            if (rejected != null) {
+                if (rejectedOrphan != null) { closeDetached(rejectedOrphan); }
+                throw rejected;
+            }
             if (creator) {
-                Reference reference = null;
-                boolean discard = false;
-                try {
-                    reference = factory.create(key);
-                    synchronized (this) {
-                        if (closed.get() || !allowed.test(key) || entries.get(key) != slot) {
-                            entries.remove(key, slot);
-                            slot.completeExceptionally(DubboCallExecutor.unavailable());
-                            discard = true;
-                        } else {
-                            slot.complete(reference);
-                        }
-                    }
-                } catch (Throwable failure) {
-                    if (reference != null) { safeClose(reference); }
-                    synchronized (this) {
-                        entries.remove(key, slot);
-                        slot.completeExceptionally(safeFailure());
-                    }
-                }
-                if (discard) { safeClose(reference); }
-            }
-            try {
-                Reference reference = slot.get();
-                synchronized (this) { checkAllowed(key); }
-                return reference.service();
-            } catch (ExecutionException failure) {
-                if (failure.getCause() instanceof UpstreamCallException safe) { throw safe; }
-                throw safeFailure();
+                return createAndPublish(key, entry, snapshotVersion);
             }
         }
-    }
-
-    /** Called only by the lifecycle worker, never by a publication/discovery callback. */
-    public void retireInvalid() {
-        if (closed.get()) { return; }
-        List<Reference> retired = new ArrayList<>();
-        synchronized (this) {
-            Iterator<Map.Entry<Key, CompletableFuture<Reference>>> iterator = entries.entrySet().iterator();
-            while (iterator.hasNext()) {
-                var entry = iterator.next();
-                if (!allowed.test(entry.getKey())) {
-                    CompletableFuture<Reference> slot = entry.getValue();
-                    iterator.remove();
-                    if (!slot.isDone()) {
-                        slot.completeExceptionally(DubboCallExecutor.unavailable());
-                    } else if (!slot.isCompletedExceptionally()) {
-                        Reference reference = slot.getNow(null);
-                        if (reference != null) {
-                            retired.add(reference);
-                            closing++;
-                        }
-                    }
-                }
-            }
-        }
-        for (Reference reference : retired) { closeDetached(reference); }
-    }
-
-    private void checkAllowed(Key key) {
-        if (closed.get() || !allowed.test(key)) { throw DubboCallExecutor.unavailable(); }
     }
 
     /**
-     * Detaches one completed entry under the cache monitor. Physical close happens outside the
-     * monitor; closing entries still count against the bound until their close completes.
+     * Reconciles completed entries against current validity. Called only by the lifecycle worker,
+     * never by a publication or discovery callback. Invalid entries are marked retired and close
+     * once idle; a route or instance that becomes valid again may cancel the retirement.
      */
-    private Reference detachEvictionVictim() {
-        Iterator<Map.Entry<Key, CompletableFuture<Reference>>> iterator = entries.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            CompletableFuture<Reference> slot = entry.getValue();
-            if (!slot.isDone()) { continue; }
-            iterator.remove();
-            if (slot.isCompletedExceptionally()) { return null; }
-            Reference reference = slot.getNow(null);
-            if (reference == null) { return null; }
-            closing++;
-            return reference;
+    public void reconcile() {
+        if (closed.get()) { return; }
+        List<Reference> idle = new ArrayList<>();
+        synchronized (this) {
+            if (closed.get()) { return; }
+            Iterator<Map.Entry<Key, Entry>> iterator = entries.entrySet().iterator();
+            while (iterator.hasNext()) {
+                Entry entry = iterator.next().getValue();
+                if (entry.state != State.ACTIVE && entry.state != State.RETIRED) { continue; }
+                Validity.Target target = validity.inspect(entry.key);
+                if (target.configured() && target.instancePresent()) {
+                    entry.state = State.ACTIVE;
+                    entry.retireCutoff = null;
+                    continue;
+                }
+                entry.state = State.RETIRED;
+                entry.retireCutoff = target.configured() ? null : target.version();
+                if (entry.leases == 0) {
+                    iterator.remove();
+                    entry.state = State.CLOSING;
+                    closing++;
+                    idle.add(entry.reference);
+                }
+            }
+            notifyAll();
         }
-        throw DubboCallExecutor.unavailable();
+        idle.forEach(this::closeDetached);
+    }
+
+    private Lease createAndPublish(Key key, Entry entry, long snapshotVersion) {
+        Reference reference;
+        try {
+            reference = factory.create(key);
+        } catch (Throwable failure) {
+            failCreation(entry);
+            throw safeFailure();
+        }
+        Reference discard = null;
+        boolean granted;
+        synchronized (this) {
+            creations--;
+            if (closed.get() || entry.state != State.CREATING || entries.get(key) != entry) {
+                entry.state = State.CLOSED;
+                entries.remove(key, entry);
+                discard = reference;
+                granted = false;
+            } else {
+                Validity.Target target = validity.inspect(key);
+                entry.reference = reference;
+                if (target.configured() && target.instancePresent()) {
+                    entry.state = State.ACTIVE;
+                } else {
+                    entry.state = State.RETIRED;
+                    entry.retireCutoff = target.configured() ? null : target.version();
+                }
+                granted = entry.state == State.ACTIVE
+                        || (entry.state == State.RETIRED && grantable(entry, snapshotVersion));
+                if (!granted) { unreserve(entry); }
+            }
+            notifyAll();
+        }
+        if (discard != null) {
+            safeClose(discard);
+            throw unavailable();
+        }
+        if (!granted) {
+            Reference orphan;
+            synchronized (this) {
+                orphan = detachIdle(entry);
+                notifyAll();
+            }
+            if (orphan != null) { closeDetached(orphan); }
+            throw unavailable();
+        }
+        return new Lease(entry);
+    }
+
+    private void failCreation(Entry entry) {
+        synchronized (this) {
+            creations--;
+            entries.remove(entry.key, entry);
+            entry.state = State.CLOSED;
+            entry.failure = safeFailure();
+            unreserve(entry);
+            notifyAll();
+        }
+    }
+
+    /** Configuration retirement denies snapshots at or after the cutoff; snapshot 0 means open. */
+    private static boolean grantable(Entry entry, long snapshotVersion) {
+        return entry.retireCutoff == null || snapshotVersion < entry.retireCutoff;
+    }
+
+    /** Re-validates a retired entry under the monitor; current state may only restore usability. */
+    private boolean reactivate(Entry entry) {
+        Validity.Target target = validity.inspect(entry.key);
+        if (target.configured() && target.instancePresent()) {
+            entry.state = State.ACTIVE;
+            entry.retireCutoff = null;
+            return true;
+        }
+        return false;
+    }
+
+    /** Detaches a zero-lease retired entry; the caller closes the returned Reference outside. */
+    private Reference detachIdle(Entry entry) {
+        if (entry.state != State.RETIRED || entry.leases != 0) { return null; }
+        entries.remove(entry.key, entry);
+        entry.state = State.CLOSING;
+        closing++;
+        return entry.reference;
+    }
+
+    /** Detaches the least recently used complete entry without leases; close happens outside. */
+    private Reference detachEvictionVictim() {
+        Iterator<Map.Entry<Key, Entry>> iterator = entries.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Entry candidate = iterator.next().getValue();
+            if (candidate.state != State.ACTIVE && candidate.state != State.RETIRED) { continue; }
+            if (candidate.leases != 0) { continue; }
+            iterator.remove();
+            candidate.state = State.CLOSING;
+            closing++;
+            return candidate.reference;
+        }
+        return null;
+    }
+
+    private void release(Entry entry) {
+        Reference idle = null;
+        synchronized (this) {
+            unreserve(entry);
+            idle = detachIdle(entry);
+            notifyAll();
+        }
+        if (idle != null) { closeDetached(idle); }
+    }
+
+    private void reserve(Entry entry) {
+        entry.leases++;
+        leases++;
+    }
+
+    private void unreserve(Entry entry) {
+        entry.leases--;
+        leases--;
     }
 
     private void closeDetached(Reference reference) {
@@ -207,11 +379,16 @@ public final class DubboReferenceCache implements AutoCloseable {
     }
 
     private static void safeClose(Reference reference) {
+        if (reference == null) { return; }
         try { reference.close(); } catch (RuntimeException ignored) { }
     }
 
     private static UpstreamCallException safeFailure() {
         return new UpstreamCallException(GatewayErrorCode.BAD_GATEWAY, false, false, AttemptFailureKind.CONNECT_FAILURE);
+    }
+
+    private static UpstreamCallException unavailable() {
+        return DubboCallExecutor.unavailable();
     }
 
     private static Reference create(ApplicationModel application, Key key, Duration connectTimeout) {
@@ -243,33 +420,38 @@ public final class DubboReferenceCache implements AutoCloseable {
         }
     }
 
+    /**
+     * Stops admission, fails creators and waiters, waits a bounded time for outstanding leases and
+     * creations, then closes every remaining Reference and the client model outside the monitor.
+     */
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) { return; }
         Thread closer = new Thread(() -> {
             List<Reference> references = new ArrayList<>();
             synchronized (this) {
-                for (CompletableFuture<Reference> slot : entries.values()) {
-                    if (!slot.isDone()) {
-                        slot.completeExceptionally(DubboCallExecutor.unavailable());
-                    } else if (!slot.isCompletedExceptionally()) {
-                        Reference reference = slot.getNow(null);
-                        if (reference != null) { references.add(reference); }
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+                for (Entry entry : entries.values()) {
+                    if (entry.state == State.CREATING) {
+                        entry.state = State.CLOSED;
+                        entry.failure = unavailable();
+                    }
+                }
+                notifyAll();
+                awaitUnderLock(() -> leases == 0 && creations == 0, deadline);
+                for (Entry entry : entries.values()) {
+                    if (entry.reference != null) {
+                        entry.state = State.CLOSING;
+                        closing++;
+                        references.add(entry.reference);
                     }
                 }
                 entries.clear();
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-                while (closing > 0) {
-                    long remaining = deadline - System.nanoTime();
-                    if (remaining <= 0) { break; }
-                    try {
-                        TimeUnit.NANOSECONDS.timedWait(this, remaining);
-                    } catch (InterruptedException failure) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
+                notifyAll();
             }
-            references.forEach(DubboReferenceCache::safeClose);
+            references.forEach(this::closeDetached);
+            synchronized (this) {
+                awaitUnderLock(() -> closing == 0, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+            }
             try { model.close(); } catch (Exception ignored) { }
         }, "argusgate-dubbo-reference-close");
         closer.setDaemon(true);
@@ -281,5 +463,18 @@ public final class DubboReferenceCache implements AutoCloseable {
                 closer.interrupt();
             }
         } catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
+    }
+
+    private void awaitUnderLock(BooleanSupplier condition, long deadline) {
+        while (!condition.getAsBoolean()) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) { return; }
+            try {
+                TimeUnit.NANOSECONDS.timedWait(this, remaining);
+            } catch (InterruptedException failure) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
     }
 }

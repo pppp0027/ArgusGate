@@ -208,6 +208,26 @@ class DubboUpstreamInvokerTest {
         }
     }
 
+    @Test void oldSnapshotRequestUsesItsFixedVersionForReferenceAdmission() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        GenericService service = (method, types, args) -> "ok";
+        try (var workers = DubboCallExecutorTest.executor(1);
+             var references = new DubboReferenceCache(4, key -> {
+                 created.incrementAndGet();
+                 return new DubboReferenceCache.Reference() {
+                     public GenericService service() { return service; }
+                     public void close() { }
+                 };
+             })) {
+            // The request context is fixed on snapshot version 1 while current validity is 2.
+            references.validity(key -> new DubboReferenceCache.Validity.Target(false, false, 2));
+            var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
+            assertThat(call.invoke(resolved(1234), timing(TIMEOUT), () -> true)
+                    .get(3, TimeUnit.SECONDS).status()).isEqualTo(200);
+            assertThat(created).hasValue(1);
+        }
+    }
+
     static AttemptTiming timing(Duration timeout) {
         return new AttemptTiming(timeout, timeout);
     }

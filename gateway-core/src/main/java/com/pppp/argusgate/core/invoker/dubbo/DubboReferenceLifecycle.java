@@ -6,12 +6,17 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.model.route.UpstreamTarget;
 
-/** Reconciles reference retirement off publication threads; admission always reads current owners. */
+/**
+ * Owns config/discovery validity judgment, subscription handles, and off-thread retirement
+ * reconciliation. Publication and discovery callbacks only wake the worker; they never wait for
+ * Reference creation or close.
+ */
 public final class DubboReferenceLifecycle implements AutoCloseable {
     private final GatewayConfigStore store;
     private final ServiceDirectory directory;
@@ -31,19 +36,28 @@ public final class DubboReferenceLifecycle implements AutoCloseable {
         this.store = store;
         this.directory = directory;
         this.cache = cache;
-        cache.admission(this::allowed);
+        cache.validity(this::inspect);
         publication = store.onPublish(snapshot -> wakeup());
         instances = directory.onInstancesChanged(this::wakeup);
     }
 
-    private boolean allowed(DubboReferenceCache.Key key) {
-        if (closed.get()) { return false; }
-        boolean routePresent = store.current().routes().routes().stream().anyMatch(route ->
+    /**
+     * Lock-free current validity read. The cache uses it only to decide whether an entry starts or
+     * stops being reusable; a request fixed on an older snapshot is never rejected by this view.
+     */
+    private DubboReferenceCache.Validity.Target inspect(DubboReferenceCache.Key key) {
+        GatewayConfigSnapshot current = store.current();
+        boolean configured = current.routes().routes().stream().anyMatch(route ->
                 route.target() instanceof UpstreamTarget.Dubbo target
-                && target.serviceName().equals(key.service()) && target.interfaceName().equals(key.interfaceName())
-                && target.group().equals(key.group()) && target.version().equals(key.version()));
-        return routePresent && directory.instances(key.service()).stream().anyMatch(instance ->
-                "dubbo".equals(instance.scheme()) && instance.host().equals(key.host()) && instance.port() == key.port());
+                && target.serviceName().equals(key.service())
+                && target.interfaceName().equals(key.interfaceName())
+                && target.group().equals(key.group())
+                && target.version().equals(key.version()));
+        boolean present = directory.instances(key.service()).stream().anyMatch(instance ->
+                "dubbo".equals(instance.scheme())
+                && instance.host().equals(key.host())
+                && instance.port() == key.port());
+        return new DubboReferenceCache.Validity.Target(configured, present, current.version());
     }
 
     private void wakeup() {
@@ -56,7 +70,7 @@ public final class DubboReferenceLifecycle implements AutoCloseable {
 
     private void reconcile() {
         try {
-            while (!closed.get() && dirty.getAndSet(false)) { cache.retireInvalid(); }
+            while (!closed.get() && dirty.getAndSet(false)) { cache.reconcile(); }
         } finally {
             scheduled.set(false);
             if (dirty.get() && !closed.get()) { wakeup(); }

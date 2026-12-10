@@ -114,7 +114,7 @@ liveness 只反映进程和 Netty 生命周期；Nacos、Redis 或下游运行�
 
 ### Dubbo 泛化调用
 
-Dubbo 路由从配置读取服务名、接口、方法和参数类型，客户端只发送 JSON 参数数组。网关不依赖示例接口 JAR，继续使用现有 Nacos 服务目录选择实例，再通过直连 Reference 调用。Dubbo 注册发现关闭，Cluster 固定 `failfast`、`retries=0`；重试、熔断和实例健康由网关统一治理。同步调用、Reference 创建和响应序列化均进入独立有界业务线程池。
+Dubbo 路由从配置读取服务名、接口、方法和参数类型，客户端只发送 JSON 参数数组。网关不依赖示例接口 JAR，继续使用现有 Nacos 服务目录选择实例，再通过直连 Reference 调用。Dubbo 注册发现关闭，Cluster 固定 `failfast`、`retries=0`；重试、熔断和实例健康由网关统一治理。Reference 缓存键只使用路由固定的单次尝试超时，不使用逐请求变化的剩余预算；每次调用持有可关闭租约，配置退役、实例移除和淘汰在最后一个租约释放后关闭。同步调用、Reference 创建和响应序列化均进入独立有界业务线程池。
 
 按 [部署说明](deploy/README.md) 启用示例 Dubbo Provider 并发布完整 Nacos 示例配置后，在持有本地演示 Key 的终端调用：
 
