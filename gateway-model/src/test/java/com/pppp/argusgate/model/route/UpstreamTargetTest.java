@@ -12,6 +12,66 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 class UpstreamTargetTest {
 
     @Test
+    void dubboTargetCopiesTheAllowlistAndDoesNotInventAnHttpUri() {
+        var types = new java.util.ArrayList<>(java.util.List.of("java.lang.String", "com.example.Payload"));
+        var target = new UpstreamTarget.Dubbo("demo", "com.example.EchoService", "echo", types, "", "", false);
+        types.clear();
+        assertThat(target.parameterTypes()).containsExactly("java.lang.String", "com.example.Payload");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> target.parameterTypes().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+        org.assertj.core.api.Assertions.assertThatIllegalStateException().isThrownBy(target::uri)
+                .withMessage("Dubbo target has no HTTP URI");
+        assertThatIllegalArgumentException().isThrownBy(() -> new Route("rpc", "/rpc/**",
+                java.util.Set.of("POST"), target, 1, AuthPolicy.NONE)).withMessageContaining("strip-prefix");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"boolean", "java.lang.Boolean", "byte", "java.lang.Byte", "short", "java.lang.Short",
+            "int", "java.lang.Integer", "long", "java.lang.Long", "float", "java.lang.Float", "double",
+            "java.lang.Double", "java.math.BigDecimal", "java.lang.String", "java.util.List", "java.util.Map",
+            "com.example.DoesNotExist", "com.example.Outer$Inner"})
+    void acceptsSupportedTypesWithoutLoadingBusinessClasses(String type) {
+        assertThat(new UpstreamTarget.Dubbo("demo", "com.example.EchoService", "echo",
+                java.util.List.of(type), "", "", false).parameterTypes()).containsExactly(type);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"void", "char", "java.lang.Character", "java.lang.Object", "java.util.Set",
+            "java.time.Instant", "int[]", "[I", "com.example.Payload[]", "Payload", "com..Payload",
+            "com.example.class", "com.example.Payload ", "javax.naming.InitialContext", "jdk.internal.Unsafe"})
+    void rejectsUnsupportedParameterTypesWithoutEchoingTheirValues(String type) {
+        assertThatIllegalArgumentException().isThrownBy(() -> new UpstreamTarget.Dubbo("demo",
+                "com.example.EchoService", "echo", java.util.List.of(type), "", "", false))
+                .withMessage("dubbo.parameter-types[0] is unsupported");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"$invoke", "$invokeAsync", "$echo", "", "two words", "class", "a.b"})
+    void rejectsInvalidAndGenericEntrypointMethods(String method) {
+        assertThatIllegalArgumentException().isThrownBy(() -> new UpstreamTarget.Dubbo("demo",
+                "com.example.EchoService", method, java.util.List.of(), "", "", false))
+                .withMessageContaining("dubbo.method");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EchoService", "com..EchoService", "com.example.*", "com.example.class",
+            "com.example.EchoService ", "com.example.EchoService;evil"})
+    void rejectsInvalidInterfaceNames(String name) {
+        assertThatIllegalArgumentException().isThrownBy(() -> new UpstreamTarget.Dubbo("demo", name,
+                "echo", java.util.List.of(), "", "", false)).withMessageContaining("dubbo.interface");
+    }
+
+    @Test
+    void requiresExplicitTypesAndNonNullOptionalFields() {
+        assertThatIllegalArgumentException().isThrownBy(() -> new UpstreamTarget.Dubbo("demo",
+                "com.example.EchoService", "echo", null, "", "", false));
+        assertThatIllegalArgumentException().isThrownBy(() -> new UpstreamTarget.Dubbo("demo",
+                "com.example.EchoService", "echo", java.util.List.of(), null, "", false));
+        assertThatIllegalArgumentException().isThrownBy(() -> new UpstreamTarget.Dubbo("bad/service",
+                "com.example.EchoService", "echo", java.util.List.of(), "", "", false));
+    }
+
+    @Test
     void parsesStaticAndServiceTargetsAndKeepsOptionalServiceBasePath() {
         assertThat(UpstreamTarget.parse(URI.create("https://example.internal/base")))
                 .isInstanceOf(UpstreamTarget.Static.class);

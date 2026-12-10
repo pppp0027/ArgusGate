@@ -63,6 +63,57 @@ class NacosConfigSourceTest {
     }
 
     @Test
+    void dubboBootstrapAndLaterUpdatesUseTheSameExplicitCapabilities() {
+        String dubbo = A.replace("\"upstream-uri\":\"http://localhost:8082\"",
+                "\"dubbo\":{\"service\":\"rpc-provider\",\"interface\":\"com.example.EchoService\","
+                        + "\"method\":\"echo\",\"parameter-types\":[]}");
+        FakeClient enabledClient = new FakeClient(dubbo);
+        try (NacosConfigSource enabled = new NacosConfigSource(enabledClient, new GatewayConfigJsonParser())) {
+            var store = enabled.bootstrap(Clock.systemUTC(), false, true);
+            assertThat(store.current().referencedServices()).containsExactly("rpc-provider");
+            var initial = store.current();
+            enabled.activate();
+            enabledClient.listener.accept(dubbo.replace("\"method\":\"echo\"", "\"method\":\"add\""));
+            awaitVersion(store, 2);
+            assertThat(((com.pppp.argusgate.model.route.UpstreamTarget.Dubbo)
+                    store.current().routes().routes().get(0).target()).method()).isEqualTo("add");
+            assertThat(((com.pppp.argusgate.model.route.UpstreamTarget.Dubbo)
+                    initial.routes().routes().get(0).target()).method()).isEqualTo("echo");
+        }
+        FakeClient disabledClient = new FakeClient(dubbo);
+        try (NacosConfigSource disabled = new NacosConfigSource(disabledClient, new GatewayConfigJsonParser())) {
+            assertThatThrownBy(() -> disabled.bootstrap(Clock.systemUTC(), false))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires Dubbo infrastructure");
+        }
+        assertThat(disabledClient.closed).isTrue();
+        var updateClient = new FakeClient(A);
+        try (var source = new NacosConfigSource(updateClient, new GatewayConfigJsonParser())) {
+            var store = source.bootstrap(Clock.systemUTC(), false, false);
+            var initial = store.current();
+            var rejected = new CountDownLatch(1);
+            store.onUpdate((origin, success) -> { if (!success) { rejected.countDown(); } });
+            source.activate();
+            updateClient.listener.accept(dubbo);
+            await(rejected);
+            assertThat(store.current()).isSameAs(initial);
+            assertThat(store.current().version()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void explicitDiscoveryCapabilityCannotBeBypassedByNacosBootstrap() {
+        String dubbo = A.replace("\"upstream-uri\":\"http://localhost:8082\"",
+                "\"dubbo\":{\"service\":\"rpc-provider\",\"interface\":\"com.example.EchoService\","
+                        + "\"method\":\"echo\",\"parameter-types\":[]}");
+        var client = new FakeClient(dubbo);
+        try (var source = new NacosConfigSource(client, new GatewayConfigJsonParser())) {
+            assertThatThrownBy(() -> source.bootstrap(Clock.systemUTC(),
+                    new com.pppp.argusgate.core.config.GatewayConfigCapabilities(false, false, true)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires service discovery");
+        }
+    }
+
+    @Test
     void initialRemoteFailureFailsBootstrapAndReleasesClient() {
         FakeClient client = new FakeClient(A);
         client.failRead = true;

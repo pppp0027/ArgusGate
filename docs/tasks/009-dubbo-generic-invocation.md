@@ -357,6 +357,22 @@ service + interface + group + version + instance host + instance port + attempt 
   - 健康与管理端点语义；
   - Nacos JSON `schemaVersion=1`。
 
+### 12.1 本次实施边界细化
+
+- 协议适配采用 `UpstreamInvoker`：先准备参数，再接纳执行，只有适配器声明实际开始尝试时才记录 attempts、最后实例及 retry。安全失败结果分别表达下游失败与重试资格；不向领域层传播 Dubbo 类型。
+- Reference 创建/复用/关闭由缓存拥有；业务任务与有界池由执行器拥有；配置/实例派生的失效状态与监听句柄由 Reference 生命周期协调器拥有；三者不合并为万能 runtime。
+- 目录实例变化增加窄的多订阅 `onInstancesChanged` 边界，保留既有单槽指标 observer。订阅登记与变更登记由目录生命周期锁协调，注册后提供一次初始唤醒；通知不携带可能迟到的实例列表，消费者始终重读权威目录。通知在锁外执行，回调只合并清理工作，异常逐个隔离；注销幂等，已取得的在途回调允许完成，消费者关闭标志阻止后续任务与资源重建。
+- 配置变化复用 `onPublish`，不修改 `GatewayConfigStore` 职责。实例协议复用已有 `scheme`，缺省仍为 HTTP；协议过滤同时作用于普通选择与恢复探测。
+- Netty 停止接受/排空和最终 transport 释放分阶段执行；新增窄的关闭生命周期只协调顺序，不承担协议、并发状态或指标规则。
+- 本次固定 Dubbo `3.3.7`（Maven Central 元数据核对），最终以依赖树、Java 17 编译及进程内随机端口测试核验兼容性；不引入 Starter 或 Dubbo 注册发现。
+
+### 12.2 审查后收敛（P1）
+
+- 序列化失败、1 MiB 上限和序列化后的截止时间属于网关侧失败，`downstreamFailure=false`，不进入实例健康与熔断失败计数；RPC、连接、业务与签名失败仍按第 7 节记账。
+- Reference 淘汰/退役在缓存锁内只摘除条目并计入 `closing`，实际 `close` 在锁外执行；`entries + closing` 维持上限，替代创建等待被淘汰 Reference 关闭完成，慢销毁不再阻塞其他 key 的 `get`。生命周期 worker 仍唯一负责退役扫描。
+- 客户端连接超时使用 `RpcException -> RemotingException(cause=null)` 的直接 cause 形状分类为 `CONNECT_TIMEOUT` 可重试；provider 签名错误经 `ExecutionException` 包装、连接拒绝带 Netty/IO cause，均保持原有分类，不读取 provider 文本。
+- Reference 缓存键收敛为 service + interface + group + version + host + port + attempt timeout，移除 method。Reference 是接口级对象；method 仍受路由 allowlist 与 `$invoke` 参数约束，但仅修改 method 不重建 Reference。
+
 ## 13. 自动化测试
 
 至少覆盖以下场景：

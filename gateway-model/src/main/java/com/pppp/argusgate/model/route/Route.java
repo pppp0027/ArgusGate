@@ -72,6 +72,9 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
         if (target == null) {
             throw new IllegalArgumentException("upstream-uri target must not be null");
         }
+        if (target instanceof UpstreamTarget.Dubbo && stripPrefix != 0) {
+            throw new IllegalArgumentException("strip-prefix must be zero for a Dubbo target");
+        }
         if (stripPrefix < 0) {
             throw new IllegalArgumentException("strip-prefix must not be negative");
         }

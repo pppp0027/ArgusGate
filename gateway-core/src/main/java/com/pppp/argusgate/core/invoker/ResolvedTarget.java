@@ -11,7 +11,8 @@ import com.pppp.argusgate.core.registry.UpstreamInstance;
 public record ResolvedTarget(URI base, UpstreamInstance instance, InstanceSelection selection) {
 
     public ResolvedTarget {
-        if (base == null || (instance == null) != (selection == null)) {
+        if ((base == null && (instance == null || !"dubbo".equals(instance.scheme())))
+                || (instance == null) != (selection == null)) {
             throw new IllegalArgumentException("resolved target is inconsistent");
         }
     }

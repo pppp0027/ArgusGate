@@ -32,12 +32,20 @@ public final class NettyHttpServer implements SmartLifecycle {
     private final GatewayLifecycleState lifecycle;
     private final ChannelGroup connections = new DefaultChannelGroup(GlobalEventExecutor.INSTANCE);
     private volatile boolean running;
+    private final boolean deferTransportRelease;
+    private boolean drained;
     private Channel serverChannel;
     private EventLoopGroup acceptors;
     private EventLoopGroup workers;
 
     public NettyHttpServer(GatewayProperties properties, GatewayRequestProcessor service,
                            InFlightRequests inFlight, GatewayLifecycleState lifecycle) {
+        this(properties, service, inFlight, lifecycle, false);
+    }
+
+    public NettyHttpServer(GatewayProperties properties, GatewayRequestProcessor service,
+                           InFlightRequests inFlight, GatewayLifecycleState lifecycle, boolean deferTransportRelease) {
+        this.deferTransportRelease = deferTransportRelease;
         this.properties = properties;
         this.service = service;
         this.inFlight = inFlight;
@@ -75,6 +83,7 @@ public final class NettyHttpServer implements SmartLifecycle {
             LOG.info("ArgusGate HTTP listener started on port {}", port());
         } catch (RuntimeException exception) {
             stop();
+            releaseTransport();
             throw new IllegalStateException("Cannot bind argusgate.server.port=" + properties.getServer().getPort(), exception);
         }
     }
@@ -85,6 +94,8 @@ public final class NettyHttpServer implements SmartLifecycle {
      */
     @Override
     public synchronized void stop() {
+        if (drained) { return; }
+        drained = true;
         lifecycle.stopping();
         running = false;
         inFlight.beginShutdown();
@@ -98,6 +109,11 @@ public final class NettyHttpServer implements SmartLifecycle {
             inFlight.cancelAll();
             inFlight.awaitZero(Duration.ofSeconds(1));
         }
+        if (!deferTransportRelease) { releaseTransport(); }
+    }
+
+    /** Final phase, after protocol clients and discovery have stopped. Safe to repeat. */
+    public synchronized void releaseTransport() {
         connections.close().awaitUninterruptibly(5, TimeUnit.SECONDS);
         shutdown(acceptors);
         shutdown(workers);

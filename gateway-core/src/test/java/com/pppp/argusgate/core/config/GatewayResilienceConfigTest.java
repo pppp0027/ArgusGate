@@ -258,7 +258,7 @@ class GatewayResilienceConfigTest {
     }
 
     @Test
-    void defaultYamlAndNacosMainExamplesKeepResilienceAbsent() throws Exception {
+    void defaultYamlAndNacosHttpExamplesKeepResilienceAbsent() throws Exception {
         String yaml;
         try (var input = new ClassPathResource("application.yml").getInputStream()) {
             yaml = new String(input.readAllBytes(), StandardCharsets.UTF_8);
@@ -266,11 +266,13 @@ class GatewayResilienceConfigTest {
         var environment = GatewayRouteYamlValidatorTest.yamlEnvironment(yaml);
         GatewayRouteYamlValidator.validate(environment);
         var properties = Binder.get(environment).bind("argusgate", GatewayProperties.class).get();
-        assertThat(properties.getRoutes()).isNotEmpty().allSatisfy(route -> assertThat(route.getResilience()).isNull());
+        assertThat(properties.getRoutes()).filteredOn(route -> route.getUpstreamUri() != null)
+                .isNotEmpty().allSatisfy(route -> assertThat(route.getResilience()).isNull());
         Path reactor = Path.of(System.getProperty("maven.multiModuleProjectDirectory", "..")).toAbsolutePath();
         var example = JSON.readTree(Files.readString(reactor.resolve("deploy/nacos/argusgate-gateway.json")));
         assertThat(example.path("schemaVersion").intValue()).isEqualTo(1);
-        assertThat(example.path("routes")).isNotEmpty().allSatisfy(route -> assertThat(route.has("resilience")).isFalse());
+        assertThat(example.path("routes")).filteredOn(route -> route.has("upstream-uri"))
+                .isNotEmpty().allSatisfy(route -> assertThat(route.has("resilience")).isFalse());
     }
 
     private static ResiliencePolicy policy(GatewayConfigSnapshot snapshot) {

@@ -32,7 +32,7 @@ public class DemoNacosConfiguration {
 
     /** Isolates SDK creation so registration tests never contact a real server. */
     @FunctionalInterface
-    interface NamingServiceFactory {
+    public interface NamingServiceFactory {
         NamingService create(Properties properties) throws NacosException;
     }
 }

@@ -256,13 +256,16 @@ rateLimitDimension={} rateLimitRemaining={}
 | `loadedAt` | 带时区偏移的 ISO-8601 时间 |
 | `routeCount` / `apiKeyCount` | 当前快照数量 |
 | `routes[]` | 低敏路由摘要，按 `routeId` 定位 |
-| `routes[].targetKind` | `STATIC` 或 `SERVICE` |
-| `routes[].serviceName` | 仅 `SERVICE` 目标出现 |
+| `routes[].targetKind` | `STATIC`、`SERVICE` 或 `DUBBO` |
+| `routes[].serviceName` | `SERVICE` 或 `DUBBO` 目标出现 |
+| `routes[].interfaceName` / `method` | 仅 `DUBBO` 目标出现，来源于已校验配置的安全摘要 |
 | `routes[].rateLimitEnabled` / `resilienceEnabled` | 是否配置对应策略 |
 
 静态目标只报告 `targetKind="STATIC"`，不返回完整上游 URL；任何目标都不返回凭据、API Key、哈希或 owner 明细。热更新成功后端点反映新快照；非法更新被拒绝时仍返回旧快照。并发读取只会看到完整的旧快照或完整的新快照。
 
 该端点只读，不提供发布、回滚、删除或修改能力。
+
+任务 009 只增加 Dubbo 目标摘要，指标名称、标签和枚举保持不变。Dubbo 逻辑请求复用请求指标，真正开始 RPC 后才计 upstream attempt；实际重试才计 retry。参数错误、无实例、线程池拒绝和排队未执行即取消不产生 RPC attempt。`upstreamService` 使用 Dubbo 服务名，`upstreamInstance` 仍是最后一次真实尝试的稳定实例标识。接口、方法、group、version、实例地址以及参数和返回值均不得成为指标标签；业务异常只输出安全错误码，不记录 Provider 消息。无 Dubbo Provider 实例不改变全局 readiness，健康检查不会主动调用 Provider。
 
 ## 6. 生命周期与优雅关闭
 
@@ -274,7 +277,8 @@ rateLimitDimension={} rateLimitRemaining={}
 2. 进入 `STOPPING`，拒绝新逻辑请求，停止接受新连接；
 3. 在 `argusgate.lifecycle.shutdown-timeout`（默认 `10s`，范围 `1s`～`60s`）内等待在途请求；
 4. 超时后取消剩余 Future，并再等待最多 1 秒；
-5. 关闭连接、Netty EventLoop、延迟调度器、Nacos 和 Redis 资源。
+5. 关闭启用的 Dubbo 任务、Reference 清理订阅与缓存、业务线程池；
+6. 关闭 Nacos、Redis，最后释放连接与 Netty EventLoop；延迟调度器随 Bean 销毁关闭。
 
 关闭期间新请求不会进入已关闭的执行器或重建客户端。实际关闭耗时受超时上界与有限资源关闭步骤约束，不无限等待。
 

@@ -2,7 +2,7 @@
 
 ## 当前阶段
 
-已实现 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新、访问日志、可选 Nacos 配置与服务发现、平滑加权轮询、可选 Redis Lua 限流，以及路由超时、有限重试、三态熔断和实例被动健康。任务 008 增加了独立管理面、liveness/readiness、冻结指标契约、只读配置快照和有界优雅关闭。请求经 Netty 适配后固定快照，依次执行访问日志、路由、鉴权、限流；终端内部先熔断准入，再按尝试选择实例并调用上游。默认使用静态 YAML，Nacos 启用后使用远程完整 JSON；路由限流与容错策略都随完整候选原子更新。熔断状态留在进程内，Redis 只承载共享限流桶。主动探活、Dubbo 与 LLM 转发留待后续任务。
+已实现 HTTP 转发、异步过滤器链、API Key 鉴权、配置快照原子更新、访问日志、可选 Nacos 配置与服务发现、平滑加权轮询、可选 Redis Lua 限流，以及路由超时、有限重试、三态熔断和实例被动健康。任务 008 增加了独立管理面、liveness/readiness、冻结指标契约、只读配置快照和有界优雅关闭。请求经 Netty 适配后固定快照，依次执行访问日志、路由、鉴权、限流；终端内部先熔断准入，再按尝试选择实例并调用上游。默认使用静态 YAML，Nacos 启用后使用远程完整 JSON；路由限流与容错策略都随完整候选原子更新。熔断状态留在进程内，Redis 只承载共享限流桶。任务 009 增加 Dubbo 泛化目标，通过有界业务线程池调用，并复用现有治理链路。主动探活与 LLM 转发留待后续任务。
 
 ## 模块职责与依赖方向
 
@@ -204,7 +204,7 @@ Nacos 通知回调只做有界入队：回调线程属于 SDK，不能在其中�
 
 Route 新增可选的 `RateLimitPolicy(capacity, refillTokens, refillPeriod, dimension)`；缺失表示不限流，出现时四个字段都必须显式提供。策略与维度枚举属于 `gateway-model`，不依赖 Lettuce、Netty 或 Spring。`API_KEY`、`OWNER` 维度在 Route 构造时要求 `auth-policy: API_KEY`，公开路由不能等到请求时才发现没有可信身份。
 
-`GatewayConfigCapabilities(serviceDiscovery, rateLimit)` 表达配置编译所需能力，启动、静态更新、Nacos 启动和 Nacos 热更新共用同一个编译器。Redis 关闭时任何带 `rate-limit` 的候选都被拒绝，初始配置启动失败，进程内或 Nacos 更新保留旧快照且不消耗版本号。这样不会静默忽略策略，也不会把配置错误长期留到请求时返回 503。
+`GatewayConfigCapabilities(serviceDiscovery, rateLimit, dubbo)` 表达配置编译所需能力，启动、静态更新、Nacos 启动和 Nacos 热更新共用同一个编译器。Redis 关闭时任何带 `rate-limit` 的候选都被拒绝，初始配置启动失败，进程内或 Nacos 更新保留旧快照且不消耗版本号。这样不会静默忽略策略，也不会把配置错误长期留到请求时返回 503。
 
 限流检查在鉴权之后、实例选择之前执行。`RateLimitFilter` 只依赖 `RateLimitChecker` 和请求上下文，不拼 Redis Key、不执行 Lua；`RateLimitDimensionResolver` 从可信身份或连接远端地址取得维度值，`RateLimitBucketKey` 负责无歧义摘要。Redis 适配、Lua 加载、在途并发和连接生命周期都在 `ratelimit/redis`，可以用假实现替换，因此过滤器和故障语义不依赖真实 Redis。
 
@@ -330,6 +330,23 @@ Micrometer 类型不进入路由、鉴权、限流、熔断状态机等领域规
 
 Liveness 只反映进程阶段，依赖故障不触发重启。Readiness 要求业务服务器已运行、初始配置已发布、启用的 Nacos 初始配置与订阅首次同步尝试已完成、启用的 Redis 启动检查已成功；运行期依赖降级保留 `UP`，只在组件详情标记 `degraded` 与最后成功时间。关闭时 readiness 先转非 `UP`，`GatewayLivenessHealthIndicator` 也随业务服务器停止报告 `DOWN`。
 
+### Dubbo 泛化调用与资源所有权
+
+`Route` 的目标新增 `UpstreamTarget.Dubbo`：配置中的服务、接口、方法、参数类型、group、version 与幂等声明组成允许调用的契约。客户端只能提供值，不能指定接口或方法；`gateway-model` 不依赖 Dubbo。已有静态 HTTP 与 `lb://` 目标保持兼容。实例的 `scheme` 扩展接受 `dubbo`，旧实例缺省仍为 HTTP，普通选择与恢复探测都先按协议过滤。
+
+请求继续执行 `AccessLog → Route → ApiKey → RateLimit → Terminal`。终端调用 `UpstreamInvoker.prepare` 完成参数校验，然后熔断准入和实例选择；参数错误在取得熔断许可或选择实例之前返回。`ResilientUpstreamExecutor` 只编排调用计划、预算、重试和结算；适配器负责参数、协议上下文和安全故障映射。执行接纳与实际开始 RPC 分开，线程池拒绝及排队取消不会增加 attempts、最后实例或 retry。业务异常和部署签名错误属于下游失败，但不可重试；Dubbo 重试还要求配置显式 `idempotent=true` 及 HTTP 安全方法。
+
+Dubbo 版本固定为 `3.3.7`，通过核心 API 程序化构造 Reference/Service，没有引入 Starter 自动配置。Java 17、Boot 3.5.16、Nacos Client 3.3.0 的依赖树已核对，统一解析 Netty 4.1.135.Final、Jackson 2.21.4、Spring 6.2.19 与 SLF4J 2.0.18。Provider 由现有 Nacos 命名服务独立注册；网关自己选择实例，再创建直连泛化 Reference。Dubbo 注册中心订阅关闭，Cluster 固定 `failfast`、`retries=0`，避免两套负载均衡、重试和实例健康。后续切换到 Dubbo 原生发现，必须先重新定义目录与容错边界。
+
+资源按变化原因分离：
+
+- `DubboArgumentConverter` 负责类型和结构校验、数值范围与参数副本；不加载业务类。
+- `DubboCallExecutor` 拥有有界池、排队和在途任务，负责拒绝、截止时间、取消桥接与有界关闭。排队、Reference 获取、同步 `$invoke` 和有界 JSON 序列化都受外层时限控制。
+- `DubboReferenceCache` 拥有单飞创建、有界复用、锁内摘除/锁外关闭的淘汰和客户端模型关闭。`closing` 计数与缓存条目共同维持上限，替代条目必须等被淘汰 Reference 关闭后才创建；退役清理同样在缓存锁外销毁。创建失败不缓存；关闭或退休后不能重新发布已失效引用。
+- `DubboReferenceLifecycle` 拥有配置/目录派生的合法目标视图、订阅句柄及后台失效清理。配置变化使用现有 `onPublish`；目录变化使用专用多订阅失效通知，不占用指标 observer。注册先于初始唤醒，通知与初始唤醒均重读权威状态；回调在目录锁外执行，异常逐个隔离，注销幂等，在途回调允许完成但关闭标志禁止再派发。清理不能阻塞配置发布或 Nacos 控制线程。
+
+可信 Dubbo attachments 仅包含 traceId、认证成功的 apiKeyId 与 owner，每次 worker 调用在 `finally` 中清理上下文。公开路由不设置身份。网关只输出安全错误类别，不透传业务异常消息或堆栈。响应使用 1 MiB 有界序列化，超限或序列化失败返回 502 且不记下游失败；Provider 已返回后序列化超过尝试时限，同样按网关侧超时处理。
+
 ### 有界优雅关闭
 
 `InFlightRequests` 是请求准入与关闭共用的登记表：`tryEnter()` 在关闭开始后立即返回空，处理器用 503 拒绝且不进入过滤器链、执行器或客户端；已登记请求在输出 Future 完成或取消后关闭登记。Netty 停止顺序为：
@@ -339,7 +356,11 @@ Liveness 只反映进程阶段，依赖故障不触发重启。Readiness 要求�
 3. 关闭监听 Channel，停止接受新连接；
 4. 在 `shutdown-timeout` 内等待登记表归零；
 5. 超时后取消所有剩余 Future，再等待最多 1 秒；
-6. 关闭连接、Netty EventLoop、延迟调度器，随后由 Spring 生命周期关闭 Nacos、Redis 等资源。
+6. `DubboShutdownLifecycle` 取消剩余 Dubbo 任务、注销清理订阅并关闭 Reference 与业务池（启用时）；
+7. 关闭 Nacos、Redis 运行时；
+8. `GatewayShutdownLifecycle` 最后释放连接与 Netty EventLoop，随后 Bean 销毁关闭延迟调度器。
+
+Spring 中业务服务器使用延迟 transport 释放模式；最终释放生命周期通过延迟查找取得服务器，避免 Bean 依赖关系覆盖 phase 顺序。直接构造的服务器仍支持一次 `stop()` 完成测试资源清理，启动失败路径立即释放 transport。
 
 等待有界，订阅控制线程或迟到的上游响应都不能让进程无限挂起；关闭后不会再创建已关闭的执行器或客户端。
 

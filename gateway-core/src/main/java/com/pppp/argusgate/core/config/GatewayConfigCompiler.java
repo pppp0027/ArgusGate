@@ -61,6 +61,17 @@ public final class GatewayConfigCompiler {
                 }
                 services.add(service.serviceName());
             }
+            if (route.target() instanceof com.pppp.argusgate.model.route.UpstreamTarget.Dubbo dubbo) {
+                if (!capabilities.serviceDiscovery()) {
+                    throw new IllegalArgumentException(field + ".dubbo requires service discovery routeId="
+                            + safe(route.routeId()));
+                }
+                if (!capabilities.dubbo()) {
+                    throw new IllegalArgumentException(field + ".dubbo requires Dubbo infrastructure routeId="
+                            + safe(route.routeId()));
+                }
+                services.add(dubbo.serviceName());
+            }
             if (route.rateLimitPolicy() != null && !capabilities.rateLimit()) {
                 throw new IllegalArgumentException(field + ".rate-limit requires Redis rate limiting routeId="
                         + safe(route.routeId()));

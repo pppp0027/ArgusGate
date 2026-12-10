@@ -33,7 +33,7 @@ import com.pppp.argusgate.model.route.UpstreamTarget;
 /** Terminal orchestration; HTTP transport, circuit rules and endpoint health remain separate. */
 public final class ResilientUpstreamExecutor {
 
-    private final HttpUpstreamInvoker invoker;
+    private final UpstreamInvoker invoker;
     private final UpstreamTargetResolver resolver;
     private final ServiceDirectory directory;
     private final CircuitBreakerRegistry circuits;
@@ -45,6 +45,14 @@ public final class ResilientUpstreamExecutor {
     private final GatewayMetrics metrics;
 
     public ResilientUpstreamExecutor(HttpUpstreamInvoker invoker, UpstreamTargetResolver resolver,
+                                     ServiceDirectory directory, CircuitBreakerRegistry circuits,
+                                     DelayScheduler delays, Duration defaultTimeout, Clock clock,
+                                     LongSupplier nanoTime, BackoffCalculator backoff, GatewayMetrics metrics) {
+        this(invoker == null ? null : UpstreamInvoker.http(invoker), resolver, directory, circuits, delays,
+                defaultTimeout, clock, nanoTime, backoff, metrics);
+    }
+
+    public ResilientUpstreamExecutor(UpstreamInvoker invoker, UpstreamTargetResolver resolver,
                                      ServiceDirectory directory, CircuitBreakerRegistry circuits,
                                      DelayScheduler delays, Duration defaultTimeout, Clock clock,
                                      LongSupplier nanoTime, BackoffCalculator backoff, GatewayMetrics metrics) {
@@ -74,10 +82,18 @@ public final class ResilientUpstreamExecutor {
                 return CompletableFuture.failedFuture(new CancellationException());
             }
         }
-        return start(context);
+        try {
+            UpstreamInvoker.PreparedCall call = invoker.prepare(context);
+            if (call == null) { throw new IllegalStateException("upstream preparation returned no call"); }
+            return start(context, call);
+        } catch (GatewayException failure) {
+            return CompletableFuture.failedFuture(failure);
+        } catch (RuntimeException failure) {
+            return CompletableFuture.failedFuture(new GatewayException(GatewayErrorCode.INTERNAL_ERROR));
+        }
     }
 
-    private CompletableFuture<GatewayResponse> start(RequestContext context) {
+    private CompletableFuture<GatewayResponse> start(RequestContext context, UpstreamInvoker.PreparedCall call) {
         long started = nanoTime.getAsLong();
         Route route = context.routeMatch().route();
         ResiliencePolicy policy = route.resiliencePolicy();
@@ -95,6 +111,8 @@ public final class ResilientUpstreamExecutor {
         synchronized (context) {
             if (route.target() instanceof UpstreamTarget.Service service) {
                 context.upstreamService(service.serviceName());
+            } else if (route.target() instanceof UpstreamTarget.Dubbo dubbo) {
+                context.upstreamService(dubbo.serviceName());
             }
             if (context.cancelled()) {
                 releaseAdmission = admission != null;
@@ -112,7 +130,7 @@ public final class ResilientUpstreamExecutor {
                     return CompletableFuture.failedFuture(new GatewayException(GatewayErrorCode.CIRCUIT_OPEN,
                             Map.of("Retry-After", Long.toString(Math.max(1, rejected.retryAfter().toSeconds())))));
                 }
-                run = new Run(context, route, timeout, retry, maxAttempts, budget, started, admission);
+                run = new Run(context, route, timeout, retry, maxAttempts, budget, started, admission, call);
                 action = run.attemptUnderLock();
             }
         }
@@ -139,7 +157,7 @@ public final class ResilientUpstreamExecutor {
                       AttemptMetric attempt) implements PostLockAction { }
     }
 
-    private record AttemptMetric(String routeId, String result, long durationNanos) { }
+    private record AttemptMetric(String routeId, String result, long durationNanos, String retryReason) { }
 
     /**
      * Dispatch, health recording, and settlement/cancellation ownership share the request context
@@ -156,6 +174,9 @@ public final class ResilientUpstreamExecutor {
         private final long budgetNanos;
         private final long startedNanos;
         private final CircuitDecision.Allowed admission;
+        private final UpstreamInvoker.PreparedCall call;
+        private long dispatchSequence;
+        private String attemptRetryReason;
         private final Set<String> tried = new HashSet<>();
         private final RunFuture result = new RunFuture();
         private CompletableFuture<?> activeOperation;
@@ -190,7 +211,8 @@ public final class ResilientUpstreamExecutor {
         }
 
         private Run(RequestContext context, Route route, Duration timeout, RetryPolicy retry,
-                    int maxAttempts, long budget, long started, CircuitDecision.Allowed admission) {
+                    int maxAttempts, long budget, long started, CircuitDecision.Allowed admission,
+                    UpstreamInvoker.PreparedCall call) {
             this.context = context;
             this.route = route;
             this.timeoutNanos = nanos(timeout);
@@ -199,6 +221,7 @@ public final class ResilientUpstreamExecutor {
             this.budgetNanos = budget;
             this.startedNanos = started;
             this.admission = admission;
+            this.call = call;
         }
 
         private PostLockAction attemptUnderLock() {
@@ -229,27 +252,37 @@ public final class ResilientUpstreamExecutor {
                     releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
                     return claimFinishLastUnderLock();
                 }
-                attemptStartedNanos = nanoTime.getAsLong();
-                CompletableFuture<GatewayResponse> exchange = invoker.invoke(context.routeMatch(), context.request(),
-                        context.identity(), resolved.base(), Duration.ofNanos(Math.min(timeoutNanos, remaining)));
+                long sequence = ++dispatchSequence;
+                CompletableFuture<GatewayResponse> exchange = call.invoke(resolved,
+                        Duration.ofNanos(Math.min(timeoutNanos, remaining)), () -> markStarted(sequence, resolved));
                 if (exchange == null) {
                     throw new IllegalStateException("upstream attempt returned no future");
                 }
-                attempts++;
-                attemptOpen = true;
-                String retryReason = pendingRetryReason;
-                pendingRetryReason = null;
-                context.upstreamAttempts(attempts);
-                context.upstreamInstance(resolved.instance() == null ? null : resolved.instance().instanceId());
-                if (resolved.instance() != null) {
-                    tried.add(resolved.instance().instanceId());
-                    usedProbe |= resolved.selection().probe();
-                }
                 activeOperation = exchange;
-                return new PostLockAction.ObserveExchange(exchange, retryReason);
+                return new PostLockAction.ObserveExchange(exchange, null);
             } catch (RuntimeException exception) {
                 releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
                 return claimFinishInternalUnderLock();
+            }
+        }
+
+        private boolean markStarted(long sequence, ResolvedTarget target) {
+            synchronized (context) {
+                if (finished || context.cancelled() || sequence != dispatchSequence || attemptOpen) {
+                    return false;
+                }
+                attemptStartedNanos = nanoTime.getAsLong();
+                attemptOpen = true;
+                attempts++;
+                attemptRetryReason = pendingRetryReason;
+                pendingRetryReason = null;
+                context.upstreamAttempts(attempts);
+                context.upstreamInstance(target.instance() == null ? null : target.instance().instanceId());
+                if (target.instance() != null) {
+                    tried.add(target.instance().instanceId());
+                    usedProbe |= target.selection().probe();
+                }
+                return true;
             }
         }
 
@@ -281,18 +314,28 @@ public final class ResilientUpstreamExecutor {
                     lastFailure = null;
                     transientFailure = RetryDecision.statusRetryable(response.status());
                 } else {
-                    AttemptFailureKind kind = UpstreamFailureClassifier.classify(failure);
-                    if (!kind.upstreamFailure()) {
-                        releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
-                        return claimFinishInternalUnderLock();
+                    Throwable cause = com.pppp.argusgate.core.error.GatewayErrors.unwrap(failure);
+                    if (cause instanceof UpstreamCallException callFailure) {
+                        releaseSelectionUnderLock(callFailure.downstreamFailure()
+                                ? AttemptOutcome.FAILURE : AttemptOutcome.NOT_RECORDED);
+                        lastResult = callFailure.downstreamFailure() ? CircuitResult.FAILURE : CircuitResult.NOT_RECORDED;
+                        lastResponse = null;
+                        lastFailure = callFailure;
+                        transientFailure = callFailure.retryable();
+                    } else {
+                        AttemptFailureKind kind = UpstreamFailureClassifier.classify(failure);
+                        if (!kind.upstreamFailure()) {
+                            releaseSelectionUnderLock(AttemptOutcome.NOT_RECORDED);
+                            return claimFinishInternalUnderLock();
+                        }
+                        releaseSelectionUnderLock(AttemptOutcome.FAILURE);
+                        lastResult = CircuitResult.FAILURE;
+                        lastResponse = null;
+                        lastFailure = failure;
+                        transientFailure = RetryDecision.failureRetryable(kind);
                     }
-                    releaseSelectionUnderLock(AttemptOutcome.FAILURE);
-                    lastResult = CircuitResult.FAILURE;
-                    lastResponse = null;
-                    lastFailure = failure;
-                    transientFailure = RetryDecision.failureRetryable(kind);
                 }
-                if (transientFailure && retry != null && attempts < maxAttempts
+                if (transientFailure && call.retryAllowed() && retry != null && attempts > 0 && attempts < maxAttempts
                         && RetryDecision.methodSafeToRetry(context.request().method())) {
                     return scheduleRetryUnderLock();
                 }
@@ -424,7 +467,9 @@ public final class ResilientUpstreamExecutor {
             }
             attemptOpen = false;
             long duration = Math.max(0, nanoTime.getAsLong() - attemptStartedNanos);
-            return new AttemptMetric(route.routeId(), result, duration);
+            String retryReason = attemptRetryReason;
+            attemptRetryReason = null;
+            return new AttemptMetric(route.routeId(), result, duration, retryReason);
         }
 
         private String attemptResult(GatewayResponse response, Throwable failure) {
@@ -455,6 +500,7 @@ public final class ResilientUpstreamExecutor {
             if (attempt == null) {
                 return;
             }
+            if (attempt.retryReason() != null) { recordRetry(attempt.retryReason()); }
             try {
                 metrics.upstreamAttempt(attempt.routeId(), attempt.result(), attempt.durationNanos());
             } catch (RuntimeException ignored) {

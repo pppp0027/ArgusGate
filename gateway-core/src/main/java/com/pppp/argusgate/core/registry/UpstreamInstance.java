@@ -16,7 +16,8 @@ public record UpstreamInstance(String serviceName, String instanceId, String hos
         if (!healthy || !enabled || !Double.isFinite(weight) || weight <= 0 || port < 1 || port > 65535
                 || serviceName == null || !serviceName.matches("[A-Za-z0-9._-]+")
                 || instanceId == null || !SAFE_INSTANCE_ID.matcher(instanceId).matches()
-                || host == null || host.isBlank() || !("http".equals(scheme) || "https".equals(scheme))) {
+                || host == null || host.isBlank()
+                || !("http".equals(scheme) || "https".equals(scheme) || "dubbo".equals(scheme))) {
             return false;
         }
         try {

@@ -83,6 +83,21 @@ public final class ServiceDirectory {
     private final AtomicReference<Observer> observer = new AtomicReference<>(Observer.NOOP);
     private final ReentrantLock lifecycleLock = new ReentrantLock();
     private final AtomicLong nextLifecycle = new AtomicLong();
+    private final DirectoryChangeSubscriptions instanceChanges = new DirectoryChangeSubscriptions();
+
+    /**
+     * Multi-subscriber invalidation, separate from the metric-only observer. Registration precedes
+     * the initial wakeup; callbacks run outside directory locks and must only schedule/re-read.
+     * Closing removes this subscription; an already running callback may finish.
+     */
+    public ObservationHandle onInstancesChanged(Runnable listener) {
+        ObservationHandle handle;
+        lifecycleLock.lock();
+        try { handle = instanceChanges.add(listener); }
+        finally { lifecycleLock.unlock(); }
+        DirectoryChangeSubscriptions.notifyInitial(listener);
+        return handle;
+    }
 
     /**
      * Installs the single metric observer atomically with the current service lifecycles. The
@@ -148,6 +163,7 @@ public final class ServiceDirectory {
             lifecycleLock.unlock();
         }
         notifyObserver(() -> observer.get().instancesReplaced(service, lifecycle));
+        instanceChanges.changed();
     }
 
     public List<UpstreamInstance> instances(String service) {
@@ -172,9 +188,16 @@ public final class ServiceDirectory {
 
     public Optional<InstanceSelection> selectForAttempt(String service, Set<String> excludedInstanceIds,
                                                         Instant now, boolean allowProbe) {
+        return selectForAttempt(service, excludedInstanceIds, now, allowProbe,
+                instance -> "http".equals(instance.scheme()) || "https".equals(instance.scheme()));
+    }
+
+    public Optional<InstanceSelection> selectForAttempt(String service, Set<String> excludedInstanceIds,
+            Instant now, boolean allowProbe, java.util.function.Predicate<UpstreamInstance> protocol) {
         Entry entry = services.get(service);
         return entry == null ? Optional.empty()
-                : entry.selectForAttempt(excludedInstanceIds == null ? Set.of() : excludedInstanceIds, now, allowProbe);
+                : entry.selectForAttempt(excludedInstanceIds == null ? Set.of() : excludedInstanceIds,
+                        now, allowProbe, protocol);
     }
 
     public void recordAttempt(InstanceSelection selection, AttemptOutcome outcome) {
@@ -209,6 +232,7 @@ public final class ServiceDirectory {
             removed.retire();
             long lifecycle = removed.lifecycle();
             notifyObserver(() -> observer.get().serviceRemoved(service, lifecycle));
+            instanceChanges.changed();
         }
     }
 
@@ -282,6 +306,9 @@ public final class ServiceDirectory {
 
         private synchronized Optional<UpstreamInstance> selectHealthy() {
             return selector.select(instance -> {
+                if (!("http".equals(instance.scheme()) || "https".equals(instance.scheme()))) {
+                    return false;
+                }
                 InstanceHealthState state = health.get(InstanceKey.of(instance));
                 return state == null || state.ejectedUntil() == null;
             });
@@ -300,13 +327,13 @@ public final class ServiceDirectory {
         }
 
         private synchronized Optional<InstanceSelection> selectForAttempt(Set<String> excluded, Instant now,
-                                                                          boolean allowProbe) {
-            InstanceSelection probe = allowProbe ? selectProbe(excluded, now) : null;
+                boolean allowProbe, java.util.function.Predicate<UpstreamInstance> protocol) {
+            InstanceSelection probe = allowProbe ? selectProbe(excluded, now, protocol) : null;
             if (probe != null) {
                 return Optional.of(probe);
             }
             Optional<UpstreamInstance> selected = selector.select(instance -> {
-                if (excluded.contains(instance.instanceId())) {
+                if (excluded.contains(instance.instanceId()) || !protocol.test(instance)) {
                     return false;
                 }
                 InstanceHealthState state = health.get(InstanceKey.of(instance));
@@ -315,12 +342,13 @@ public final class ServiceDirectory {
             return selected.map(instance -> health.get(InstanceKey.of(instance)).select(instance));
         }
 
-        private InstanceSelection selectProbe(Set<String> excluded, Instant now) {
+        private InstanceSelection selectProbe(Set<String> excluded, Instant now,
+                                              java.util.function.Predicate<UpstreamInstance> protocol) {
             UpstreamInstance chosen = null;
             InstanceHealthState chosenState = null;
             Instant earliest = null;
             for (UpstreamInstance instance : instances) {
-                if (excluded.contains(instance.instanceId())) {
+                if (excluded.contains(instance.instanceId()) || !protocol.test(instance)) {
                     continue;
                 }
                 InstanceHealthState state = health.get(InstanceKey.of(instance));

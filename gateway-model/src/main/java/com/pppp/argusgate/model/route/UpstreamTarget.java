@@ -1,10 +1,16 @@
 package com.pppp.argusgate.model.route;
 
 import java.net.URI;
+import java.util.List;
+import java.util.Set;
 
-/** A route selects either an explicit HTTP endpoint or a discovered service. */
-public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTarget.Service {
-    URI uri();
+import javax.lang.model.SourceVersion;
+
+/** A route selects an HTTP endpoint, an HTTP service, or an allowlisted Dubbo method. */
+public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTarget.Service, UpstreamTarget.Dubbo {
+    default URI uri() {
+        throw new IllegalStateException("Dubbo target has no HTTP URI");
+    }
 
     static UpstreamTarget parse(URI uri) {
         if (uri == null || uri.getScheme() == null) {
@@ -18,6 +24,51 @@ public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTa
             return new Service(uri.getRawAuthority(), uri.getRawPath());
         }
         return new Static(uri);
+    }
+
+    /** Configuration allowlist only; no downstream class is loaded by the gateway. */
+    record Dubbo(String serviceName, String interfaceName, String method, List<String> parameterTypes,
+                 String group, String version, boolean idempotent) implements UpstreamTarget {
+        private static final Set<String> SUPPORTED_TYPES = Set.of(
+                "boolean", "java.lang.Boolean", "byte", "java.lang.Byte", "short", "java.lang.Short",
+                "int", "java.lang.Integer", "long", "java.lang.Long", "float", "java.lang.Float",
+                "double", "java.lang.Double", "java.math.BigDecimal", "java.lang.String",
+                "java.util.List", "java.util.Map");
+
+        public Dubbo {
+            if (serviceName == null || !serviceName.matches("[A-Za-z0-9._-]+")) {
+                throw new IllegalArgumentException("dubbo.service must contain a safe service name");
+            }
+            if (!qualifiedName(interfaceName)) {
+                throw new IllegalArgumentException("dubbo.interface must be a Java fully qualified name");
+            }
+            if (method == null || !SourceVersion.isIdentifier(method)
+                    || SourceVersion.isKeyword(method, SourceVersion.RELEASE_17) || method.startsWith("$")) {
+                throw new IllegalArgumentException("dubbo.method must be a Java method name excluding generic entrypoints");
+            }
+            if (parameterTypes == null) {
+                throw new IllegalArgumentException("dubbo.parameter-types must be explicitly set");
+            }
+            for (int index = 0; index < parameterTypes.size(); index++) {
+                String type = parameterTypes.get(index);
+                if (type == null || !(SUPPORTED_TYPES.contains(type) || businessType(type))) {
+                    throw new IllegalArgumentException("dubbo.parameter-types[" + index + "] is unsupported");
+                }
+            }
+            parameterTypes = List.copyOf(parameterTypes);
+            if (group == null || version == null) {
+                throw new IllegalArgumentException("dubbo.group and dubbo.version must not be null");
+            }
+        }
+
+        private static boolean qualifiedName(String value) {
+            return value != null && value.contains(".") && SourceVersion.isName(value, SourceVersion.RELEASE_17);
+        }
+
+        private static boolean businessType(String value) {
+            return qualifiedName(value) && !value.startsWith("java.") && !value.startsWith("javax.")
+                    && !value.startsWith("jdk.") && !value.startsWith("sun.") && !value.startsWith("com.sun.");
+        }
     }
 
     record Static(URI uri) implements UpstreamTarget {

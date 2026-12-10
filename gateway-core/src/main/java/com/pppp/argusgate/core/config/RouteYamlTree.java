@@ -143,21 +143,22 @@ final class RouteYamlTree {
             fields.put(parent, mapping(children));
             return;
         }
-        Integer methodIndex = RouteYamlSchema.matchMethodIndex(name, path);
-        if (methodIndex != null) {
-            Node existing = fields.get("methods");
-            if (methodIndex >= keyCount || existing != null && !(existing instanceof SequenceNode)) {
-                throw RouteYamlSchema.invalid(path + ".methods", "must be an indexed list");
+        String listName = name.startsWith("parameter-types[") ? "parameter-types" : "methods";
+        Integer listIndex = RouteYamlSchema.matchListIndex(name, path, listName);
+        if (listIndex != null) {
+            Node existing = fields.get(listName);
+            if (listIndex >= keyCount || existing != null && !(existing instanceof SequenceNode)) {
+                throw RouteYamlSchema.invalid(path + "." + listName, "must be an indexed list");
             }
-            List<Node> methods = existing == null ? new ArrayList<>()
+            List<Node> items = existing == null ? new ArrayList<>()
                     : new ArrayList<>(((SequenceNode) existing).getValue());
-            while (methods.size() <= methodIndex) {
-                methods.add(null);
+            while (items.size() <= listIndex) {
+                items.add(null);
             }
-            if (methods.set(methodIndex, value) != null) {
+            if (items.set(listIndex, value) != null) {
                 throw RouteYamlSchema.invalid(path + "." + name, "is duplicated");
             }
-            fields.put("methods", new SequenceNode(Tag.SEQ, methods, DumperOptions.FlowStyle.BLOCK));
+            fields.put(listName, new SequenceNode(Tag.SEQ, items, DumperOptions.FlowStyle.BLOCK));
         } else if (fields.putIfAbsent(name, value) != null) {
             throw RouteYamlSchema.invalid(path + "." + name, "is duplicated");
         }

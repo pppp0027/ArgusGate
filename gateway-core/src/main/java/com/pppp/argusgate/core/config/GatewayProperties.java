@@ -20,6 +20,7 @@ import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
 import com.pppp.argusgate.model.route.RetryPolicy;
 import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.util.unit.DataSize;
 
@@ -76,7 +77,7 @@ public class GatewayProperties {
             try {
                 result.add(new Route(item.routeId, item.pathPattern,
                         item.methods == null ? null : new LinkedHashSet<>(item.methods),
-                        item.upstreamUri, item.stripPrefix, policy, rateLimit, resilience));
+                        item.toTarget(), item.stripPrefix, policy, rateLimit, resilience));
             } catch (IllegalArgumentException exception) {
                 throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
@@ -352,10 +353,26 @@ public class GatewayProperties {
         private String pathPattern;
         private List<String> methods = new ArrayList<>();
         private URI upstreamUri;
+        private boolean upstreamUriPresent;
+        private DubboRouteProperties dubbo;
+        private boolean dubboPresent;
         private int stripPrefix;
         private String authPolicy;
         private RateLimitProperties rateLimit;
         private ResilienceProperties resilience;
+
+        private UpstreamTarget toTarget() {
+            if (upstreamUriPresent == dubboPresent) {
+                throw new IllegalArgumentException("upstream-uri or dubbo must declare exactly one target");
+            }
+            if (dubboPresent) {
+                if (dubbo == null) {
+                    throw new IllegalArgumentException("dubbo must not be null");
+                }
+                return dubbo.toTarget();
+            }
+            return UpstreamTarget.parse(upstreamUri);
+        }
 
         public String getRouteId() { return routeId; }
         public void setRouteId(String routeId) { this.routeId = routeId; }
@@ -364,7 +381,15 @@ public class GatewayProperties {
         public List<String> getMethods() { return methods; }
         public void setMethods(List<String> methods) { this.methods = methods; }
         public URI getUpstreamUri() { return upstreamUri; }
-        public void setUpstreamUri(URI upstreamUri) { this.upstreamUri = upstreamUri; }
+        public void setUpstreamUri(URI upstreamUri) {
+            upstreamUriPresent = true;
+            this.upstreamUri = upstreamUri;
+        }
+        public DubboRouteProperties getDubbo() { return dubbo; }
+        public void setDubbo(DubboRouteProperties dubbo) {
+            dubboPresent = true;
+            this.dubbo = dubbo;
+        }
         public int getStripPrefix() { return stripPrefix; }
         public void setStripPrefix(int stripPrefix) { this.stripPrefix = stripPrefix; }
         public String getAuthPolicy() { return authPolicy; }

@@ -12,6 +12,11 @@ server:
   port: ${SERVER_PORT:8082}
 
 argusgate:
+  demo:
+    dubbo:
+      enabled: ${DEMO_DUBBO_ENABLED:false}
+      port: ${DEMO_DUBBO_PORT:20880}
+      service-name: ${DEMO_DUBBO_SERVICE_NAME:demo-dubbo-provider}
   nacos:
     enabled: ${ARGUSGATE_NACOS_ENABLED:false}
     server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}

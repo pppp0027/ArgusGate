@@ -20,6 +20,7 @@
 | `argusgate.redis.*`、`failure-mode` | 否 | 修改启动配置并重启；路由限流策略随完整配置热更新 |
 | 路由 `resilience` | 是 | 随全部路由与 Key 原子发布；在途请求的超时/重试固定旧快照，熔断共享状态使用当前已发布策略 |
 | `argusgate.instance-health.*` | 否 | 修改启动配置并重启，不从 Nacos JSON 热更新 |
+| `argusgate.dubbo.*` | 否 | 修改启动配置并重启；路由的 `dubbo` 目标随完整候选热更新 |
 
 静态模式下的进程内入口为 `GatewayConfigStore.update(GatewayConfigCandidate)`，接收结构化的全部路由与全部 Key，不解析 YAML/JSON、不合并增量。领域模型校验单项字段，编译器统一校验路由冲突、重复标识和路由权限引用。调用方原始列表在构造候选后或提交后被修改，不会影响已发布快照。
 
@@ -73,9 +74,35 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 
 两个超时都必须至少为 `1ms`。`connect-timeout` 继续控制 TCP 连接建立；路由超时不替换它。响应时限覆盖响应头和完整响应体，不以收到响应头为完成。
 
+## argusgate.dubbo
+
+Dubbo 执行基础设施默认启用；没有 Dubbo 路由时仍可继续使用原有 HTTP 配置。此块是独立启动配置，不放入 Nacos JSON，也不随路由更新改变。
+
+| 配置项 | 类型 | 默认值 | 范围 / 说明 |
+|---|---|---|---|
+| `enabled` | boolean | `true` | 创建 Dubbo 执行基础设施；关闭时拒绝任何 Dubbo 路由 |
+| `core-threads` | int | `8` | `1`～`256`，阻塞调用线程池核心线程数 |
+| `max-threads` | int | `32` | 不小于 core，且不超过 `512` |
+| `queue-capacity` | int | `128` | `0`～`10000`；`0` 表示不排队 |
+| `max-references` | int | `256` | `1`～`10000`，直连 Reference 缓存上限 |
+| `connect-timeout` | Duration | `2s` | `1ms`～`30s`，Dubbo 建立连接时限 |
+
+```yaml
+argusgate:
+  dubbo:
+    enabled: true
+    core-threads: 8
+    max-threads: 32
+    queue-capacity: 128
+    max-references: 256
+    connect-timeout: 2s
+```
+
+参数越界使启动失败。Dubbo 路由同时要求 `argusgate.nacos.enabled=true` 和 `argusgate.dubbo.enabled=true`；任一关闭时初始配置拒绝启动，更新拒绝发布，旧快照和版本号保持不变。业务线程池拒绝时立即返回 `503 SERVICE_UNAVAILABLE`，不回退到 Netty EventLoop，不记录下游失败。Reference 缓存复用直连客户端，按服务、接口、group、version、实例地址和单次时限隔离；路由变更、实例移除和关闭会触发释放，缓存不得无界增长。
+
 ## argusgate.instance-health
 
-只适用于 `lb://` 实例，始终执行被动健康判断，不要求路由声明 `resilience`。以下参数为启动配置；整块或单个字段省略时使用相应默认值，默认 `application.yml` 显式列出此块。
+适用于 `lb://` 和 Dubbo 服务实例，始终执行被动健康判断，不要求路由声明 `resilience`。以下参数为启动配置；整块或单个字段省略时使用相应默认值，默认 `application.yml` 显式列出此块。
 
 | 配置项 | 类型 | 默认值 | 范围 / 说明 |
 |---|---|---|---|
@@ -117,7 +144,7 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 ## argusgate.nacos
 
-Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，不引入 Spring Cloud Alibaba。默认关闭；关闭时不创建任何 Nacos 客户端，静态 YAML 配置中的 `lb://` 目标会被拒绝。
+Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，不引入 Spring Cloud Alibaba。默认关闭；关闭时不创建任何 Nacos 客户端，静态 YAML 配置中的 `lb://` 和 Dubbo 目标会被拒绝。
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -149,7 +176,8 @@ Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，
 | `route-id` | string | 是 | 路由唯一标识，不可为空或重复 |
 | `path-pattern` | string | 是 | 精确路径或以 `/**` 结尾的前缀模式 |
 | `methods` | string[] | 是 | 允许的 HTTP 方法，统一转为大写 |
-| `upstream-uri` | URI | 是 | 静态目标为 `http`、`https` 的 origin 或基础路径；服务目标为 `lb://服务名[/基础路径]`，仅在启用服务发现时允许 |
+| `upstream-uri` | URI | 与 `dubbo` 二选一 | 静态目标为 `http`、`https` 的 origin 或基础路径；服务目标为 `lb://服务名[/基础路径]`，仅在启用服务发现时允许 |
+| `dubbo` | object | 与 `upstream-uri` 二选一 | 配置允许调用的 Dubbo 服务、接口、方法和参数类型；不能是空对象 |
 | `strip-prefix` | int | 否（默认 `0`） | 转发前移除的路径段数，必须非负且不超过路径模式字面部分的段数 |
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
@@ -169,6 +197,108 @@ Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，
 `lb://` 服务名只允许字母、数字、点、下划线或连字符，不允许端口、用户信息、查询参数和片段；可选基础路径必须以 `/` 开头。静态目标与 `lb://` 目标都不能携带用户名密码或查询参数。请求转发前先按路由 `strip-prefix` 改写路径，再与服务目标的基础路径拼接；每次请求按服务目录选择实例，服务名和实例稳定标识写入访问日志。首次尝试前目录为空或没有可选实例时返回 `503 SERVICE_UNAVAILABLE`；连接失败映射为 `502`、响应超时映射为 `504`。是否重试由路由策略、方法与失败类别共同决定；重试找不到未尝试实例时保留最后一次失败结果，不改写为无实例 503。
 
 从任务 002 升级时，每条已有路由必须补充 `auth-policy`；配置不再兼容省略该字段的旧格式。
+
+### 路由 dubbo 目标
+
+每条路由必须且只能声明 `upstream-uri` 或 `dubbo`。两者同时出现、同时缺失、显式 `null` 或空 Dubbo 对象均拒绝。已有 HTTP 配置继续有效，Nacos JSON `schemaVersion` 仍为 `1`。
+
+| YAML 字段（相对于 `dubbo`） | Nacos JSON 字段 | 类型 | 必填 / 规则 |
+|---|---|---|---|
+| `service` | 同名 | string | 必填，与 `lb://` 相同的安全服务名，只含字母、数字、点、下划线、连字符 |
+| `interface` | 同名 | string | 必填，合法 Java 全限定接口名，不含空白、通配符或注入片段 |
+| `method` | 同名 | string | 必填，合法 Java 方法名，不能以 `$` 开头，禁止 `$invoke` 等泛化入口 |
+| `parameter-types` | 同名 | string[] | 必填，顺序即参数顺序；显式 `[]` 表示无参，缺失与 `null` 均非法 |
+| `group` | 同名 | string | 省略为 `""`，显式 `null` 非法 |
+| `version` | 同名 | string | 省略为 `""`，显式 `null` 非法；YAML 数字版本必须加引号 |
+| `idempotent` | 同名 | boolean | 省略为 `false`；原生 `true` / `false`，不接受字符串、数字或 `null` |
+
+YAML 和 JSON 使用完全相同的 Dubbo 字段名，不接受 `parameterTypes`、`parameter_types`、`interface-name` 等别名。未知字段、重复字段、缺失必填字段、错误类型均拒绝，错误只报告字段位置和安全原因。YAML 支持嵌套对象和规范平铺路径，如 `argusgate.routes[0].dubbo.parameter-types[0]`；数组索引必须从 0 连续递增。
+
+```yaml
+argusgate:
+  routes:
+    - route-id: demo-dubbo-echo
+      path-pattern: /api/dubbo/echo
+      methods: [POST]
+      auth-policy: NONE
+      strip-prefix: 0
+      dubbo:
+        service: demo-dubbo-provider
+        interface: com.pppp.argusgate.demo.dubbo.DemoEchoService
+        method: echo
+        parameter-types: [java.lang.String]
+        group: ""
+        version: ""
+        idempotent: false
+      resilience:
+        timeout: 2s
+```
+
+相同路由的完整 Nacos JSON 示例：
+
+```json
+{
+  "schemaVersion": 1,
+  "routes": [{
+    "route-id": "demo-dubbo-echo",
+    "path-pattern": "/api/dubbo/echo",
+    "methods": ["POST"],
+    "auth-policy": "NONE",
+    "strip-prefix": 0,
+    "dubbo": {
+      "service": "demo-dubbo-provider",
+      "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+      "method": "echo",
+      "parameter-types": ["java.lang.String"],
+      "group": "",
+      "version": "",
+      "idempotent": false
+    },
+    "resilience": {"timeout-ms": 2000}
+  }],
+  "api-keys": []
+}
+```
+
+`auth-policy`、限流、熔断、总时限和实例健康沿用既有契约。Dubbo 不进行 HTTP 目标路径拼接，`strip-prefix` 只能省略或设为 `0`。单次时限来自路由 `resilience.timeout`，省略使用 `argusgate.upstream.response-timeout`。重试要求同时配置 `resilience.retry`、HTTP 方法为 `GET` / `HEAD` / `OPTIONS`，且 `idempotent=true`；`idempotent=false` 配置 retry 不会拒绝候选，但运行时不重试。连接失败和超时才可进入重试判断，业务异常、签名不存在、参数错误和容量过载不重试。
+
+网关继续通过现有 Nacos 服务目录选择实例，Dubbo 只使用直连协议和泛化调用；不订阅 Dubbo 注册中心，不使用 Dubbo Cluster 负载均衡，自带 retries 固定为 `0`，cluster 固定为 `failfast`。Provider 使用独立服务名和 Dubbo 协议端口注册，并通过 `scheme=dubbo` 元数据与 HTTP 实例区分；协议不匹配的实例不参与选择，也不计失败。HTTP 旧实例缺少协议元数据时继续按 HTTP 处理。单个服务无实例只影响对应路由，不主动探活 Provider，也不使整个网关 readiness 下降。
+
+#### 请求参数、响应与错误映射
+
+客户端只能提供参数值，不能从路径、查询参数、请求头或请求体覆盖接口、方法、签名、group 或 version。请求体为 `Content-Type: application/json` 的 JSON 数组，例如调用 `echo(String)` 使用 `["hello"]`，`add(int,int)` 使用 `[1,2]`。无参方法只接受空请求体或 `[]`；查询参数不参与绑定，参数个数必须严格匹配，大小继续受 `max-request-size` 限制。
+
+| 配置中的参数类型 | JSON 参数值与转换规则 |
+|---|---|
+| `boolean` / `java.lang.Boolean` | JSON boolean，不解析字符串 `"true"` |
+| `byte` / `java.lang.Byte` | JSON 整数，`-128`～`127` |
+| `short` / `java.lang.Short` | JSON 整数，`-32768`～`32767` |
+| `int` / `java.lang.Integer` | JSON 整数，32 位有符号范围 |
+| `long` / `java.lang.Long` | JSON 整数，64 位有符号范围 |
+| `float` / `java.lang.Float` | JSON 数字，须在有限 float 范围，不接受溢出或静默截断 |
+| `double` / `java.lang.Double` | JSON 数字，须在有限 double 范围，不接受溢出 |
+| `java.math.BigDecimal` | JSON 数字，按十进制数值转换，不解析数字字符串 |
+| `java.lang.String` | JSON string，不隐式转换其他类型 |
+| `java.util.List` | JSON array，深拷贝隔离可变内容 |
+| `java.util.Map` | JSON object，深拷贝隔离可变内容 |
+| 合法业务全限定 POJO 类名，如 `com.example.Payload` | JSON object，字符串键 `class` 的值必须与声明类型完全一致；只校验结构、深拷贝，不在网关反射加载或实例化 |
+
+基本类型不能接收 JSON `null`，包装类型与引用类型可以。业务 POJO 参数示例：配置 `parameter-types: [com.example.Payload]` 对应请求 `[{"class":"com.example.Payload","name":"demo"}]`。参数类型校验不加载下游接口或 POJO 类；数组、`void`、`char`、未列出的 `java.*` 类和 `javax.*`、`jdk.*`、`sun.*`、`com.sun.*` 平台类均在配置编译前拒绝，不支持任意对象反序列化。每次尝试取得隔离的参数副本，避免第一次调用修改参数污染重试。
+
+成功响应为 `200` 和 JSON，Content-Type 为 `application/json`；返回 `null` 或 void 时响应体为 JSON `null`。结果超过 1 MiB 或序列化失败返回 502，不输出完整超大结果。
+
+| 场景 | HTTP 状态 / code | 重试及记录 |
+|---|---|---|
+| 非 JSON、非数组、参数个数/类型/范围错误、Content-Type 错误 | `400 BAD_REQUEST` | 不选实例、不调用、不计熔断或实例失败 |
+| 无协议匹配的可选实例 | `503 SERVICE_UNAVAILABLE` | 不计熔断失败 |
+| Dubbo 线程池队列已满 | `503 SERVICE_UNAVAILABLE` | 不重试、不计下游失败 |
+| 连接失败、Provider 不可达 | `502 BAD_GATEWAY` | 满足上述幂等条件时可重试，记录失败 |
+| 接口/方法/参数签名不存在、Provider 业务异常 | `502 BAD_GATEWAY` | 不重试，记录失败，不把内部异常消息返回客户端 |
+| 单次调用超时 | `504 GATEWAY_TIMEOUT` | 满足上述幂等条件时可重试，记录失败 |
+| 熔断打开或半开许可已满 | `503 CIRCUIT_OPEN` | 沿用现有 Retry-After 契约 |
+| 客户端取消 | 无响应 | 停止重试、不计下游失败，丢弃迟到结果 |
+
+只传递可信 `traceId` 和认证成功后的 `apiKeyId`、`owner`，单次尝试结束后清理线程上下文；公开路由不设置身份。不传原始 API Key、Authorization 或任意客户端请求头。参数、返回值、业务异常消息和完整 Dubbo URL 不写入日志或指标标签。`/actuator/configsnapshot` 对 Dubbo 目标仅新增 `targetKind=DUBBO`、`serviceName`、`interfaceName`、`method`，不输出参数类型、参数值、group、version 或实例列表；HTTP 摘要字段保持原样。
 
 ### 路由 rate-limit 策略
 
@@ -267,7 +397,7 @@ YAML 的定向严格绑定只覆盖 `argusgate.routes` 列表及其嵌套对象�
 
 真实启动在 Spring ConfigData 加载之后、配置属性绑定之前检查生效路由列表，遵循 Spring 的 profile 激活、文档优先级与列表整体替换规则；未激活或被高优先级路由列表覆盖的文档不会解析其路由占位符。所有 YAML 文档仍须满足 Spring 加载器的语法与重复键要求，即使文档未激活。YAML 加载阶段的错误仅保留安全原因与行列位置，不输出 SnakeYAML 原文片段或底层异常；路由整数类型错误和溢出在绑定前安全拒绝，不回显配置原值。
 
-策略随完整候选原子发布，静态来源修订摘要包含容错字段，Nacos 摘要仍覆盖完整内容；`schemaVersion` 保持 `1`。请求超时与重试使用进入处理器时固定的快照。默认 `application.yml` 的 demo 路由与 `deploy/nacos/argusgate-gateway.json` 主示例均不加入 `resilience`。
+策略随完整候选原子发布，静态来源修订摘要包含容错字段，Nacos 摘要仍覆盖完整内容；`schemaVersion` 保持 `1`。请求超时与重试使用进入处理器时固定的快照。默认 `application.yml` 的 demo HTTP 路由不加入 `resilience`；`deploy/nacos/argusgate-gateway.json` 主示例仅给 `demo-dubbo-delay` 加入 100ms 超时用于展示 Dubbo 超时映射，不配置重试或熔断。
 
 ### 超时、重试与熔断的运行语义
 
@@ -465,4 +595,4 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 待后续任务补充
 
-主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo、LLM 故障切换、灰度与配置回滚留待后续任务。上游响应体上限仍按任务 002 补充清单在后续任务落实；优雅关闭已在任务 008 实现。
+主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo Triple、流式调用、回调、LLM 故障切换、灰度与配置回滚留待后续任务。HTTP 上游响应体上限仍按任务 002 补充清单在后续任务落实；Dubbo 返回结果采用本文的 1 MiB 上限。优雅关闭已在任务 008 实现，Dubbo 资源纳入同一关闭边界。
