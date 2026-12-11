@@ -1,6 +1,5 @@
 package com.pppp.argusgate.core.invoker;
 
-import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
@@ -12,8 +11,13 @@ public interface UpstreamInvoker {
     PreparedCall prepare(RequestContext context);
 
     interface PreparedCall {
-        /** started must be claimed immediately before dispatch; false forbids contacting the provider. */
-        CompletableFuture<GatewayResponse> invoke(ResolvedTarget target, Duration timeout, BooleanSupplier started);
+        /**
+         * started must be claimed immediately before dispatch; false forbids contacting the provider.
+         * The timing carries both the route-fixed attempt timeout and this attempt's remaining
+         * budget so adapters can keep cache identity stable while deadlines stay budget-bounded.
+         */
+        CompletableFuture<GatewayResponse> invoke(ResolvedTarget target, AttemptTiming timing,
+                                                 BooleanSupplier started);
         default boolean retryAllowed() { return true; }
     }
 
@@ -31,11 +35,12 @@ public interface UpstreamInvoker {
     }
 
     static UpstreamInvoker http(HttpUpstreamInvoker http) {
-        return context -> (target, timeout, started) -> {
+        return context -> (target, timing, started) -> {
             if (!started.getAsBoolean()) {
                 return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException());
             }
-            return http.invoke(context.routeMatch(), context.request(), context.identity(), target.base(), timeout);
+            return http.invoke(context.routeMatch(), context.request(), context.identity(), target.base(),
+                    timing.effectiveTimeout());
         };
     }
 }

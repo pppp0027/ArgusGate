@@ -130,7 +130,7 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 
 成功分别返回 JSON `"echo:hello"` 和 `5`。参数错误返回 400，业务或签名错误返回 502，调用超时返回 504，无实例或线程池过载返回 503。参数、返回值及业务异常消息不进入访问日志或指标。配置字段、支持类型和资源上限见 [配置参考](docs/config-reference.md)。
 
-任务 009 的真实 Compose、服务器容器与 Nacos 发布演练未执行；本地随机端口集成测试不作为真实部署证据。
+任务 009 的真实 Compose、服务器容器与 Nacos 发布演练未执行；本地随机端口集成测试不作为真实部署证据。任务 009.1 已将 Reference 缓存键改为固定单次尝试超时，并为 Reference 增加租约与快照准入，其代码与本地集成测试已完成，真实演练同样尚未执行。
 
 ### Redis 令牌桶限流
 
@@ -154,6 +154,7 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 - [任务 007：超时、重试、熔断与实例健康](docs/tasks/007-timeout-retry-circuit-breaker-instance-health.md)
 - [任务 008：指标、健康检查与部署](docs/tasks/008-observability-health-deployment.md)
 - [任务 009：Dubbo 泛化调用](docs/tasks/009-dubbo-generic-invocation.md)
+- [任务 009.1：Dubbo Reference 缓存键与租约生命周期修复](docs/tasks/009.1-dubbo-reference-lifecycle-fix.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)

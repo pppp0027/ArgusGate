@@ -254,7 +254,8 @@ public final class ResilientUpstreamExecutor {
                 }
                 long sequence = ++dispatchSequence;
                 CompletableFuture<GatewayResponse> exchange = call.invoke(resolved,
-                        Duration.ofNanos(Math.min(timeoutNanos, remaining)), () -> markStarted(sequence, resolved));
+                        new AttemptTiming(Duration.ofNanos(timeoutNanos), Duration.ofNanos(remaining)),
+                        () -> markStarted(sequence, resolved));
                 if (exchange == null) {
                     throw new IllegalStateException("upstream attempt returned no future");
                 }

@@ -16,6 +16,7 @@ import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayException;
+import com.pppp.argusgate.core.invoker.AttemptTiming;
 import com.pppp.argusgate.core.invoker.ResolvedTarget;
 import com.pppp.argusgate.core.invoker.UpstreamCallException;
 import com.pppp.argusgate.core.resilience.AttemptFailureKind;
@@ -57,7 +58,7 @@ class DubboUpstreamInvokerTest {
         try (var workers = DubboCallExecutorTest.executor(1);
              var references = cache((method, types, args) -> invoked.incrementAndGet(), new AtomicInteger())) {
             var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
-            var result = call.invoke(resolved(1234), TIMEOUT, () -> false);
+            var result = call.invoke(resolved(1234), timing(TIMEOUT), () -> false);
             assertThatThrownBy(result::join).isInstanceOf(java.util.concurrent.CancellationException.class);
             assertThat(invoked).hasValue(0);
         }
@@ -81,9 +82,9 @@ class DubboUpstreamInvokerTest {
             var context = context(target("echo", List.of("java.util.Map")), "[{\"value\":1}]");
             context.identity(new ApiKeyIdentity("trusted-key", "trusted-owner"));
             var call = invoker(workers, references).prepare(context);
-            assertThatThrownBy(() -> call.invoke(resolved(1234), TIMEOUT, () -> true).join())
+            assertThatThrownBy(() -> call.invoke(resolved(1234), timing(TIMEOUT), () -> true).join())
                     .hasCauseInstanceOf(UpstreamCallException.class);
-            assertThat(call.invoke(resolved(1234), TIMEOUT, () -> true).get(3, TimeUnit.SECONDS).status()).isEqualTo(200);
+            assertThat(call.invoke(resolved(1234), timing(TIMEOUT), () -> true).get(3, TimeUnit.SECONDS).status()).isEqualTo(200);
             assertThat(workers.submit(TIMEOUT, () -> Map.copyOf(RpcContext.getClientAttachment().getObjectAttachments()))
                     .get(3, TimeUnit.SECONDS)).isEmpty();
         }
@@ -104,9 +105,9 @@ class DubboUpstreamInvokerTest {
             var invoker = invoker(workers, references);
             var authenticated = context(target("echo", List.of()), "[]");
             authenticated.identity(new ApiKeyIdentity("key", "owner"));
-            invoker.prepare(authenticated).invoke(resolved(1234), TIMEOUT, () -> true).get(3, TimeUnit.SECONDS);
+            invoker.prepare(authenticated).invoke(resolved(1234), timing(TIMEOUT), () -> true).get(3, TimeUnit.SECONDS);
             assertThat(invoker.prepare(context(target("echo", List.of()), "[]"))
-                    .invoke(resolved(1234), TIMEOUT, () -> true).get(3, TimeUnit.SECONDS).body())
+                    .invoke(resolved(1234), timing(TIMEOUT), () -> true).get(3, TimeUnit.SECONDS).body())
                     .isEqualTo("null".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
     }
@@ -119,7 +120,7 @@ class DubboUpstreamInvokerTest {
             var blocker = workers.submit(TIMEOUT, () -> { entered.countDown(); release.await(); return 1; });
             assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
             var result = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"))
-                    .invoke(resolved(1234), TIMEOUT, () -> { started.incrementAndGet(); return true; });
+                    .invoke(resolved(1234), timing(TIMEOUT), () -> { started.incrementAndGet(); return true; });
             result.cancel(true);
             release.countDown();
             blocker.get(3, TimeUnit.SECONDS);
@@ -131,7 +132,7 @@ class DubboUpstreamInvokerTest {
         try (var workers = DubboCallExecutorTest.executor(1);
              var references = cache((method, types, args) -> "x".repeat(1024 * 1024 + 1), new AtomicInteger())) {
             var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
-            assertThatThrownBy(() -> call.invoke(resolved(1234), TIMEOUT, () -> true).join())
+            assertThatThrownBy(() -> call.invoke(resolved(1234), timing(TIMEOUT), () -> true).join())
                     .hasCauseInstanceOf(UpstreamCallException.class)
                     .satisfies(failure -> {
                         var safe = (UpstreamCallException) failure.getCause();
@@ -148,7 +149,7 @@ class DubboUpstreamInvokerTest {
         try (var workers = DubboCallExecutorTest.executor(1);
              var references = cache((method, types, args) -> { throw failure; }, new AtomicInteger())) {
             var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
-            assertThatThrownBy(() -> call.invoke(resolved(1234), TIMEOUT, () -> true).join())
+            assertThatThrownBy(() -> call.invoke(resolved(1234), timing(TIMEOUT), () -> true).join())
                     .hasCauseInstanceOf(UpstreamCallException.class)
                     .satisfies(thrown -> {
                         var safe = (UpstreamCallException) thrown.getCause();
@@ -169,7 +170,7 @@ class DubboUpstreamInvokerTest {
         try (var workers = DubboCallExecutorTest.executor(1);
              var references = cache((method, types, args) -> { throw failure; }, new AtomicInteger())) {
             var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
-            assertThatThrownBy(() -> call.invoke(resolved(1234), TIMEOUT, () -> true).join())
+            assertThatThrownBy(() -> call.invoke(resolved(1234), timing(TIMEOUT), () -> true).join())
                     .hasCauseInstanceOf(UpstreamCallException.class)
                     .satisfies(thrown -> {
                         var safe = (UpstreamCallException) thrown.getCause();
@@ -179,6 +180,36 @@ class DubboUpstreamInvokerTest {
                         assertThat(safe.getMessage()).doesNotContain("provider-secret");
                     });
         }
+    }
+
+    @Test void sameFixedAttemptTimeoutReusesOneReferenceAcrossDifferentRemainingBudgets() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        try (var workers = DubboCallExecutorTest.executor(2);
+             var references = cache((method, types, args) -> null, created)) {
+            var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
+            assertThat(call.invoke(resolved(1234), new AttemptTiming(TIMEOUT, Duration.ofMillis(1999)), () -> true)
+                    .get(3, TimeUnit.SECONDS).status()).isEqualTo(200);
+            assertThat(call.invoke(resolved(1234), new AttemptTiming(TIMEOUT, Duration.ofMillis(1200)), () -> true)
+                    .get(3, TimeUnit.SECONDS).status()).isEqualTo(200);
+            assertThat(created).hasValue(1);
+        }
+    }
+
+    @Test void differentFixedAttemptTimeoutsCreateDifferentReferences() throws Exception {
+        AtomicInteger created = new AtomicInteger();
+        try (var workers = DubboCallExecutorTest.executor(2);
+             var references = cache((method, types, args) -> null, created)) {
+            var call = invoker(workers, references).prepare(context(target("echo", List.of()), "[]"));
+            call.invoke(resolved(1234), new AttemptTiming(TIMEOUT, TIMEOUT), () -> true)
+                    .get(3, TimeUnit.SECONDS);
+            call.invoke(resolved(1234), new AttemptTiming(TIMEOUT.plusSeconds(1), TIMEOUT.plusSeconds(1)), () -> true)
+                    .get(3, TimeUnit.SECONDS);
+            assertThat(created).hasValue(2);
+        }
+    }
+
+    static AttemptTiming timing(Duration timeout) {
+        return new AttemptTiming(timeout, timeout);
     }
 
     static DubboUpstreamInvoker invoker(DubboCallExecutor workers, DubboReferenceCache references) {

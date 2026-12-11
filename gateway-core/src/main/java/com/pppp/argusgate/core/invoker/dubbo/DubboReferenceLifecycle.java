@@ -1,17 +1,27 @@
 package com.pppp.argusgate.core.invoker.dubbo;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
+import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.model.route.UpstreamTarget;
 
-/** Reconciles reference retirement off publication threads; admission always reads current owners. */
+/**
+ * Derives an immutable validity view off publication threads and hands it to the cache retirement
+ * pass. It never runs on the request path and never closes References on a publication or
+ * discovery callback thread.
+ */
 public final class DubboReferenceLifecycle implements AutoCloseable {
     private final GatewayConfigStore store;
     private final ServiceDirectory directory;
@@ -31,19 +41,29 @@ public final class DubboReferenceLifecycle implements AutoCloseable {
         this.store = store;
         this.directory = directory;
         this.cache = cache;
-        cache.admission(this::allowed);
         publication = store.onPublish(snapshot -> wakeup());
         instances = directory.onInstancesChanged(this::wakeup);
     }
 
-    private boolean allowed(DubboReferenceCache.Key key) {
-        if (closed.get()) { return false; }
-        boolean routePresent = store.current().routes().routes().stream().anyMatch(route ->
-                route.target() instanceof UpstreamTarget.Dubbo target
-                && target.serviceName().equals(key.service()) && target.interfaceName().equals(key.interfaceName())
-                && target.group().equals(key.group()) && target.version().equals(key.version()));
-        return routePresent && directory.instances(key.service()).stream().anyMatch(instance ->
-                "dubbo".equals(instance.scheme()) && instance.host().equals(key.host()) && instance.port() == key.port());
+    /** Visible for deterministic view tests; the request path must never call this. */
+    ReferenceRetirementView retirementView() {
+        GatewayConfigSnapshot snapshot = store.current();
+        Map<String, Set<ReferenceRetirementView.RouteIdentity>> routes = new HashMap<>();
+        Map<String, Set<ReferenceRetirementView.InstanceAddress>> instances = new HashMap<>();
+        for (Route route : snapshot.routes().routes()) {
+            if (!(route.target() instanceof UpstreamTarget.Dubbo target)) { continue; }
+            routes.computeIfAbsent(target.serviceName(), service -> new HashSet<>())
+                    .add(new ReferenceRetirementView.RouteIdentity(
+                            target.interfaceName(), target.group(), target.version()));
+            Set<ReferenceRetirementView.InstanceAddress> addresses = new HashSet<>();
+            for (var instance : directory.instances(target.serviceName())) {
+                if ("dubbo".equals(instance.scheme())) {
+                    addresses.add(new ReferenceRetirementView.InstanceAddress(instance.host(), instance.port()));
+                }
+            }
+            instances.put(target.serviceName(), addresses);
+        }
+        return new ReferenceRetirementView(snapshot.version(), routes, instances);
     }
 
     private void wakeup() {
@@ -56,7 +76,7 @@ public final class DubboReferenceLifecycle implements AutoCloseable {
 
     private void reconcile() {
         try {
-            while (!closed.get() && dirty.getAndSet(false)) { cache.retireInvalid(); }
+            while (!closed.get() && dirty.getAndSet(false)) { cache.reconcile(retirementView()); }
         } finally {
             scheduled.set(false);
             if (dirty.get() && !closed.get()) { wakeup(); }

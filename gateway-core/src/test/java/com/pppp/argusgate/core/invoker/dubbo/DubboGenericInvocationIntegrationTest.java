@@ -9,6 +9,7 @@ import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.invoker.AttemptTiming;
 import com.pppp.argusgate.core.invoker.UpstreamCallException;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
@@ -102,7 +103,7 @@ class DubboGenericInvocationIntegrationTest {
         var target = new UpstreamTarget.Dubbo("demo", "com.example.MissingService", "echo", List.of(), "", "", false);
         var context = DubboUpstreamInvokerTest.context(target, "[]");
         assertThatThrownBy(() -> invoker.prepare(context).invoke(DubboUpstreamInvokerTest.resolved(port),
-                NORMAL_TIMEOUT, () -> true).get(8, TimeUnit.SECONDS))
+                timing(NORMAL_TIMEOUT), () -> true).get(8, TimeUnit.SECONDS))
                 .hasCauseInstanceOf(UpstreamCallException.class).satisfies(failure -> {
                     assertThat(((UpstreamCallException) failure.getCause()).retryable()).isFalse();
                 });
@@ -139,8 +140,8 @@ class DubboGenericInvocationIntegrationTest {
         var target = target("attachments", List.of());
         var authenticated = DubboUpstreamInvokerTest.context(target, "[]");
         authenticated.identity(new ApiKeyIdentity("trusted-key", "trusted-owner"));
-        var response = invoker.prepare(authenticated).invoke(DubboUpstreamInvokerTest.resolved(port), NORMAL_TIMEOUT,
-                () -> true).get(8, TimeUnit.SECONDS);
+        var response = invoker.prepare(authenticated).invoke(DubboUpstreamInvokerTest.resolved(port),
+                timing(NORMAL_TIMEOUT), () -> true).get(8, TimeUnit.SECONDS);
         var values = JSON.readTree(response.body());
         assertThat(values.path("traceId").asText()).isEqualTo("trace");
         assertThat(values.path("apiKeyId").asText()).isEqualTo("trusted-key");
@@ -155,7 +156,7 @@ class DubboGenericInvocationIntegrationTest {
         try (ServerSocket socket = new ServerSocket(0)) { unusedPort = socket.getLocalPort(); }
         var context = DubboUpstreamInvokerTest.context(target("echo", List.of("java.lang.String")), "[\"hello\"]");
         assertThatThrownBy(() -> invoker.prepare(context).invoke(DubboUpstreamInvokerTest.resolved(unusedPort),
-                NORMAL_TIMEOUT, () -> true).get(8, TimeUnit.SECONDS))
+                timing(NORMAL_TIMEOUT), () -> true).get(8, TimeUnit.SECONDS))
                 .hasCauseInstanceOf(UpstreamCallException.class).satisfies(failure -> {
                     var safe = (UpstreamCallException) failure.getCause();
                     assertThat(safe.code()).isEqualTo(GatewayErrorCode.BAD_GATEWAY);
@@ -165,7 +166,10 @@ class DubboGenericInvocationIntegrationTest {
 
     private static GatewayResponse invoke(String method, List<String> types, String body, Duration timeout) throws Exception {
         return invoker.prepare(DubboUpstreamInvokerTest.context(target(method, types), body))
-                .invoke(DubboUpstreamInvokerTest.resolved(port), timeout, () -> true).get(8, TimeUnit.SECONDS);
+                .invoke(DubboUpstreamInvokerTest.resolved(port), timing(timeout), () -> true).get(8, TimeUnit.SECONDS);
+    }
+    private static AttemptTiming timing(Duration timeout) {
+        return new AttemptTiming(timeout, timeout);
     }
     private static UpstreamTarget.Dubbo target(String method, List<String> types) {
         return new UpstreamTarget.Dubbo("demo", FixtureService.class.getName(), method, types, "", "", true);

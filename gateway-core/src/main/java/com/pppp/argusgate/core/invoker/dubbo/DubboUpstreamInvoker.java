@@ -12,6 +12,7 @@ import java.util.function.BooleanSupplier;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.invoker.AttemptTiming;
 import com.pppp.argusgate.core.invoker.ResolvedTarget;
 import com.pppp.argusgate.core.invoker.UpstreamCallException;
 import com.pppp.argusgate.core.invoker.UpstreamInvoker;
@@ -21,6 +22,7 @@ import com.pppp.argusgate.core.resilience.AttemptFailureKind;
 import com.pppp.argusgate.model.route.UpstreamTarget;
 import org.apache.dubbo.rpc.RpcContext;
 import org.apache.dubbo.rpc.RpcException;
+import org.apache.dubbo.rpc.service.GenericService;
 
 /** Adapts validated gateway calls to trusted-context Dubbo RPC and bounded JSON responses. */
 public final class DubboUpstreamInvoker implements UpstreamInvoker {
@@ -40,33 +42,40 @@ public final class DubboUpstreamInvoker implements UpstreamInvoker {
     @Override public PreparedCall prepare(RequestContext context) {
         UpstreamTarget.Dubbo target = (UpstreamTarget.Dubbo) context.routeMatch().route().target();
         DubboArgumentConverter.Arguments arguments = converter.convert(context.request(), target.parameterTypes());
+        long requestSnapshotVersion = context.snapshot().version();
         return new PreparedCall() {
             @Override public boolean retryAllowed() { return target.idempotent(); }
-            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget resolved, Duration timeout,
+            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget resolved, AttemptTiming timing,
                                                                          BooleanSupplier started) {
-                long deadline = System.nanoTime() + timeout.toNanos();
+                Duration attemptTimeout = timing.effectiveTimeout();
+                long deadline = System.nanoTime() + attemptTimeout.toNanos();
                 var dispatched = new java.util.concurrent.atomic.AtomicBoolean();
                 var responded = new java.util.concurrent.atomic.AtomicBoolean();
-                return executor.submit(timeout, () -> {
+                return executor.submit(attemptTimeout, () -> {
                     try {
                         if (resolved.instance() == null || !"dubbo".equals(resolved.instance().scheme())) {
                             throw DubboCallExecutor.unavailable();
                         }
-                        var service = references.get(DubboReferenceCache.Key.of(target, resolved.instance(), timeout));
-                        Object[] attemptArguments = arguments.copy();
-                        clearContext();
-                        RpcContext.getClientAttachment().setAttachment("traceId", context.traceId());
-                        if (context.identity() != null) {
-                            RpcContext.getClientAttachment().setAttachment("apiKeyId", context.identity().keyId());
-                            RpcContext.getClientAttachment().setAttachment("owner", context.identity().owner());
+                        Object value;
+                        try (DubboReferenceCache.Lease lease = references.acquire(
+                                DubboReferenceCache.Key.of(target, resolved.instance(), timing.attemptTimeout()),
+                                requestSnapshotVersion)) {
+                            GenericService service = lease.service();
+                            Object[] attemptArguments = arguments.copy();
+                            clearContext();
+                            RpcContext.getClientAttachment().setAttachment("traceId", context.traceId());
+                            if (context.identity() != null) {
+                                RpcContext.getClientAttachment().setAttachment("apiKeyId", context.identity().keyId());
+                                RpcContext.getClientAttachment().setAttachment("owner", context.identity().owner());
+                            }
+                            if (Thread.currentThread().isInterrupted()) { throw new CancellationException(); }
+                            if (System.nanoTime() >= deadline) { throw DubboCallExecutor.timeout(false); }
+                            if (!started.getAsBoolean()) { throw new CancellationException(); }
+                            dispatched.set(true);
+                            value = service.$invoke(target.method(), target.parameterTypes().toArray(String[]::new),
+                                    attemptArguments);
+                            responded.set(true);
                         }
-                        if (Thread.currentThread().isInterrupted()) { throw new CancellationException(); }
-                        if (System.nanoTime() >= deadline) { throw DubboCallExecutor.timeout(false); }
-                        if (!started.getAsBoolean()) { throw new CancellationException(); }
-                        dispatched.set(true);
-                        Object value = service.$invoke(target.method(), target.parameterTypes().toArray(String[]::new),
-                                attemptArguments);
-                        responded.set(true);
                         BoundedJson output = new BoundedJson();
                         try {
                             mapper.writeValue(output, value);

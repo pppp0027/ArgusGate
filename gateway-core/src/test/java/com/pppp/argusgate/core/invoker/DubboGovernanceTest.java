@@ -54,7 +54,7 @@ class DubboGovernanceTest {
     @Test
     void rejectionDoesNotCountAttemptRetryOrDownstreamFailure() {
         Fixture f = new Fixture(true);
-        UpstreamInvoker rejected = context -> (target, timeout, started) -> CompletableFuture.failedFuture(
+        UpstreamInvoker rejected = context -> (target, timing, started) -> CompletableFuture.failedFuture(
                 new UpstreamCallException(GatewayErrorCode.SERVICE_UNAVAILABLE, false, false, AttemptFailureKind.INTERNAL));
         RequestContext context = f.context();
         assertCode(f.executor(rejected).execute(context), GatewayErrorCode.SERVICE_UNAVAILABLE);
@@ -71,7 +71,7 @@ class DubboGovernanceTest {
         Fixture f = new Fixture(true);
         AtomicReference<BooleanSupplier> dispatch = new AtomicReference<>();
         CompletableFuture<GatewayResponse> queued = new CompletableFuture<>();
-        UpstreamInvoker waiting = context -> (target, timeout, started) -> { dispatch.set(started); return queued; };
+        UpstreamInvoker waiting = context -> (target, timing, started) -> { dispatch.set(started); return queued; };
         RequestContext context = f.context();
         var result = f.executor(waiting).execute(context);
         assertThat(result.cancel(true)).isTrue();
@@ -86,7 +86,7 @@ class DubboGovernanceTest {
     @Test
     void businessFailureCountsDownstreamFailureWithoutRetry() {
         Fixture f = new Fixture(true);
-        UpstreamInvoker businessFailure = context -> (target, timeout, started) -> {
+        UpstreamInvoker businessFailure = context -> (target, timing, started) -> {
             assertThat(started.getAsBoolean()).isTrue();
             return CompletableFuture.failedFuture(new UpstreamCallException(GatewayErrorCode.BAD_GATEWAY,
                     true, false, AttemptFailureKind.INTERNAL));
@@ -107,11 +107,13 @@ class DubboGovernanceTest {
     void retryRequiresExplicitIdempotencyAndUsesAnotherInstance(boolean idempotent) {
         Fixture f = new Fixture(idempotent);
         List<String> selected = new ArrayList<>();
+        List<AttemptTiming> timings = new ArrayList<>();
         UpstreamInvoker transport = context -> new UpstreamInvoker.PreparedCall() {
             @Override public boolean retryAllowed() { return idempotent; }
-            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget target, Duration timeout,
+            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget target, AttemptTiming timing,
                                                                         BooleanSupplier started) {
                 assertThat(started.getAsBoolean()).isTrue();
+                timings.add(timing);
                 selected.add(target.instance().instanceId());
                 return selected.size() == 1
                         ? CompletableFuture.failedFuture(new UpstreamCallException(GatewayErrorCode.GATEWAY_TIMEOUT,
@@ -132,6 +134,12 @@ class DubboGovernanceTest {
             assertThat(f.retryMetrics).isEmpty();
         }
         assertThat(context.upstreamAttempts()).isEqualTo(idempotent ? 2 : 1);
+        // The route-fixed attempt timeout is identical across retries; the total budget shrinks.
+        assertThat(timings).extracting(AttemptTiming::attemptTimeout).containsOnly(Duration.ofSeconds(1));
+        assertThat(timings).allSatisfy(timing -> assertThat(timing.remainingBudget()).isPositive());
+        if (timings.size() == 2) {
+            assertThat(timings.get(1).remainingBudget()).isLessThan(timings.get(0).remainingBudget());
+        }
     }
 
     @Test
@@ -139,7 +147,7 @@ class DubboGovernanceTest {
         Fixture f = new Fixture(true);
         f.directory.replace("svc", List.of(new UpstreamInstance("svc", "http-only", "127.0.0.1", 12345,
                 1, true, true, "http")));
-        UpstreamInvoker never = context -> (target, timeout, started) -> { throw new AssertionError("wrong protocol selected"); };
+        UpstreamInvoker never = context -> (target, timing, started) -> { throw new AssertionError("wrong protocol selected"); };
         RequestContext context = f.context();
         assertCode(f.executor(never).execute(context), GatewayErrorCode.SERVICE_UNAVAILABLE);
         assertThat(context.upstreamAttempts()).isZero();

@@ -98,7 +98,7 @@ argusgate:
     connect-timeout: 2s
 ```
 
-参数越界使启动失败。Dubbo 路由同时要求 `argusgate.nacos.enabled=true` 和 `argusgate.dubbo.enabled=true`；任一关闭时初始配置拒绝启动，更新拒绝发布，旧快照和版本号保持不变。业务线程池拒绝时立即返回 `503 SERVICE_UNAVAILABLE`，不回退到 Netty EventLoop，不记录下游失败。Reference 缓存复用直连客户端，按服务、接口、group、version、实例地址和单次时限隔离；路由变更、实例移除和关闭会触发释放，缓存不得无界增长。
+参数越界使启动失败。Dubbo 路由同时要求 `argusgate.nacos.enabled=true` 和 `argusgate.dubbo.enabled=true`；任一关闭时初始配置拒绝启动，更新拒绝发布，旧快照和版本号保持不变。业务线程池拒绝时立即返回 `503 SERVICE_UNAVAILABLE`，不回退到 Netty EventLoop，不记录下游失败。Reference 缓存复用直连客户端，按服务、接口、group、version、实例地址和固定单次尝试超时隔离；缓存键只使用路由固定的单次尝试超时（省略时使用全局 `argusgate.upstream.response-timeout`），不随每次重试的剩余预算变化，非整毫秒向上取整。路由变更、实例移除和关闭会触发释放；退役或淘汰条目在最后一个租约释放后关闭，缓存不得无界增长。
 
 ## argusgate.instance-health
 
