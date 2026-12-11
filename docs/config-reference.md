@@ -187,7 +187,7 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 | 配置项 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `admin-token-hash` | `ARGUSGATE_CENTER_ADMIN_TOKEN_HASH` | 无 | 管理令牌的小写 SHA-256 十六进制，必须 64 字符；不提供默认值。明文令牌只由部署环境保存 |
+| `admin-token-hash` | `ARGUSGATE_CENTER_ADMIN_TOKEN_HASH` | 无 | 管理令牌的小写 SHA-256 十六进制，必须 64 字符；不提供默认值。明文只保存在本地安全位置，`.env` 中只保存管理令牌哈希 |
 | `actor` | `ARGUSGATE_CENTER_ACTOR` | `admin` | 审计主体，1～64 个安全字符；不接受请求头伪造主体 |
 | `nacos.enabled` | - | `true` | `false` 时需由测试或部署提供其他 `RemoteConfigPort`；正常部署应启用 |
 | `nacos.server-addr` | `ARGUSGATE_CENTER_NACOS_SERVER_ADDR` | `127.0.0.1:8848` | 与核心相同的 `host:port` 较严格校验；Compose 中为 `nacos:8848` |
@@ -198,6 +198,8 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 | `nacos.timeout` | `ARGUSGATE_CENTER_NACOS_TIMEOUT` | `5s` | 单次远端读取/发布请求超时，`1ms`～`5m` |
 
 所有 `/api/v1/**` 请求要求 `Authorization: Bearer <admin-token>`。中心对令牌计算 SHA-256 后与配置哈希做常量时间比较；缺失、格式错误与不匹配统一返回 `401`，并记录不带令牌的安全审计事件。请求体上限为 1 MiB 加 8 KiB 管理字段余量，缺失 `Content-Length` 或分块传输同样受限，超限返回 `413`。管理外层与 `configuration` 内层都拒绝重复字段、未知字段和尾随内容。
+
+中心启动入口在 Spring 启动前设置 `nacos.logging.default.config.enabled=false`，禁用 Nacos 默认文件日志；生产控制台日志对消息和异常文本中的 accessToken、refreshToken、独立 token、password、secret/secretKey、clientSecret、API Key 和 Bearer 凭据做 `<redacted>` 替换，保留 `Client-RequestToken` 等关联标识。
 
 ### 发布与能力门禁
 
@@ -232,7 +234,11 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 | `GET /api/v1/audit-events?page&size` | 追加式审计，按时间倒序，不返回全文或凭据 |
 | `POST /api/v1/publication/import-current` | 仅当尚无期望版本时导入当前 Nacos 完整配置，保存原文 MD5，不回写 Nacos；已有期望返回 `409` |
 
-创建、发布、回滚与导入支持 `Idempotency-Key`：同主体、同接口、同键和相同请求摘要返回原结果；同键不同摘要返回 `409`。成功业务变更的期望状态、Outbox、审计和幂等结果同事务提交；校验失败、修订冲突等拒绝审计在业务回滚后独立提交。错误响应只含安全 `code`、`message`、`requestId` 与 `field`，不回显配置、Key 哈希、令牌或外部异常原文。
+创建、发布、回滚与导入支持 `Idempotency-Key`：同主体、同操作、同键和相同请求摘要返回原结果；摘要以带长度编码的操作、目标存在标记、目标版本 ID（发布/回滚）和原始请求体字节计算 SHA-256，创建/导入使用空目标。同操作同键但目标或原始请求体不同返回 `409 IDEMPOTENCY_CONFLICT`，不创建版本或任务、不改变期望修订号。操作之间仍独立隔离。011.1 更新了摘要算法，旧幂等记录不做兼容匹配，重试可返回冲突；本项目尚未真实部署 011，如需保留真实旧记录必须先设计迁移。
+
+版本和审计列表统一要求 `page >= 0`、`1 <= size <= 100`，以 `long` 计算 offset；合法极大页码无数据时返回空列表及正确总数。非法参数返回 `400 INVALID_REQUEST`，字段为 `$.page` 或 `$.size`，分页响应结构与排序不变。
+
+成功业务变更的期望状态、Outbox、审计和幂等结果同事务提交，审计失败导致业务回滚；校验失败、修订冲突等拒绝审计在业务回滚后通过独立事务尽力记录。拒绝审计的事务开启、写入或提交失败只记录动作、请求 ID 和异常类型，保留原业务错误及状态码；鉴权仍返回 401，原基础设施错误仍返回安全的 503。错误响应只含安全 `code`、`message`、`requestId` 与 `field`，不回显配置、Key 哈希、令牌或外部异常原文。
 
 ### 摘要、CAS 与漂移
 

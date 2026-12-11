@@ -108,7 +108,7 @@ liveness 只反映进程和 Netty 生命周期；Nacos、Redis 或下游运行�
 
 ### 配置中心
 
-任务 011 已完成代码与本地集成测试，新增独立部署的 `gateway-center`。中心使用 PostgreSQL 保存不可变版本、期望/确认状态、发布 Outbox、审计与幂等记录，管理 API 使用 Bearer 令牌；发布工作器按单目标执行位置和租约凭证，以 Nacos 服务端回读核对基线，再用实际原文 MD5 执行 CAS。发布成功只表示 Nacos 已确认，不表示网关实例已应用；网关仍直接读取 Nacos。任务 011 的真实 Compose / PostgreSQL / Nacos 发布演练未执行，H2 与假客户端测试不能替代真实行锁和租约交接验证。
+任务 011 已在完成 [011.1 评审修复与全量验收](docs/tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11) 后按“代码与本地集成测试完成”关闭，新增独立部署的 `gateway-center`。中心使用 PostgreSQL 保存不可变版本、期望/确认状态、发布 Outbox、审计与幂等记录，管理 API 使用 Bearer 令牌；发布工作器按单目标执行位置和租约凭证，以 Nacos 服务端回读核对基线，再用实际原文 MD5 执行 CAS。发布成功只表示 Nacos 已确认，不表示网关实例已应用；网关仍直接读取 Nacos。任务 011 的真实 Compose / PostgreSQL / Nacos 发布演练未执行，H2 与假客户端测试不能替代真实行锁和租约交接验证。
 
 本地 Compose 已包含固定版本 PostgreSQL 与中心；数据库端口不对宿主机发布，中心只绑定 `127.0.0.1:8081`。准备变量、启动、首次导入、创建草稿、发布、查看状态与回滚的完整示例见 [本地 Compose 环境](deploy/README.md#配置中心)。最小流程如下（令牌从本地环境读取，不写入仓库）：
 
@@ -234,6 +234,7 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 - [任务 009：Dubbo 泛化调用](docs/tasks/009-dubbo-generic-invocation.md)
 - [任务 010：SDK 自动注册](docs/tasks/010-sdk-auto-registration.md)
 - [任务 011：配置中心发布、审计与回滚](docs/tasks/011-config-center-publish-audit-rollback.md)
+- [任务 011.1：配置中心评审修复与验收记录](docs/tasks/011.1-config-center-review-fixes.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)

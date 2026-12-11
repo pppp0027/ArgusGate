@@ -2,7 +2,7 @@
 
 本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发与故障演练环境，不是生产部署方案。
 
-任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成代码与本地集成测试，但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移或配置中心已经真实部署验证。
+任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成 011.1 评审修复及代码与本地集成测试（见 [验收记录](../docs/tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11)），但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移或配置中心已经真实部署验证。
 
 > 部署文件已通过静态校验，并于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
 
@@ -31,7 +31,7 @@ openssl rand -base64 32      # ARGUSGATE_CENTER_ADMIN_TOKEN（明文只留在本
 printf '%s' "$ARGUSGATE_CENTER_ADMIN_TOKEN" | sha256sum | cut -d ' ' -f 1  # ARGUSGATE_CENTER_ADMIN_TOKEN_HASH
 ```
 
-中心只从环境变量读取管理令牌哈希、数据库密码和 Nacos 凭据；裸令牌只用于本地 curl，不能写入 `.env` 之外的仓库文件或日志。
+中心只从环境变量读取管理令牌哈希、数据库密码和 Nacos 凭据；管理令牌明文只保存在本地安全位置，用于本地 curl，不写入 `.env`、仓库文件或日志。`.env` 中只保存管理令牌的 SHA-256 哈希。
 
 `NACOS_USERNAME` / `NACOS_PASSWORD` 是 Nacos 管理员账号。Nacos 3 首次进入控制台时会引导设置管理员密码；先在启动后完成初始化，再把同一密码写入 `deploy/.env` 供网关和 demo 使用。不要把真实哈希或密钥提交到仓库。
 

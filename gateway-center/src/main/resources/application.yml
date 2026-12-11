@@ -11,6 +11,10 @@ spring:
 server:
   port: ${ARGUSGATE_CENTER_PORT:8081}
 
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p ${PID:- } --- [${APPLICATION_NAME:-}] [%15.15t] %-40.40logger{39} : %replace(%m%n%ex){'(?i)((?:accessToken|refreshToken|clientSecret|secretKey|secret|password|api[_-]?key)\\s*=\\s*|(?:^|[,;\\s])token\\s*=\\s*|Bearer\\s+)[^,\\s]+','$1<redacted>'}"
+
 management:
   endpoints:
     web:
