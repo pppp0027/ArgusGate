@@ -16,15 +16,21 @@ import com.pppp.argusgate.center.testing.MutableClock;
 import com.pppp.argusgate.center.version.ConfigVersionRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -63,7 +69,7 @@ class CenterApiIntegrationTest {
     private ConfigVersionRepository versions;
     @Autowired
     private PublicationRepository publications;
-    @Autowired
+    @MockitoSpyBean
     private AuditRepository audits;
 
     @BeforeEach
@@ -321,6 +327,254 @@ class CenterApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.confirmedVersion.versionId").value(versionId))
                 .andExpect(jsonPath("$.task.status").value("PUBLISHED"));
+    }
+
+    @Test
+    void publishIdempotencyBindsThePathTargetWithoutChangingStateOnConflict() throws Exception {
+        String firstVersion = createDraft("first", VALID_CONFIG, null);
+        String secondVersion = createDraft("second", SECOND_CONFIG, null);
+        String body = "{\"expectedRevision\":0,\"changeReason\":\"release\"}";
+        String first = command("/config-versions/" + firstVersion + "/publish", body, "target-publish")
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        var before = publications.readState();
+        long tasks = rowCount("publish_outbox");
+
+        command("/config-versions/" + secondVersion + "/publish", body, "target-publish")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isEqualTo(tasks);
+        assertThat(versions.count()).isEqualTo(2);
+        String replay = command("/config-versions/" + firstVersion + "/publish", body, "target-publish")
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        assertThat(replay).isEqualTo(first);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isEqualTo(tasks);
+    }
+
+    @Test
+    void rollbackIdempotencyBindsThePathTargetAndReplaysOnlyItsOriginalVersion() throws Exception {
+        String firstVersion = createDraft("first", VALID_CONFIG, null);
+        String secondVersion = createDraft("second", SECOND_CONFIG, null);
+        String body = "{\"expectedRevision\":0,\"changeReason\":\"restore\"}";
+        String first = command("/config-versions/" + firstVersion + "/rollback", body, "target-rollback")
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        var before = publications.readState();
+        long tasks = rowCount("publish_outbox");
+        long versionCount = versions.count();
+
+        command("/config-versions/" + secondVersion + "/rollback", body, "target-rollback")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assertThat(versions.count()).isEqualTo(versionCount);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isEqualTo(tasks);
+
+        String replay = command("/config-versions/" + firstVersion + "/rollback", body, "target-rollback")
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString();
+        assertThat(replay).isEqualTo(first);
+        assertThat(versions.count()).isEqualTo(versionCount);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isEqualTo(tasks);
+    }
+
+    @Test
+    void publishAndRollbackUsingTheSameKeyRemainSeparateOperations() throws Exception {
+        String versionId = createDraft("first", VALID_CONFIG, null);
+        String body = "{\"expectedRevision\":0,\"changeReason\":\"release\"}";
+        command("/config-versions/" + versionId + "/publish", body, "operation-key")
+                .andExpect(status().isAccepted());
+
+        command("/config-versions/" + versionId + "/rollback", body, "operation-key")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REVISION_CONFLICT"));
+        assertThat(versions.count()).isEqualTo(1);
+        assertThat(rowCount("publish_outbox")).isEqualTo(1);
+    }
+
+    @Test
+    void createDraftReplaysExactRequestAndRejectsChangedBody() throws Exception {
+        String body = createBody("draft", VALID_CONFIG);
+        String first = command("/config-versions", body, "create-key")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+
+        String replay = command("/config-versions", body, "create-key")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(replay).isEqualTo(first);
+        command("/config-versions", createBody("changed", VALID_CONFIG), "create-key")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assertThat(versions.count()).isEqualTo(1);
+        assertThat(rowCount("idempotency_record")).isEqualTo(1);
+    }
+
+    @Test
+    void importReplaysWithoutReadingRemoteAndRejectsChangedBody() throws Exception {
+        remote.setContent(VALID_CONFIG);
+        String body = "{\"changeReason\":\"adopt\"}";
+        String first = command("/publication/import-current", body, "import-key")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        var before = publications.readState();
+        remote.enqueueReadFailure(FakeRemoteConfig.retryableFailure());
+
+        String replay = command("/publication/import-current", body, "import-key")
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        assertThat(replay).isEqualTo(first);
+        command("/publication/import-current", "{\"changeReason\":\"changed\"}", "import-key")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_CONFLICT"));
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(versions.count()).isEqualTo(1);
+        assertThat(remote.writes()).isZero();
+        // A fresh key consumes the still-pending failure, proving neither replay nor conflict read Nacos.
+        command("/publication/import-current", body, "fresh-import-key")
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/config-versions", "/audit-events"})
+    void extremePaginationReturnsEmptyItemsWithTheCorrectTotal(String path) throws Exception {
+        createDraft("first", VALID_CONFIG, null);
+        createDraft("second", SECOND_CONFIG, null);
+
+        mvc.perform(get("/api/v1" + path).header("Authorization", TOKEN)
+                        .param("page", String.valueOf(Integer.MAX_VALUE)).param("size", "100"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.total").value(2))
+                .andExpect(jsonPath("$.page").value(Integer.MAX_VALUE))
+                .andExpect(jsonPath("$.size").value(100));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/config-versions", "/audit-events"})
+    void paginationRejectsInvalidPageAndSizeWithSafeFields(String path) throws Exception {
+        for (String[] parameters : List.of(new String[]{"-1", "20", "$.page"},
+                new String[]{"0", "0", "$.size"}, new String[]{"0", "101", "$.size"},
+                new String[]{"2147483648", "20", "$.page"},
+                new String[]{"0", "2147483648", "$.size"},
+                new String[]{"not-a-number", "20", "$.page"},
+                new String[]{"0", "not-a-number", "$.size"})) {
+            mvc.perform(get("/api/v1" + path).header("Authorization", TOKEN)
+                            .param("page", parameters[0]).param("size", parameters[1]))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                    .andExpect(jsonPath("$.field").value(parameters[2]));
+        }
+    }
+
+    @Test
+    void rejectedAuditFailurePreservesConfigurationValidationError() throws Exception {
+        failAuditWrites();
+        String response = command("/config-versions", createBody("invalid",
+                "{\"schemaVersion\":1,\"routes\":[],\"api-keys\":[]}"), "invalid-key")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CONFIG_VALIDATION_FAILED"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeAuditFailure(response);
+        assertThat(versions.count()).isZero();
+    }
+
+    @Test
+    void rejectedAuditFailurePreservesRevisionConflict() throws Exception {
+        String version = createDraft("first", VALID_CONFIG, null);
+        publish(version, 0, null, status().isAccepted());
+        var before = publications.readState();
+        failAuditWrites();
+
+        String response = publish(version, 0, null, status().isConflict())
+                .andExpect(jsonPath("$.code").value("REVISION_CONFLICT"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeAuditFailure(response);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isEqualTo(1);
+    }
+
+    @Test
+    void rejectedAuditFailureStillRejectsUnauthorizedRequests() throws Exception {
+        failAuditWrites();
+        String response = mvc.perform(get("/api/v1/config-versions"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeAuditFailure(response);
+        assertThat(versions.count()).isZero();
+    }
+
+    @Test
+    void rejectedAuditFailurePreservesOriginalInfrastructureError() throws Exception {
+        failAuditWrites();
+        remote.enqueueReadFailure(FakeRemoteConfig.retryableFailure());
+
+        String response = command("/publication/import-current", "{\"changeReason\":\"adopt\"}", null)
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        assertSafeAuditFailure(response);
+    }
+
+    @Test
+    void successfulDraftAuditFailureRollsBackVersionAndIdempotency() throws Exception {
+        failAuditWrites();
+        String response = command("/config-versions", createBody("draft", VALID_CONFIG), "audit-draft")
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeAuditFailure(response);
+        assertThat(versions.count()).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+        assertThat(rowCount("audit_event")).isZero();
+        assertThat(rowCount("publish_outbox")).isZero();
+    }
+
+    @Test
+    void successfulPublicationAuditFailureRollsBackStateOutboxAndIdempotency() throws Exception {
+        String version = createDraft("first", VALID_CONFIG, null);
+        var before = publications.readState();
+        long auditCount = rowCount("audit_event");
+        failAuditWrites();
+
+        String response = publish(version, 0, "audit-publish", status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeAuditFailure(response);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+        assertThat(rowCount("audit_event")).isEqualTo(auditCount);
+        assertThat(versions.count()).isEqualTo(1);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions command(String path, String body, String key)
+            throws Exception {
+        var request = post("/api/v1" + path).header("Authorization", TOKEN)
+                .contentType(MediaType.APPLICATION_JSON).content(body);
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        return mvc.perform(request);
+    }
+
+    private long rowCount(String table) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class);
+    }
+
+    private void failAuditWrites() {
+        doThrow(new DataAccessResourceFailureException(
+                "password=FAKE_AUDIT_PASSWORD jdbc:postgresql://private-host/private-db SQL INSERT"))
+                .when(audits).append(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    private static void assertSafeAuditFailure(String response) {
+        assertThat(response).doesNotContain("FAKE_AUDIT_PASSWORD", "jdbc:", "private-host", "SQL INSERT",
+                "DataAccessResourceFailureException");
     }
 
     private String createDraft(String reason, String configuration, String idempotencyKey) throws Exception {

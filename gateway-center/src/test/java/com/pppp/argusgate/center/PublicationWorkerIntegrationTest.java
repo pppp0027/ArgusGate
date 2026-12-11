@@ -9,6 +9,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.center.api.ApiException;
@@ -33,9 +34,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doAnswer;
 
 @SpringBootTest
 @Import(CenterTestConfiguration.class)
@@ -69,7 +72,7 @@ class PublicationWorkerIntegrationTest {
     private PublicationWorker worker;
     @Autowired
     private PublicationService publications;
-    @Autowired
+    @MockitoSpyBean
     private PublicationRepository publicationRepository;
     @Autowired
     private PublicationStatusService status;
@@ -217,6 +220,127 @@ class PublicationWorkerIntegrationTest {
         assertThat(remote.created()).containsExactly(versions.findById(uuid(first)).orElseThrow().content());
         assertThat(remote.casAttempts()).containsExactly(versions.findById(uuid(second)).orElseThrow().content());
         assertThat(publicationRepository.readState().confirmedVersionId()).hasToString(second);
+        assertThat(publicationRepository.countUnfinished()).isZero();
+    }
+
+    @Test
+    void sameVersionRepublishSupersedesTheOldTaskBeforeWriting() throws Exception {
+        String versionId = draft(VALID_CONFIG);
+        UUID first = publishTask(versionId, 0);
+        UUID second = publishTask(versionId, 1);
+
+        var accepted = publicationRepository.readState();
+        assertThat(accepted.activeOutboxId()).isEqualTo(first);
+        assertThat(accepted.desiredOutboxId()).isEqualTo(second);
+        assertThat(accepted.stateRevision()).isEqualTo(2);
+
+        worker.runOnce();
+
+        assertThat(task(first).status()).isEqualTo(PublishOutbox.Status.SUPERSEDED);
+        assertThat(task(first).recoveryRequired()).isFalse();
+        assertThat(task(second).status()).isEqualTo(PublishOutbox.Status.PENDING);
+        assertThat(remote.writes()).isZero();
+        assertThat(publicationRepository.readState().confirmedVersionId()).isNull();
+
+        worker.runOnce();
+
+        assertThat(task(second).status()).isEqualTo(PublishOutbox.Status.PUBLISHED);
+        assertThat(remote.created()).containsExactly(versions.findById(uuid(versionId)).orElseThrow().content());
+        assertThat(remote.casAttempts()).isEmpty();
+        var completed = publicationRepository.readState();
+        assertThat(completed.desiredOutboxId()).isEqualTo(second);
+        assertThat(completed.confirmedVersionId()).hasToString(versionId);
+        assertThat(completed.stateRevision()).isEqualTo(task(second).stateRevision());
+        assertThat(completed.activeOutboxId()).isNull();
+    }
+
+    @Test
+    void sameVersionRepublishBeforeAuthorizationPreventsTheOldWrite() throws Exception {
+        String versionId = draft(VALID_CONFIG);
+        UUID first = publishTask(versionId, 0);
+        CountDownLatch beforeAuthorization = new CountDownLatch(1);
+        CountDownLatch continueAuthorization = new CountDownLatch(1);
+        AtomicInteger stateLocks = new AtomicInteger();
+        doAnswer(invocation -> {
+            // The claim is the first lock; pause authorization before it acquires any row lock.
+            if (stateLocks.incrementAndGet() == 2) {
+                beforeAuthorization.countDown();
+                assertThat(continueAuthorization.await(20, TimeUnit.SECONDS)).isTrue();
+            }
+            return invocation.callRealMethod();
+        }).when(publicationRepository).lockState();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> attempt = executor.submit(worker::runOnce);
+            assertThat(beforeAuthorization.await(20, TimeUnit.SECONDS)).isTrue();
+            UUID second = publishTask(versionId, 1);
+            assertThat(publicationRepository.readState().desiredOutboxId()).isEqualTo(second);
+            assertThat(publicationRepository.readState().activeOutboxId()).isEqualTo(first);
+            continueAuthorization.countDown();
+            attempt.get(20, TimeUnit.SECONDS);
+
+            assertThat(task(first).status()).isEqualTo(PublishOutbox.Status.SUPERSEDED);
+            assertThat(task(first).recoveryRequired()).isFalse();
+            assertThat(task(second).status()).isEqualTo(PublishOutbox.Status.PENDING);
+            assertThat(remote.writes()).isZero();
+            assertThat(publicationRepository.readState().confirmedVersionId()).isNull();
+
+            worker.runOnce();
+
+            assertThat(task(second).status()).isEqualTo(PublishOutbox.Status.PUBLISHED);
+            assertThat(remote.created()).containsExactly(versions.findById(uuid(versionId)).orElseThrow().content());
+            assertThat(remote.casAttempts()).isEmpty();
+            var completed = publicationRepository.readState();
+            assertThat(completed.desiredOutboxId()).isEqualTo(second);
+            assertThat(completed.confirmedVersionId()).hasToString(versionId);
+            assertThat(completed.stateRevision()).isEqualTo(task(second).stateRevision());
+            assertThat(completed.activeOutboxId()).isNull();
+        } finally {
+            continueAuthorization.countDown();
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(20, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void sameVersionPredecessorRecoveryDoesNotCompleteTheDesiredTask() throws Exception {
+        String versionId = draft(VALID_CONFIG);
+        UUID first = publishTask(versionId, 0);
+        remote.enqueueRead(null);
+        remote.enqueueReadFailure(FakeRemoteConfig.retryableFailure());
+        worker.runOnce();
+        assertThat(task(first).recoveryRequired()).isTrue();
+
+        UUID second = publishTask(versionId, 1);
+        PublicationView blocked = status.view();
+        assertThat(blocked.task().taskId()).isEqualTo(second);
+        assertThat(blocked.blockingTask().taskId()).isEqualTo(first);
+        assertThat(blocked.blockingReason()).isEqualTo("PREDECESSOR_RESULT_UNKNOWN");
+
+        clock.advance(Duration.ofSeconds(5));
+        worker.runOnce();
+
+        assertThat(task(first).status()).isEqualTo(PublishOutbox.Status.PUBLISHED);
+        assertThat(task(first).recoveryRequired()).isFalse();
+        assertThat(task(second).status()).isEqualTo(PublishOutbox.Status.PENDING);
+        var recovered = publicationRepository.readState();
+        assertThat(recovered.desiredOutboxId()).isEqualTo(second);
+        assertThat(recovered.confirmedVersionId()).hasToString(versionId);
+        assertThat(recovered.stateRevision()).isEqualTo(task(second).stateRevision());
+        PublicationView pending = status.view();
+        assertThat(pending.task().taskId()).isEqualTo(second);
+        assertThat(pending.task().status()).isEqualTo("PENDING");
+        assertThat(pending.blockingTask()).isNull();
+        assertThat(remote.writes()).isEqualTo(1);
+
+        worker.runOnce();
+
+        assertThat(task(second).status()).isEqualTo(PublishOutbox.Status.PUBLISHED);
+        assertThat(publicationRepository.readState().desiredOutboxId()).isEqualTo(second);
+        assertThat(publicationRepository.readState().activeOutboxId()).isNull();
+        assertThat(remote.created()).containsExactly(versions.findById(uuid(versionId)).orElseThrow().content());
+        assertThat(remote.casAttempts()).isEmpty();
         assertThat(publicationRepository.countUnfinished()).isZero();
     }
 
@@ -424,10 +548,20 @@ class PublicationWorkerIntegrationTest {
         return mapper.readTree(stored.body()).get("versionId").asText();
     }
 
-    private void publish(String versionId, long revision) {
+    private StoredResponse publish(String versionId, long revision) {
         StoredResponse stored = publications.publish(uuid(versionId), revision, "release",
                 "test-request", null, "hash");
         assertThat(stored.status()).isEqualTo(202);
+        return stored;
+    }
+
+    private UUID publishTask(String versionId, long revision) throws Exception {
+        StoredResponse stored = publish(versionId, revision);
+        return uuid(mapper.readTree(stored.body()).get("task").get("taskId").asText());
+    }
+
+    private PublishOutbox task(UUID taskId) {
+        return publicationRepository.findOutbox(taskId).orElseThrow();
     }
 
     private PublishOutbox latestTask(String versionId) {

@@ -269,6 +269,7 @@ class DeploymentFilesTest {
                 "ARGUSGATE_DEMO_API_KEY_HASH=<", "ARGUSGATE_CENTER_DB_PASSWORD=<",
                 "ARGUSGATE_CENTER_ADMIN_TOKEN_HASH=<")
                 .doesNotContainPattern("[0-9a-f]{64}")
+                .doesNotContainPattern("(?m)^\\s*ARGUSGATE_CENTER_ADMIN_TOKEN\\s*=")
                 .doesNotContain("nacos/nacos-server").doesNotContain("password=");
         String ignore = Files.readString(ROOT.resolve(".dockerignore"));
         assertThat(ignore).contains("**/target", "deploy/.env", ".git");

@@ -173,10 +173,16 @@ public class PublicationWorker {
 
     private boolean isDesired(PublishOutbox task) {
         try {
-            return task.versionId().equals(publication.readState().desiredVersionId());
+            return matchesDesired(task, publication.readState());
         } catch (DataAccessException exception) {
             return false;
         }
+    }
+
+    private static boolean matchesDesired(PublishOutbox task, PublicationState state) {
+        return task.id().equals(state.desiredOutboxId())
+                && task.stateRevision() == state.stateRevision()
+                && task.versionId().equals(state.desiredVersionId());
     }
 
     private void write(PublishOutbox task, ConfigVersion target, String casBaseMd5, boolean create) {
@@ -209,7 +215,7 @@ public class PublicationWorker {
         if (stale(current, lease) || !lease.id().equals(state.activeOutboxId())) {
             return false;
         }
-        if (!lease.versionId().equals(state.desiredVersionId())) {
+        if (!matchesDesired(current, state)) {
             if (publication.updateOutboxFenced(current.withStatus(PublishOutbox.Status.SUPERSEDED,
                     "SUPERSEDED", now, now).withRecoveryRequired(false), lease.leaseToken())) {
                 audit.record(properties.getActor(), AuditEvent.PUBLISH_SUPERSEDED, current.versionId(),

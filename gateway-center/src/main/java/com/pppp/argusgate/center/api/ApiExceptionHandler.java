@@ -29,6 +29,9 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> typeMismatch(MethodArgumentTypeMismatchException exception,
                                                  HttpServletRequest request) {
         String field = exception.getName() == null ? "$" : exception.getName();
+        if ("page".equals(field) || "size".equals(field)) {
+            field = "$." + field;
+        }
         return error(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "request is invalid", field, request);
     }
 

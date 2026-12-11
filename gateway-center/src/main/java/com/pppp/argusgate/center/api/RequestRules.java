@@ -36,6 +36,10 @@ public final class RequestRules {
         return value;
     }
 
+    public static long offset(int page, int size) {
+        return (long) page(page) * size(size);
+    }
+
     public static int size(int value) {
         if (value < 1 || value > 100) {
             throw ApiException.badRequest("$.size");

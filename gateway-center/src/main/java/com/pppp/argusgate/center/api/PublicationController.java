@@ -51,7 +51,7 @@ public class PublicationController {
         AdminRequestParser.ImportCommand command = parser.importCurrent(body);
         StoredResponse stored = publications.importCurrent(command.changeReason(),
                 RequestContext.requestId(request), IdempotencyService.validateKey(idempotencyKey),
-                IdempotencyService.requestHash(body));
+                IdempotencyService.requestHash(IdempotencyService.IMPORT, null, body));
         return ResponseEntity.status(stored.status()).contentType(MediaType.APPLICATION_JSON)
                 .body(stored.body());
     }

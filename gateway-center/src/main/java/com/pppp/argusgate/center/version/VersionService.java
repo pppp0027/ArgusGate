@@ -107,7 +107,7 @@ public class VersionService {
 
     public List<ConfigVersionSummary> page(int page, int size) {
         try {
-            return versions.page(RequestRules.page(page) * RequestRules.size(size), RequestRules.size(size));
+            return versions.page(RequestRules.offset(page, size), size);
         } catch (DataAccessException exception) {
             throw ApiException.infrastructure();
         }
