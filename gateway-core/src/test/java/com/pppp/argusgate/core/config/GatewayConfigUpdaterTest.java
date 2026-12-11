@@ -17,6 +17,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
@@ -167,7 +169,7 @@ class GatewayConfigUpdaterTest {
 
     @Test
     void rateLimitPolicyUpdateWithoutRedisCapabilityPreservesSnapshotAndVersion() {
-        GatewayConfigJsonParser parser = new GatewayConfigJsonParser();
+        GatewayConfigJsonCodec parser = new GatewayConfigJsonCodec();
         GatewayConfigStore store = new GatewayConfigStore(parser.parse(A), Clock.systemUTC(),
                 new GatewayConfigCapabilities(true, false), GatewayConfigOrigin.nacos(A));
         ManualExecutor executor = new ManualExecutor();
@@ -235,7 +237,7 @@ class GatewayConfigUpdaterTest {
 
     @Test
     void parsingRunsOnWorkerThreadAndProductionExecutorStopsOnClose() throws Exception {
-        GatewayConfigJsonParser parser = spy(new GatewayConfigJsonParser());
+        GatewayConfigJsonCodec parser = spy(new GatewayConfigJsonCodec());
         GatewayConfigStore store = store(parser);
         clearInvocations(parser);
         AtomicReference<Thread> parsingThread = new AtomicReference<>();
@@ -377,13 +379,13 @@ class GatewayConfigUpdaterTest {
     }
 
     private static Fixture fixture() {
-        GatewayConfigJsonParser parser = spy(new GatewayConfigJsonParser());
+        GatewayConfigJsonCodec parser = spy(new GatewayConfigJsonCodec());
         GatewayConfigStore store = store(parser);
         clearInvocations(parser);
         return new Fixture(parser, store, new ManualExecutor());
     }
 
-    private static GatewayConfigStore store(GatewayConfigJsonParser parser) {
+    private static GatewayConfigStore store(GatewayConfigJsonCodec parser) {
         return new GatewayConfigStore(parser.parse(A), Clock.systemUTC(), true, GatewayConfigOrigin.nacos(A));
     }
 
@@ -411,7 +413,7 @@ class GatewayConfigUpdaterTest {
         }
     }
 
-    private record Fixture(GatewayConfigJsonParser parser, GatewayConfigStore store, ManualExecutor executor) {
+    private record Fixture(GatewayConfigJsonCodec parser, GatewayConfigStore store, ManualExecutor executor) {
         GatewayConfigUpdater updater() {
             return new GatewayConfigUpdater(store, parser, A, executor);
         }

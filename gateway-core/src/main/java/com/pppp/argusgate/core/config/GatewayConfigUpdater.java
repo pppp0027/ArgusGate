@@ -5,6 +5,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,7 +18,7 @@ public final class GatewayConfigUpdater implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(GatewayConfigUpdater.class);
     private final Object gate = new Object();
     private final GatewayConfigStore store;
-    private final GatewayConfigJsonParser parser;
+    private final GatewayConfigJsonCodec parser;
     private final ExecutorService executor;
     private final boolean ownsExecutor;
     private String pending;
@@ -26,7 +27,7 @@ public final class GatewayConfigUpdater implements AutoCloseable {
     private boolean draining;
     private boolean closed;
 
-    public GatewayConfigUpdater(GatewayConfigStore store, GatewayConfigJsonParser parser, String initialContent) {
+    public GatewayConfigUpdater(GatewayConfigStore store, GatewayConfigJsonCodec parser, String initialContent) {
         this(store, parser, initialContent, Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "argusgate-nacos-config");
             thread.setDaemon(true);
@@ -34,12 +35,12 @@ public final class GatewayConfigUpdater implements AutoCloseable {
         }), true);
     }
 
-    GatewayConfigUpdater(GatewayConfigStore store, GatewayConfigJsonParser parser, String initialContent,
+    GatewayConfigUpdater(GatewayConfigStore store, GatewayConfigJsonCodec parser, String initialContent,
                          ExecutorService executor) {
         this(store, parser, initialContent, executor, false);
     }
 
-    private GatewayConfigUpdater(GatewayConfigStore store, GatewayConfigJsonParser parser, String initialContent,
+    private GatewayConfigUpdater(GatewayConfigStore store, GatewayConfigJsonCodec parser, String initialContent,
                                  ExecutorService executor, boolean ownsExecutor) {
         this.store = store;
         this.parser = parser;

@@ -24,7 +24,7 @@ import java.util.function.Supplier;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
-import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;

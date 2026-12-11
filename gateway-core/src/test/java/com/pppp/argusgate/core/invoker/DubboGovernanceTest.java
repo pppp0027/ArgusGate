@@ -11,7 +11,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
-import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;

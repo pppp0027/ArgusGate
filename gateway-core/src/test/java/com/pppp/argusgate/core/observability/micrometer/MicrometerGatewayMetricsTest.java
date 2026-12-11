@@ -9,7 +9,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Set;
 
-import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.Dependency;
 import com.pppp.argusgate.core.dependency.DependencyState;

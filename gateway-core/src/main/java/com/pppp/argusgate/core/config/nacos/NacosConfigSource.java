@@ -4,8 +4,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.pppp.argusgate.core.config.GatewayConfigCapabilities;
-import com.pppp.argusgate.core.config.GatewayConfigJsonParser;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import com.pppp.argusgate.core.config.GatewayConfigOrigin;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.config.GatewayConfigUpdater;
@@ -16,7 +16,7 @@ import org.slf4j.LoggerFactory;
 public final class NacosConfigSource implements AutoCloseable {
     private static final Logger LOG = LoggerFactory.getLogger(NacosConfigSource.class);
     private final NacosConfigClient client;
-    private final GatewayConfigJsonParser parser;
+    private final GatewayConfigJsonCodec parser;
     private final AtomicReference<String> pending = new AtomicReference<>();
     private GatewayConfigStore store;
     private GatewayConfigUpdater updater;
@@ -25,7 +25,7 @@ public final class NacosConfigSource implements AutoCloseable {
     private boolean closed;
     private Boolean connected;
 
-    public NacosConfigSource(NacosConfigClient client, GatewayConfigJsonParser parser) {
+    public NacosConfigSource(NacosConfigClient client, GatewayConfigJsonCodec parser) {
         this.client = client;
         this.parser = parser;
     }

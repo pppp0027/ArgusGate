@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 
 import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

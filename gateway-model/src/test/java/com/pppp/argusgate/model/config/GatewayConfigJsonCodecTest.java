@@ -1,13 +1,18 @@
-package com.pppp.argusgate.core.config;
+package com.pppp.argusgate.model.config;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
-import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
+import com.pppp.argusgate.model.route.RateLimitPolicy;
+import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -17,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-class GatewayConfigJsonParserTest {
+class GatewayConfigJsonCodecTest {
 
     private static final String HASH = "a".repeat(64);
     private static final String JSON = """
@@ -36,11 +41,11 @@ class GatewayConfigJsonParserTest {
     private static final String RATE_LIMIT = """
             {"capacity": 20, "refill-tokens": 10, "refill-period-ms": 1000, "dimension": "OWNER"}""";
 
-    private final GatewayConfigJsonParser parser = new GatewayConfigJsonParser();
+    private final GatewayConfigJsonCodec codec = new GatewayConfigJsonCodec();
 
     @Test
     void convertsCompleteJsonToDomainCandidateWithoutChangingFieldSemantics() {
-        GatewayConfigCandidate candidate = parser.parse(JSON);
+        GatewayConfigCandidate candidate = codec.parse(JSON);
         assertThat(candidate.routes()).singleElement().satisfies(route -> {
             assertThat(route.routeId()).isEqualTo("demo");
             assertThat(route.pathPattern()).isEqualTo("/api/**");
@@ -61,7 +66,7 @@ class GatewayConfigJsonParserTest {
 
     @Test
     void parsesOptionalRateLimitPolicyAndKeepsLegacySchemaOneDocumentsValid() {
-        GatewayConfigCandidate limited = parser.parse(withRateLimit(JSON, RATE_LIMIT));
+        GatewayConfigCandidate limited = codec.parse(withRateLimit(JSON, RATE_LIMIT));
         assertThat(limited.routes().get(0).rateLimitPolicy()).satisfies(policy -> {
             assertThat(policy.capacity()).isEqualTo(20);
             assertThat(policy.refillTokens()).isEqualTo(10);
@@ -69,24 +74,24 @@ class GatewayConfigJsonParserTest {
             assertThat(policy.refillPeriodMillis()).isEqualTo(1000);
             assertThat(policy.dimension()).isEqualTo(RateLimitDimension.OWNER);
         });
-        assertThat(parser.parse(JSON).routes().get(0).rateLimitPolicy()).isNull();
+        assertThat(codec.parse(JSON).routes().get(0).rateLimitPolicy()).isNull();
     }
 
     @Test
     void publicRouteMayUseRouteOrClientIpDimensions() {
         String routeDimension = RATE_LIMIT.replace("OWNER", "ROUTE");
-        assertThat(parser.parse(withRateLimit(
+        assertThat(codec.parse(withRateLimit(
                 JSON.replace("\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""), routeDimension))
                 .routes().get(0).rateLimitPolicy().dimension()).isEqualTo(RateLimitDimension.ROUTE);
         String clientIp = RATE_LIMIT.replace("OWNER", "CLIENT_IP");
-        assertThat(parser.parse(withRateLimit(
+        assertThat(codec.parse(withRateLimit(
                 JSON.replace("\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""), clientIp))
                 .routes().get(0).rateLimitPolicy().dimension()).isEqualTo(RateLimitDimension.CLIENT_IP);
     }
 
     @Test
     void defaultsOnlyOptionalFieldsAndSupportsDiscoveryTargets() {
-        GatewayConfigCandidate candidate = parser.parse(JSON
+        GatewayConfigCandidate candidate = codec.parse(JSON
                 .replace("\"strip-prefix\": 1, ", "")
                 .replace("\"expires-at\": \"2030-01-02T03:04:05Z\", ", "")
                 .replace("http://localhost:8082/base", "lb://demo-provider/base"));
@@ -95,10 +100,101 @@ class GatewayConfigJsonParserTest {
         assertThat(candidate.apiKeys().get(0).expiresAt()).isNull();
     }
 
+    @Test
+    void writesDeterministicCanonicalJsonWithFixedOrderAndSortedCollections() {
+        GatewayConfigCandidate candidate = new GatewayConfigCandidate(List.of(
+                route("z-route", "/z/**", Set.of("POST", "GET"), null),
+                route("a-route", "/a/**", Set.of("DELETE", "get"), null)),
+                List.of(
+                        key("z-key", "owner-z", HASH, Set.of("z-route", "a-route"), null),
+                        key("a-key", "owner-a", "b".repeat(64), Set.of("a-route"), null)));
+        String canonical = codec.write(candidate);
+        assertThat(canonical).startsWith("{\"schemaVersion\":1,\"routes\":[")
+                .contains("\"route-id\":\"a-route\"")
+                .contains("\"methods\":[\"DELETE\",\"GET\"]")
+                .contains("\"route-id\":\"z-route\"")
+                .contains("\"key-id\":\"a-key\"")
+                .contains("\"key-id\":\"z-key\"");
+        assertThat(canonical.indexOf("\"a-route\"")).isLessThan(canonical.indexOf("\"z-route\""));
+        assertThat(canonical.indexOf("\"a-key\"")).isLessThan(canonical.indexOf("\"z-key\""));
+        assertThat(canonical).doesNotContain("strip-prefix").doesNotContain("expires-at");
+        assertThat(codec.write(codec.parse(canonical))).isEqualTo(canonical);
+    }
+
+    @Test
+    void sameSemanticsWithDifferentWhitespaceAndOrderProduceSameCanonicalContentAndSha256() {
+        String first = """
+                {"schemaVersion":1,"routes":[
+                  {"route-id":"b","path-pattern":"/b/**","methods":["GET"],"upstream-uri":"http://localhost","auth-policy":"NONE"},
+                  {"route-id":"a","path-pattern":"/a/**","methods":["POST","GET"],"upstream-uri":"http://localhost","auth-policy":"NONE"}
+                ],"api-keys":[]}
+                """;
+        String second = """
+                {
+                  "api-keys": [],
+                  "routes": [
+                    {"auth-policy":"NONE","upstream-uri":"http://localhost","methods":["GET","POST"],"path-pattern":"/a/**","route-id":"a"},
+                    {"route-id":"b","path-pattern":"/b/**","methods":["GET"],"upstream-uri":"http://localhost","auth-policy":"NONE"}
+                  ],
+                  "schemaVersion": 1
+                }
+                """;
+        String canonicalFirst = codec.write(codec.parse(first));
+        String canonicalSecond = codec.write(codec.parse(second));
+        assertThat(canonicalFirst).isEqualTo(canonicalSecond);
+        assertThat(GatewayConfigDocument.sha256(canonicalFirst))
+                .isEqualTo(GatewayConfigDocument.sha256(canonicalSecond));
+        assertThat(GatewayConfigDocument.md5(canonicalFirst))
+                .isEqualTo(GatewayConfigDocument.md5(canonicalSecond));
+    }
+
+    @Test
+    void canonicalRoundTripKeepsDubboParameterOrderAndExplicitEmptyList() {
+        UpstreamTarget.Dubbo ordered = new UpstreamTarget.Dubbo("demo-dubbo", "com.example.DemoService",
+                "call", List.of("java.lang.String", "int"), "", "", false);
+        UpstreamTarget.Dubbo empty = new UpstreamTarget.Dubbo("demo-dubbo", "com.example.DemoService",
+                "ping", List.of(), "", "", false);
+        GatewayConfigCandidate candidate = new GatewayConfigCandidate(List.of(
+                new Route("ordered", "/ordered/**", Set.of("GET"), ordered, 0, AuthPolicy.NONE),
+                new Route("empty", "/empty/**", Set.of("GET"), empty, 0, AuthPolicy.NONE)), List.of());
+        String canonical = codec.write(candidate);
+        assertThat(canonical).contains("\"parameter-types\":[\"java.lang.String\",\"int\"]")
+                .contains("\"parameter-types\":[]")
+                .doesNotContain("\"group\"")
+                .doesNotContain("\"version\"")
+                .doesNotContain("\"idempotent\"");
+        GatewayConfigCandidate reparsed = codec.parse(canonical);
+        assertThat(((UpstreamTarget.Dubbo) reparsed.routes().stream()
+                .filter(route -> route.routeId().equals("ordered")).findFirst().orElseThrow().target())
+                .parameterTypes()).containsExactly("java.lang.String", "int");
+        assertThat(((UpstreamTarget.Dubbo) reparsed.routes().stream()
+                .filter(route -> route.routeId().equals("empty")).findFirst().orElseThrow().target())
+                .parameterTypes()).isEmpty();
+    }
+
+    @Test
+    void rejectsDurationsThatCannotBeWrittenAsWholeMilliseconds() {
+        Route route = new Route("demo", "/api/**", Set.of("GET"), UpstreamTarget.parse(
+                java.net.URI.create("http://localhost")), 0, AuthPolicy.NONE,
+                new RateLimitPolicy(10, 1, Duration.ofNanos(100_500_000), RateLimitDimension.ROUTE));
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> codec.write(new GatewayConfigCandidate(List.of(route), List.of())))
+                .withMessageContaining("whole number of milliseconds");
+    }
+
+    @Test
+    void rejectsCanonicalContentOverTheConfiguredLimit() {
+        String canonical = codec.write(codec.parse(JSON));
+        GatewayConfigJsonCodec strict = new GatewayConfigJsonCodec(canonical.getBytes(StandardCharsets.UTF_8).length - 1);
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> strict.write(codec.parse(JSON)))
+                .withMessageContaining("size limit");
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidDocuments")
     void rejectsMissingUnknownDuplicateAndIncorrectlyTypedFields(String description, String content, String field) {
-        Throwable error = catchThrowable(() -> parser.parse(content));
+        Throwable error = catchThrowable(() -> codec.parse(content));
         assertThat(error).as(description).isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining(field).hasMessageMatching("(?s).*line \\d+, column \\d+.*")
                 .hasNoCause();
@@ -197,7 +293,7 @@ class GatewayConfigJsonParserTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidDomainFields")
     void appliesSingleItemDomainRulesWithSafeFieldLocations(String description, String content, String field) {
-        assertThatIllegalArgumentException().isThrownBy(() -> parser.parse(content)).withMessageContaining(field);
+        assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(content)).withMessageContaining(field);
     }
 
     static Stream<Arguments> invalidDomainFields() {
@@ -218,13 +314,13 @@ class GatewayConfigJsonParserTest {
     }
 
     @Test
-    void leavesWholeConfigurationConflictAndReferenceValidationToCompiler() {
-        assertThat(parser.parse("{\"schemaVersion\":1,\"routes\":[],\"api-keys\":[]}").routes()).isEmpty();
-        assertThat(parser.parse(JSON.replace("\"allowed-routes\": [\"demo\"]", "\"allowed-routes\": [\"missing\"]"))
+    void leavesWholeConfigurationConflictAndReferenceValidationToValidator() {
+        assertThat(codec.parse("{\"schemaVersion\":1,\"routes\":[],\"api-keys\":[]}").routes()).isEmpty();
+        assertThat(codec.parse(JSON.replace("\"allowed-routes\": [\"demo\"]", "\"allowed-routes\": [\"missing\"]"))
                 .apiKeys().get(0).allowedRoutes()).containsExactly("missing");
         String route = "{\"route-id\":\"same\",\"path-pattern\":\"/\",\"methods\":[\"GET\"],"
                 + "\"upstream-uri\":\"http://localhost\",\"auth-policy\":\"NONE\"}";
-        assertThat(parser.parse("{\"schemaVersion\":1,\"routes\":[" + route + "," + route + "],\"api-keys\":[]}")
+        assertThat(codec.parse("{\"schemaVersion\":1,\"routes\":[" + route + "," + route + "],\"api-keys\":[]}")
                 .routes()).hasSize(2);
     }
 
@@ -232,24 +328,33 @@ class GatewayConfigJsonParserTest {
     void enforcesUtf8ByteLimitIncludingBoundaryAndRejectsInvalidLimits() {
         String unicode = JSON.replace("\"route-id\": \"demo\"", "\"route-id\": \"路由\"");
         int bytes = unicode.getBytes(StandardCharsets.UTF_8).length;
-        assertThat(new GatewayConfigJsonParser(bytes).parse(unicode).routes()).hasSize(1);
-        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigJsonParser(bytes - 1).parse(unicode))
+        assertThat(new GatewayConfigJsonCodec(bytes).parse(unicode).routes()).hasSize(1);
+        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigJsonCodec(bytes - 1).parse(unicode))
                 .withMessageContaining("size limit");
-        assertThatIllegalArgumentException().isThrownBy(() -> parser.parse(" ".repeat(GatewayConfigJsonParser.MAX_CONTENT_BYTES + 1)))
+        assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(" ".repeat(GatewayConfigJsonCodec.MAX_CONTENT_BYTES + 1)))
                 .withMessageContaining("size limit");
-        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigJsonParser(0));
-        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigJsonParser(-1));
+        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigJsonCodec(0));
+        assertThatIllegalArgumentException().isThrownBy(() -> new GatewayConfigJsonCodec(-1));
     }
 
     @Test
     void sanitizesSyntaxErrorsWithoutAttachingJacksonCauseOrInput() {
         for (String content : new String[] {null, "", "  ", "{\"schemaVersion\":", "{\"" + HASH + "\":\"private-value\"}",
                 JSON.replace("\"key-hash\": \"" + HASH + "\"", "\"key-hash\": " + HASH)}) {
-            Throwable error = catchThrowable(() -> parser.parse(content));
+            Throwable error = catchThrowable(() -> codec.parse(content));
             assertThat(error).isInstanceOf(IllegalArgumentException.class).hasNoCause();
             assertThat(error.getMessage()).doesNotContain(HASH, "private-value", "Source:", "com.fasterxml.jackson");
             assertThat(error.getSuppressed()).isEmpty();
         }
+    }
+
+    private static Route route(String id, String path, Set<String> methods, RateLimitPolicy limit) {
+        return new Route(id, path, methods, UpstreamTarget.parse(java.net.URI.create("http://localhost")), 0,
+                AuthPolicy.NONE, limit);
+    }
+
+    private static ApiKey key(String id, String owner, String hash, Set<String> allowed, Instant expiry) {
+        return new ApiKey(id, owner, hash, ApiKey.Status.ACTIVE, expiry, allowed);
     }
 
     private static String withRateLimit(String json, String body) {

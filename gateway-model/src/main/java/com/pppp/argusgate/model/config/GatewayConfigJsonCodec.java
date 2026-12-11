@@ -1,5 +1,6 @@
-package com.pppp.argusgate.core.config;
+package com.pppp.argusgate.model.config;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -12,12 +13,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
+import com.fasterxml.jackson.core.JsonEncoding;
 import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonLocation;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.pppp.argusgate.model.auth.ApiKey;
-import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
@@ -28,20 +30,21 @@ import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.model.route.UpstreamTarget;
 
 /**
- * Strict JSON to candidate conversion. Whole-configuration conflicts and references stay in
- * {@link GatewayConfigCompiler}; this class only checks text shape and single-item domain rules.
+ * Strict JSON to candidate conversion and deterministic canonical output. Whole-configuration
+ * conflicts and references stay in {@link GatewayConfigValidator}; this class only checks text
+ * shape and single-item domain rules.
  */
-public final class GatewayConfigJsonParser {
+public final class GatewayConfigJsonCodec {
 
     public static final int MAX_CONTENT_BYTES = 1024 * 1024;
     private static final JsonFactory FACTORY = new JsonFactory();
     private final int maxContentBytes;
 
-    public GatewayConfigJsonParser() {
+    public GatewayConfigJsonCodec() {
         this(MAX_CONTENT_BYTES);
     }
 
-    public GatewayConfigJsonParser(int maxContentBytes) {
+    public GatewayConfigJsonCodec(int maxContentBytes) {
         if (maxContentBytes < 1) {
             throw new IllegalArgumentException("configuration size limit must be positive");
         }
@@ -99,6 +102,156 @@ public final class GatewayConfigJsonParser {
             throw invalid("$", exception.getLocation());
         } catch (IOException exception) {
             throw new IllegalArgumentException("configuration could not be read at $");
+        }
+    }
+
+    /**
+     * Writes the existing schema in a deterministic order: schema, routes sorted by route ID,
+     * API keys sorted by key ID, sorted string collections and omitted default-valued optional
+     * fields. Positional Dubbo parameter lists keep their order.
+     */
+    public String write(GatewayConfigCandidate candidate) {
+        if (candidate == null) {
+            throw new IllegalArgumentException("argusgate configuration candidate must not be null");
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (JsonGenerator generator = FACTORY.createGenerator(output, JsonEncoding.UTF8)) {
+            generator.writeStartObject();
+            generator.writeNumberField("schemaVersion", 1);
+            generator.writeArrayFieldStart("routes");
+            for (Route route : candidate.routes().stream().sorted(
+                    java.util.Comparator.comparing(Route::routeId)).toList()) {
+                writeRoute(generator, route);
+            }
+            generator.writeEndArray();
+            generator.writeArrayFieldStart("api-keys");
+            for (ApiKey key : candidate.apiKeys().stream().sorted(
+                    java.util.Comparator.comparing(ApiKey::keyId)).toList()) {
+                writeKey(generator, key);
+            }
+            generator.writeEndArray();
+            generator.writeEndObject();
+        } catch (IOException exception) {
+            throw new IllegalArgumentException("configuration could not be serialized at $");
+        }
+        byte[] bytes = output.toByteArray();
+        if (bytes.length > maxContentBytes) {
+            throw new IllegalArgumentException("configuration exceeds size limit at $");
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static void writeRoute(JsonGenerator generator, Route route) throws IOException {
+        generator.writeStartObject();
+        generator.writeStringField("route-id", route.routeId());
+        generator.writeStringField("path-pattern", route.pathPattern());
+        generator.writeArrayFieldStart("methods");
+        for (String method : route.methods().stream().sorted().toList()) {
+            generator.writeString(method);
+        }
+        generator.writeEndArray();
+        if (route.target() instanceof UpstreamTarget.Dubbo dubbo) {
+            writeDubbo(generator, dubbo);
+        } else {
+            generator.writeStringField("upstream-uri", route.upstreamUri().toString());
+        }
+        if (route.stripPrefix() != 0) {
+            generator.writeNumberField("strip-prefix", route.stripPrefix());
+        }
+        generator.writeStringField("auth-policy", route.authPolicy().name());
+        if (route.rateLimitPolicy() != null) {
+            writeRateLimit(generator, route.rateLimitPolicy());
+        }
+        if (route.resiliencePolicy() != null) {
+            writeResilience(generator, route.resiliencePolicy());
+        }
+        generator.writeEndObject();
+    }
+
+    private static void writeDubbo(JsonGenerator generator, UpstreamTarget.Dubbo dubbo) throws IOException {
+        generator.writeObjectFieldStart("dubbo");
+        generator.writeStringField("service", dubbo.serviceName());
+        generator.writeStringField("interface", dubbo.interfaceName());
+        generator.writeStringField("method", dubbo.method());
+        generator.writeArrayFieldStart("parameter-types");
+        for (String type : dubbo.parameterTypes()) {
+            generator.writeString(type);
+        }
+        generator.writeEndArray();
+        if (!dubbo.group().isEmpty()) {
+            generator.writeStringField("group", dubbo.group());
+        }
+        if (!dubbo.version().isEmpty()) {
+            generator.writeStringField("version", dubbo.version());
+        }
+        if (dubbo.idempotent()) {
+            generator.writeBooleanField("idempotent", true);
+        }
+        generator.writeEndObject();
+    }
+
+    private static void writeRateLimit(JsonGenerator generator, RateLimitPolicy policy) throws IOException {
+        generator.writeObjectFieldStart("rate-limit");
+        generator.writeNumberField("capacity", policy.capacity());
+        generator.writeNumberField("refill-tokens", policy.refillTokens());
+        generator.writeNumberField("refill-period-ms", millis(policy.refillPeriod(), "rate-limit.refill-period"));
+        generator.writeStringField("dimension", policy.dimension().name());
+        generator.writeEndObject();
+    }
+
+    private static void writeResilience(JsonGenerator generator, ResiliencePolicy policy) throws IOException {
+        generator.writeObjectFieldStart("resilience");
+        if (policy.timeout() != null) {
+            generator.writeNumberField("timeout-ms", millis(policy.timeout(), "resilience.timeout"));
+        }
+        if (policy.retry() != null) {
+            RetryPolicy retry = policy.retry();
+            generator.writeObjectFieldStart("retry");
+            generator.writeNumberField("max-attempts", retry.maxAttempts());
+            generator.writeNumberField("initial-backoff-ms",
+                    millis(retry.initialBackoff(), "retry.initial-backoff"));
+            generator.writeNumberField("max-backoff-ms", millis(retry.maxBackoff(), "retry.max-backoff"));
+            generator.writeEndObject();
+        }
+        if (policy.circuitBreaker() != null) {
+            CircuitBreakerPolicy circuit = policy.circuitBreaker();
+            generator.writeObjectFieldStart("circuit-breaker");
+            generator.writeNumberField("sliding-window-size", circuit.slidingWindowSize());
+            generator.writeNumberField("minimum-calls", circuit.minimumCalls());
+            generator.writeNumberField("failure-rate-threshold", circuit.failureRateThreshold());
+            generator.writeNumberField("wait-duration-in-open-state-ms",
+                    millis(circuit.waitDurationInOpenState(), "circuit-breaker.wait-duration-in-open-state"));
+            generator.writeNumberField("permitted-calls-in-half-open", circuit.permittedCallsInHalfOpen());
+            generator.writeEndObject();
+        }
+        generator.writeEndObject();
+    }
+
+    private static void writeKey(JsonGenerator generator, ApiKey key) throws IOException {
+        generator.writeStartObject();
+        generator.writeStringField("key-id", key.keyId());
+        generator.writeStringField("owner", key.owner());
+        generator.writeStringField("key-hash", key.keyHash());
+        generator.writeStringField("status", key.status().name());
+        if (key.expiresAt() != null) {
+            generator.writeStringField("expires-at", key.expiresAt().toString());
+        }
+        generator.writeArrayFieldStart("allowed-routes");
+        for (String routeId : key.allowedRoutes().stream().sorted().toList()) {
+            generator.writeString(routeId);
+        }
+        generator.writeEndArray();
+        generator.writeEndObject();
+    }
+
+    private static long millis(Duration duration, String field) {
+        if (duration.getNano() % 1_000_000 != 0) {
+            throw new IllegalArgumentException(field + " must be a whole number of milliseconds");
+        }
+        try {
+            return duration.toMillis();
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException(field + " is too large");
         }
     }
 

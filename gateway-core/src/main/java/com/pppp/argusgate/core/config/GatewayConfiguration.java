@@ -31,6 +31,7 @@ import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.ExecutorDelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.server.NettyHttpServer;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;

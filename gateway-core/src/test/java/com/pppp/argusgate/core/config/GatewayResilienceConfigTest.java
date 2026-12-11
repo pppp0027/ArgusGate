@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.pppp.argusgate.core.observability.ObservationHandle;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -302,7 +303,7 @@ class GatewayResilienceConfigTest {
     }
 
     private static GatewayConfigCandidate jsonCandidate(String policy) {
-        return new GatewayConfigJsonParser().parse(document(policy));
+        return new GatewayConfigJsonCodec().parse(document(policy));
     }
 
     private static String document(String policy) {

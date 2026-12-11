@@ -5,7 +5,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
-import com.pppp.argusgate.core.config.GatewayConfigJsonParser;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import com.pppp.argusgate.core.config.GatewayConfigOrigin;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import org.junit.jupiter.api.Test;
@@ -25,7 +25,7 @@ class NacosConfigSourceTest {
     void bootstrapUsesRemoteReadAndBuffersNotificationsUntilVersionOneExists() {
         FakeClient client = new FakeClient(A);
         client.onRead = listener -> listener.accept(B);
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         GatewayConfigStore store = source.bootstrap(Clock.systemUTC());
         assertThat(store.current().version()).isEqualTo(1);
         assertThat(store.current().origin().revision()).isEqualTo(GatewayConfigOrigin.digest(A));
@@ -47,14 +47,14 @@ class NacosConfigSourceTest {
     void rateLimitPolicyBootstrapsOnlyWhenRedisCapabilityIsEnabled() {
         String limited = limitedContent("a");
         FakeClient enabledClient = new FakeClient(limited);
-        NacosConfigSource enabled = new NacosConfigSource(enabledClient, new GatewayConfigJsonParser());
+        NacosConfigSource enabled = new NacosConfigSource(enabledClient, new GatewayConfigJsonCodec());
         GatewayConfigStore store = enabled.bootstrap(Clock.systemUTC(), true);
         assertThat(store.current().routes().match("GET", "/api/item").route().rateLimitPolicy().capacity())
                 .isEqualTo(5);
         enabled.close();
 
         FakeClient disabledClient = new FakeClient(limited);
-        NacosConfigSource disabled = new NacosConfigSource(disabledClient, new GatewayConfigJsonParser());
+        NacosConfigSource disabled = new NacosConfigSource(disabledClient, new GatewayConfigJsonCodec());
         assertThatThrownBy(() -> disabled.bootstrap(Clock.systemUTC(), false))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("requires Redis rate limiting")
@@ -68,7 +68,7 @@ class NacosConfigSourceTest {
                 "\"dubbo\":{\"service\":\"rpc-provider\",\"interface\":\"com.example.EchoService\","
                         + "\"method\":\"echo\",\"parameter-types\":[]}");
         FakeClient enabledClient = new FakeClient(dubbo);
-        try (NacosConfigSource enabled = new NacosConfigSource(enabledClient, new GatewayConfigJsonParser())) {
+        try (NacosConfigSource enabled = new NacosConfigSource(enabledClient, new GatewayConfigJsonCodec())) {
             var store = enabled.bootstrap(Clock.systemUTC(), false, true);
             assertThat(store.current().referencedServices()).containsExactly("rpc-provider");
             var initial = store.current();
@@ -81,13 +81,13 @@ class NacosConfigSourceTest {
                     initial.routes().routes().get(0).target()).method()).isEqualTo("echo");
         }
         FakeClient disabledClient = new FakeClient(dubbo);
-        try (NacosConfigSource disabled = new NacosConfigSource(disabledClient, new GatewayConfigJsonParser())) {
+        try (NacosConfigSource disabled = new NacosConfigSource(disabledClient, new GatewayConfigJsonCodec())) {
             assertThatThrownBy(() -> disabled.bootstrap(Clock.systemUTC(), false))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires Dubbo infrastructure");
         }
         assertThat(disabledClient.closed).isTrue();
         var updateClient = new FakeClient(A);
-        try (var source = new NacosConfigSource(updateClient, new GatewayConfigJsonParser())) {
+        try (var source = new NacosConfigSource(updateClient, new GatewayConfigJsonCodec())) {
             var store = source.bootstrap(Clock.systemUTC(), false, false);
             var initial = store.current();
             var rejected = new CountDownLatch(1);
@@ -106,9 +106,9 @@ class NacosConfigSourceTest {
                 "\"dubbo\":{\"service\":\"rpc-provider\",\"interface\":\"com.example.EchoService\","
                         + "\"method\":\"echo\",\"parameter-types\":[]}");
         var client = new FakeClient(dubbo);
-        try (var source = new NacosConfigSource(client, new GatewayConfigJsonParser())) {
+        try (var source = new NacosConfigSource(client, new GatewayConfigJsonCodec())) {
             assertThatThrownBy(() -> source.bootstrap(Clock.systemUTC(),
-                    new com.pppp.argusgate.core.config.GatewayConfigCapabilities(false, false, true)))
+                    new com.pppp.argusgate.model.config.GatewayConfigCapabilities(false, false, true)))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires service discovery");
         }
     }
@@ -117,7 +117,7 @@ class NacosConfigSourceTest {
     void initialRemoteFailureFailsBootstrapAndReleasesClient() {
         FakeClient client = new FakeClient(A);
         client.failRead = true;
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         assertThatIllegalStateException().isThrownBy(() -> source.bootstrap(Clock.systemUTC()))
                 .withMessageNotContaining("sdk secret");
         assertThat(client.closed).isTrue();
@@ -126,7 +126,7 @@ class NacosConfigSourceTest {
     @Test
     void invalidRemoteContentFailsBootstrapWithoutEchoingContent() {
         FakeClient client = new FakeClient("{\"schemaVersion\":1,\"private\":\"private-value\",\"routes\":[],\"api-keys\":[]}");
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         assertThatThrownBy(() -> source.bootstrap(Clock.systemUTC()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("$")
@@ -139,7 +139,7 @@ class NacosConfigSourceTest {
     void closeBeforeActivateDropsBufferedContentAndIsIdempotent() {
         FakeClient client = new FakeClient(A);
         client.onRead = listener -> listener.accept(B);
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         GatewayConfigStore store = source.bootstrap(Clock.systemUTC());
         source.close();
         source.close();
@@ -152,7 +152,7 @@ class NacosConfigSourceTest {
     @Test
     void afterCloseLateListenerNotificationCannotPublish() {
         FakeClient client = new FakeClient(A);
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         GatewayConfigStore store = source.bootstrap(Clock.systemUTC());
         source.activate();
         Consumer<String> late = client.listener;
@@ -166,7 +166,7 @@ class NacosConfigSourceTest {
     @Test
     void disconnectKeepsTheLastConfigurationAndReconnectDeliversTheLatestOne() {
         FakeClient client = new FakeClient(A);
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         GatewayConfigStore store = source.bootstrap(Clock.systemUTC());
         source.activate();
 
@@ -186,7 +186,7 @@ class NacosConfigSourceTest {
     @Test
     void reportsConnectionStateChangesWithoutRepeatingTheSameState() {
         FakeClient client = new FakeClient(A);
-        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonParser());
+        NacosConfigSource source = new NacosConfigSource(client, new GatewayConfigJsonCodec());
         source.bootstrap(Clock.systemUTC());
         source.activate();
         ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)

@@ -11,6 +11,8 @@ import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.model.route.UpstreamTarget;
@@ -34,7 +36,7 @@ class DubboConfigurationTest {
     private static final String YAML_DUBBO = "service: rpc-provider\ninterface: com.example.EchoService\n"
             + "method: echo\nparameter-types: []\n";
     private static final GatewayConfigCapabilities ENABLED = new GatewayConfigCapabilities(true, false, true);
-    private final GatewayConfigJsonParser parser = new GatewayConfigJsonParser();
+    private final GatewayConfigJsonCodec parser = new GatewayConfigJsonCodec();
 
     @Test
     void jsonAndYamlCompileIntoEquivalentTargetsIncludingExplicitEmptyParameterLists() throws Exception {

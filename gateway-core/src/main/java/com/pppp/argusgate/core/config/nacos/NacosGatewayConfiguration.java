@@ -3,7 +3,7 @@ package com.pppp.argusgate.core.config.nacos;
 import java.time.Clock;
 
 import com.alibaba.nacos.api.NacosFactory;
-import com.pppp.argusgate.core.config.GatewayConfigJsonParser;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.registry.DiscoveryRetryPolicy;
@@ -36,7 +36,7 @@ public class NacosGatewayConfiguration {
     @Bean(destroyMethod = "close")
     NacosConfigSource nacosConfigSource(NacosConfigClient client, NacosProperties properties) {
         properties.validate();
-        return new NacosConfigSource(client, new GatewayConfigJsonParser());
+        return new NacosConfigSource(client, new GatewayConfigJsonCodec());
     }
 
     @Bean(destroyMethod = "close")
