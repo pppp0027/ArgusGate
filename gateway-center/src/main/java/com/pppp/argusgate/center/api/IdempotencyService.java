@@ -1,5 +1,6 @@
 package com.pppp.argusgate.center.api;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -103,13 +104,25 @@ public class IdempotencyService {
         return new StoredResponse(existing.responseStatus, existing.responseBody);
     }
 
-    public static String requestHash(byte[] body) {
+    /** Binds the operation, optional path target and exact HTTP body without ambiguous boundaries. */
+    public static String requestHash(String operation, UUID targetVersionId, byte[] body) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(body));
+            hashField(digest, operation.getBytes(StandardCharsets.UTF_8));
+            digest.update((byte) (targetVersionId == null ? 0 : 1));
+            if (targetVersionId != null) {
+                hashField(digest, targetVersionId.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            hashField(digest, body);
+            return HexFormat.of().formatHex(digest.digest());
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is required by Java 17");
         }
+    }
+
+    private static void hashField(MessageDigest digest, byte[] value) {
+        digest.update(ByteBuffer.allocate(Integer.BYTES).putInt(value.length).array());
+        digest.update(value);
     }
 
     public static String validateKey(String key) {

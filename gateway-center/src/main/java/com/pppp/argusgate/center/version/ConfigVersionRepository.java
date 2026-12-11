@@ -58,7 +58,7 @@ public class ConfigVersionRepository {
                 """, (rs, rowNum) -> mapSummary(rs), id.toString()).stream().findFirst();
     }
 
-    public List<ConfigVersionSummary> page(int offset, int limit) {
+    public List<ConfigVersionSummary> page(long offset, int limit) {
         return jdbc.query("""
                 SELECT id, version_number, content_sha256, content_md5, route_count, api_key_count,
                        source_version_id, change_reason, created_by, created_at

@@ -48,7 +48,7 @@ public class ConfigVersionController {
         AdminRequestParser.CreateDraftCommand command = parser.createDraft(body);
         StoredResponse stored = versions.createDraft(command.configurationJson(), command.changeReason(),
                 RequestContext.requestId(request), IdempotencyService.validateKey(idempotencyKey),
-                IdempotencyService.requestHash(body));
+                IdempotencyService.requestHash(IdempotencyService.CREATE_DRAFT, null, body));
         return response(stored);
     }
 
@@ -84,7 +84,8 @@ public class ConfigVersionController {
         AdminRequestParser.PublishCommand command = parser.publish(body);
         StoredResponse stored = publications.publish(versionId, command.expectedRevision(),
                 command.changeReason(), RequestContext.requestId(request),
-                IdempotencyService.validateKey(idempotencyKey), IdempotencyService.requestHash(body));
+                IdempotencyService.validateKey(idempotencyKey),
+                IdempotencyService.requestHash(IdempotencyService.PUBLISH, versionId, body));
         return response(stored);
     }
 
@@ -96,7 +97,8 @@ public class ConfigVersionController {
         AdminRequestParser.PublishCommand command = parser.publish(body);
         StoredResponse stored = publications.rollback(versionId, command.expectedRevision(),
                 command.changeReason(), RequestContext.requestId(request),
-                IdempotencyService.validateKey(idempotencyKey), IdempotencyService.requestHash(body));
+                IdempotencyService.validateKey(idempotencyKey),
+                IdempotencyService.requestHash(IdempotencyService.ROLLBACK, versionId, body));
         return response(stored);
     }
 

@@ -27,7 +27,7 @@ public class AuditRepository {
                 result, requestId, detailCode);
     }
 
-    public java.util.List<AuditEvent> page(int offset, int limit) {
+    public java.util.List<AuditEvent> page(long offset, int limit) {
         return jdbc.query("""
                 SELECT id, occurred_at, actor, action, version_id, source_version_id, result, request_id,
                        detail_code
