@@ -12,11 +12,13 @@ import org.apache.dubbo.rpc.model.FrameworkModel;
 final class DemoDubboServiceExport implements AutoCloseable {
 
     private final int configuredPort;
+    private final DemoEchoService implementation;
     private FrameworkModel framework;
     private ServiceConfig<DemoEchoService> service;
 
-    DemoDubboServiceExport(int configuredPort) {
+    DemoDubboServiceExport(int configuredPort, DemoEchoService implementation) {
         this.configuredPort = configuredPort;
+        this.implementation = implementation;
     }
 
     int export() {
@@ -37,7 +39,7 @@ final class DemoDubboServiceExport implements AutoCloseable {
         service.setProtocol(protocol);
         service.setScope("remote");
         service.setInterface(DemoEchoService.class);
-        service.setRef(new DemoEchoServiceImpl());
+        service.setRef(implementation);
         service.export();
         return service.getExportedUrls().stream()
                 .filter(url -> "dubbo".equals(url.getProtocol()))

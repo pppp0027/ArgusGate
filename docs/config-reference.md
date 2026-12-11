@@ -21,6 +21,7 @@
 | 路由 `resilience` | 是 | 随全部路由与 Key 原子发布；在途请求的超时/重试固定旧快照，熔断共享状态使用当前已发布策略 |
 | `argusgate.instance-health.*` | 否 | 修改启动配置并重启，不从 Nacos JSON 热更新 |
 | `argusgate.dubbo.*` | 否 | 修改启动配置并重启；路由的 `dubbo` 目标随完整候选热更新 |
+| 下游 `argusgate.sdk.*`、`argusgate.demo.http.*`、`argusgate.demo.dubbo.*` | 否 | 下游应用的启动配置，修改后重启；不属于网关 Nacos JSON |
 
 静态模式下的进程内入口为 `GatewayConfigStore.update(GatewayConfigCandidate)`，接收结构化的全部路由与全部 Key，不解析 YAML/JSON、不合并增量。领域模型校验单项字段，编译器统一校验路由冲突、重复标识和路由权限引用。调用方原始列表在构造候选后或提交后被修改，不会影响已发布快照。
 
@@ -144,7 +145,7 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 ## argusgate.nacos
 
-Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，不引入 Spring Cloud Alibaba。默认关闭；关闭时不创建任何 Nacos 客户端，静态 YAML 配置中的 `lb://` 和 Dubbo 目标会被拒绝。
+本节是 `gateway-core` 的配置与服务发现参数；下游注册使用后文独立的 `argusgate.sdk`。Nacos 客户端封装在 `gateway-core` 与 `gateway-sdk`，固定 3.3.0，不引入 Spring Cloud Alibaba，demo 不直接依赖或引用 Nacos SDK 类型。网关 Nacos 默认关闭；关闭时不创建网关的 Nacos 客户端，静态 YAML 配置中的 `lb://` 和 Dubbo 目标会被拒绝。
 
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
@@ -166,6 +167,113 @@ Nacos 客户端只存在于 `gateway-core` 与 `demo-provider`，固定 3.3.0，
 启用后首次读取直接查询 Nacos 服务端，不使用普通配置查询的 failover/本地快照回退。Nacos 不可达、配置缺失、内容为空、JSON 非法或编译失败都会使网关启动失败，不会退回 YAML 或 SDK 磁盘缓存。启动成功后才激活变更通知；启动失败会释放已创建的监听与客户端。
 
 服务发现订阅与配置发布分开：成功发布的路由快照决定订阅哪些 `lb://` 服务。订阅失败或实例拉取失败按上述退避重试，单个服务同时最多一个待执行重试；连接恢复只表示可以重新尝试，不表示数据已经同步。实例列表全部为空是合法结果，会清空该服务目录；断连或拉取失败保留最后一次成功列表。退出时先停止 Netty，再拒绝配置发布，随后取消订阅与重试并关闭客户端。
+
+## argusgate.sdk（下游自动注册）
+
+下游 Spring Boot 应用引入 `gateway-sdk` 后，通过 `@ArgusGateService` 声明端点，自动配置会在主上下文 Ready 后注册 Nacos 临时实例。SDK 只注册实例，不生成或发布网关路由；网关仍独立声明 Route、Policy 与 ApiKey。此配置不放入网关 Nacos JSON，不支持运行期热更新。
+
+| 配置项（相对于 `argusgate.sdk`） | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | boolean | `false` | 显式为 true 才创建扫描器、注册器与 Nacos 客户端；关闭时不校验 Nacos 账号 |
+| `fail-fast` | boolean | `true` | 注册或创建客户端失败时清理并使启动失败；false 的组级 best-effort 语义见下文 |
+| `nacos.server-addr` | string | `127.0.0.1:8848` | 一个或逗号分隔的 `host:port`；不得含空白、用户信息、路径、查询或片段；使用客户端端口而非控制台端口 |
+| `nacos.namespace` | string | `public` | 非空 namespace ID |
+| `nacos.username` | string | 无 | 启用时必填，不提供默认凭据 |
+| `nacos.password` | string | 无 | 启用时必填，不在异常、日志或配置对象诊断中输出 |
+| `registration.group` | string | `DEFAULT_GROUP` | `1..128` 个字母、数字、点、下划线或连字符；须与网关 discovery.group 一致 |
+| `registration.ip` | string | 无 | 必须显式提供可被网关访问的 IPv4/IPv6 字面量，不自动探测、不解析域名 |
+| `registration.weight` | double | `1.0` | 有限正数，拒绝 0、负数、NaN、无穷大 |
+| `registration.metadata` | map | `{}` | 所有端点的默认用户元数据，遵守下述限制 |
+
+最小启用配置如下；缺少 IP 或凭据会拒绝启动，不会猜测默认值：
+
+```yaml
+argusgate:
+  sdk:
+    enabled: true
+    fail-fast: true
+    nacos:
+      server-addr: ${NACOS_SERVER_ADDR}
+      namespace: ${NACOS_NAMESPACE:public}
+      username: ${NACOS_USERNAME}
+      password: ${NACOS_PASSWORD}
+    registration:
+      ip: ${ARGUSGATE_REGISTRATION_IP}
+      group: DEFAULT_GROUP
+      weight: 1.0
+      metadata: {}
+```
+
+### 端点注解与元数据
+
+公开类型位于 `com.pppp.argusgate.sdk.annotation`：`ArgusGateService`、重复容器 `ArgusGateServices` 与枚举 `ArgusGateProtocol`（`HTTP`、`HTTPS`、`DUBBO`）。注解标在 Spring Bean 类型上，可直接、重复或作为元注解使用，也支持父类、接口与代理目标类型。扫描不为读取注解而提前实例化懒加载 Bean。所有字符串属性支持 Spring 占位符，未解析占位符必须失败。
+
+| 注解属性 | 默认值 | 规则 |
+|---|---|---|
+| `service` | 必填 | 解析后匹配 `[A-Za-z0-9._-]+` |
+| `protocol` | `HTTP` | 决定小写 `scheme` 元数据，不负责启动协议服务器 |
+| `group` | `""` | 空时继承全局注册分组，否则使用合法显式分组 |
+| `port` | `""` | HTTP/HTTPS 空时使用主 Web Server 实际端口；显式声明必须为实际端口；DUBBO 必填 `1..65535`，不支持 0 或导出后回填 |
+| `weight` | `""` | 空时继承全局权重；显式值必须为有限正数 |
+| `version` | `""` | 非空写入 `argusgate.service.version`，遵守元数据值限制；纯空白非法 |
+| `metadata` | `{}` | 字符串数组，每项 `key=value`，以第一个 `=` 分隔；数组最多 16 项，同注解重复键拒绝 |
+
+```java
+@ArgusGateService(service = "${argusgate.demo.http.service-name:demo-provider}",
+        port = "${argusgate.demo.http.port:}")
+@RestController
+public class EchoController { /* HTTP 接口 */ }
+```
+
+```java
+@ArgusGateService(service = "${argusgate.demo.dubbo.service-name:demo-dubbo-provider}",
+        protocol = ArgusGateProtocol.DUBBO, port = "${argusgate.demo.dubbo.port:20880}")
+@Component
+public class RpcEndpoint { /* 由应用自行导出 */ }
+```
+
+SDK 不依赖 Dubbo 或 Web MVC；只有 Dubbo 端点时无需 Web 依赖，但应用必须在 Ready 前完成导出。声明 HTTP/HTTPS 则必须存在主 Web Server，管理子上下文不能提供或覆盖该端口。SDK 不配置 TLS，HTTPS 监听由下游应用负责。
+
+用户元数据键匹配 `[A-Za-z0-9._-]{1,64}`，值长度 `1..128`，不含空白或控制字符；不裁剪、不截断。全局元数据与注解元数据分别最多 16 项，先分别校验，再由注解覆盖同名全局键，合并后用户键仍最多 16 个。不能用覆盖隐藏非法全局值。用户禁止声明保留键 `scheme`、`argusgate.sdk.version`、`argusgate.service.version`，即使与自动值相同也拒绝。SDK 固定增加 `scheme=http|https|dubbo` 与 `argusgate.sdk.version=1`，版本非空时再增加 `argusgate.service.version`；因此最终最多 18 项，带版本时最多 19 项。元数据不得放账号、密码、Token、API Key 或完整连接串。
+
+同一服务、分组、IP、实际端口与协议的最终权重和元数据相同则去重；不同权重、版本或元数据为冲突，同实例身份不同协议也拒绝。比较基于默认值继承与合并后的有效值，元数据声明顺序不影响比较；HTTP 空端口与显式实际端口可归并。一个服务可声明多个不同端口；所有冲突在创建客户端前拒绝，启用却无端点也失败。
+
+### 注册失败与关闭
+
+全部端点只创建一个客户端。注册器按 `service/group` 分组并以服务、分组顺序调用 Nacos `batchRegisterInstance`，组内按协议、端口排序；同组全部端口一次注册，避免逐个调用覆盖前一个端口。成功组是保留与回滚单位。实例固定 `ephemeral=true`、`enabled=true`、`healthy=true`，不由 SDK 主动探活或周期修改健康状态。
+
+- 默认 `fail-fast=true`：客户端创建失败使启动失败；某组注册抛异常时，该组可能已被远端接受，先对整组尽力注销，再按相反顺序注销已成功组、关闭客户端，抛固定安全异常且不携带外部 cause。没有尝试的组不得清理。
+- `fail-fast=false`：失败整组尽力清理后继续其余组，成功组保留；失败组的清理尝试不在正常关闭时重复。客户端创建失败时不逐组注册；全部失败时关闭客户端，应用仍可运行。SDK 不增加后台周期重试，应用健康不代表网关有可用实例，需检查安全日志与服务目录。
+- 编程与部署配置错误（无端点、非法字段、注解冲突、HTTP 实际端口不匹配）始终失败，不受 best-effort 豁免。
+- 正常关闭按成功组逆序、组内端点逆序注销，单个注销失败继续清理其它端点，最后关闭客户端。远端清理为尽力保证；客户端可能已注册但响应丢失，或注销失败，残留临时实例最终移除依赖会话终止与心跳过期。best-effort 保留成功组时客户端仍在使用，失败组残留也可能持续到会话终止。
+
+重复 Ready、并发注册、重复关闭、回滚与关闭竞争都共用一次注册和唯一清理所有权。关闭先拒绝新的操作，等待在途创建或注册交还结果，再完成端点与客户端清理；不会把客户端关闭与在途注册并行执行。`CLOSED` 仅表示本地清理尝试完成，同步停止与异步完成回调均不能早于该状态。
+
+SDK 使用高于 Web Server 与 demo Dubbo 导出的停止阶段，先注销、后停服务。严格顺序以清理在 Spring `spring.lifecycle.timeout-per-shutdown-phase` 内完成为前提；底层调用未返回时不能提前完成停止，Spring 阶段超时后可能继续关闭其它生命周期。SDK 不新增专用超时配置或重试线程。
+
+日志只输出服务、协议、分组、IP/端口、权重与结果；不输出外部异常文本/cause/堆栈、账号密码、Token、完整连接串或用户元数据全文。默认自动配置在用户提供 `ServiceRegistrar` 时退让，客户端工厂也是可替换的测试接缝；普通下游无需实现工厂。
+
+### demo 配置与旧环境变量映射
+
+`demo-provider` 已移除自有 Nacos 注册类和直接 Nacos 依赖。HTTP 默认仍可独立启动，Dubbo 启用时必须同时启用 SDK。注解与导出共同读取以下生效 Spring 属性；旧 `argusgate.nacos.registration.*` 不再是 demo 注册配置。
+
+| 生效属性 | 保留的环境变量 | demo 默认值 / 约束 |
+|---|---|---|
+| `argusgate.sdk.enabled` | `ARGUSGATE_NACOS_ENABLED` | `false` |
+| `argusgate.sdk.nacos.server-addr` | `NACOS_SERVER_ADDR` | `127.0.0.1:8848` |
+| `argusgate.sdk.nacos.namespace` | `NACOS_NAMESPACE` | `public` |
+| `argusgate.sdk.nacos.username` / `password` | `NACOS_USERNAME` / `NACOS_PASSWORD` | 空，启用时必填 |
+| `argusgate.sdk.registration.group` | `DEMO_NACOS_GROUP` | `DEFAULT_GROUP`，与网关 discovery.group 一致 |
+| `argusgate.sdk.registration.ip` | `DEMO_NACOS_IP` | 本地 demo 映射默认为 `127.0.0.1`；部署时须显式提供可达 IP，SDK 自身无缺省 IP |
+| `argusgate.sdk.registration.weight` | `DEMO_NACOS_WEIGHT` | `1.0`，HTTP 与 Dubbo 共用 |
+| `argusgate.demo.http.service-name` | `DEMO_NACOS_SERVICE_NAME` | `demo-provider` |
+| `argusgate.demo.http.port` | `DEMO_NACOS_PORT` | 空，用实际 HTTP 端口；显式声明必须一致 |
+| `server.port` | `SERVER_PORT` | `8082`；可用 0 选择随机 HTTP 端口 |
+| `argusgate.demo.dubbo.enabled` | `DEMO_DUBBO_ENABLED` | `false`；true 时要求 SDK enabled |
+| `argusgate.demo.dubbo.port` | `DEMO_DUBBO_PORT` | `20880`；仅 `1..65535`，必须是实际导出端口 |
+| `argusgate.demo.dubbo.service-name` | `DEMO_DUBBO_SERVICE_NAME` | `demo-dubbo-provider`，不得等于 HTTP 服务名 |
+
+Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不同名服务使用一个客户端的两组批量注册。demo 保留 main 启动前禁用 Nacos 默认文件日志以及控制台敏感字段替换；凭据不得进入仓库或日志。任务 010 代码与本地集成测试完成，真实 Compose/Nacos/Redis/Dubbo 演练未执行。
 
 ## argusgate.routes
 

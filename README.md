@@ -17,7 +17,7 @@ Java 17、Spring Boot 3.5.16、Dubbo 3.3.7、Maven，根包为 `com.pppp.argusga
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约 | 无 |
 | `gateway-core` | 流量治理；Netty 入口、配置快照、Nacos 配置与发现、平滑加权轮询、路由、鉴权、Redis 限流、超时重试、路由熔断、实例被动健康、访问日志、HTTP 转发与 Dubbo 泛化调用、独立管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理、版本发布与回滚（后续任务实现） | `gateway-model` |
-| `gateway-sdk` | 下游注解扫描与自动注册（后续任务实现） | 无 |
+| `gateway-sdk` | 下游端点注解扫描、校验、Nacos 批量注册与客户端生命周期 | 无 |
 | `demo-provider` | 示例下游应用，提供 `/echo/**` 与可选 Dubbo echo/add/fail/delay 服务 | `gateway-sdk` |
 | `deploy` | 部署文件，包含完整本地 Compose、Nacos、Redis、Prometheus 抓取配置与演练说明，不是 Maven 模块 | 无 |
 
@@ -112,6 +112,60 @@ liveness 只反映进程和 Netty 生命周期；Nacos、Redis 或下游运行�
 
 使用真实 Nacos 3.3.0、Redis 8.12.0 和两个 `demo-provider` 实例的操作步骤、实测证据与验证边界见 [故障演练](docs/fault-drills.md)。任务 007.1 已于 2026-12-06 完成全部 10 项手动故障演练（正常双实例路由与热更新、GET 换实例重试与限流单次扣减、被动摘除与退避翻倍恢复、静态死目标熔断打开与半开恢复、POST 单次尝试、全部下线返回 `503 SERVICE_UNAVAILABLE` 且不计熔断、以及全量清理），并将脱敏证据归档在 [故障演练](docs/fault-drills.md)；既有 Nacos、Redis 历史演练继续保留在各自部署文档中。仓库默认 YAML 的 demo HTTP 路由不加入 `resilience`，007.1 演练配置只写入本地临时副本并发布；Nacos 主示例为展示 Dubbo 超时映射，仅给 `demo-dubbo-delay` 增加 100ms 超时，不配置重试或熔断。
 
+### SDK 自动注册
+
+任务 010 已完成代码与本地集成测试，`demo-provider` 的 HTTP 与 Dubbo 端点均改由 `gateway-sdk` 注册。任务 010 的真实 Compose/Nacos/Redis/Dubbo 演练未执行；历史演练不能替代本次迁移验证。
+
+下游 Spring Boot 应用引入 SDK：
+
+```xml
+<dependency>
+    <groupId>com.pppp</groupId>
+    <artifactId>gateway-sdk</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+在 Spring Bean 类型上声明端点。HTTP 默认使用主 Web Server 的实际监听端口：
+
+```java
+import com.pppp.argusgate.sdk.annotation.ArgusGateService;
+import org.springframework.web.bind.annotation.RestController;
+
+@ArgusGateService(service = "${spring.application.name}")
+@RestController
+public class EchoEndpoint {
+    // HTTP 接口由应用自行实现。
+}
+```
+
+启用时提供 Nacos 凭据与可被网关访问的注册 IP；SDK 默认 `enabled=false`，以下配置显式开启：
+
+```yaml
+spring:
+  application:
+    name: example-provider
+argusgate:
+  sdk:
+    enabled: true
+    fail-fast: true
+    nacos:
+      server-addr: ${NACOS_SERVER_ADDR}
+      namespace: ${NACOS_NAMESPACE:public}
+      username: ${NACOS_USERNAME}
+      password: ${NACOS_PASSWORD}
+    registration:
+      ip: ${ARGUSGATE_REGISTRATION_IP}
+      group: DEFAULT_GROUP
+      weight: 1.0
+```
+
+注册 IP 必须显式提供 IPv4/IPv6 字面量，SDK 不自动猜测地址。`@ArgusGateService` 可重复声明，支持占位符、元注解、父类与接口注解；协议可选 `HTTP`、`HTTPS`、`DUBBO`。Dubbo 端点必须声明 `protocol=ArgusGateProtocol.DUBBO` 与实际 `port`（`1..65535`），由应用先完成服务导出；SDK 不导出 Dubbo，也不回填随机端口。只有 Dubbo 端点的应用无需引入 Web 依赖。
+
+应用主上下文 Ready 后才创建一个 Nacos 客户端，按服务名与分组批量注册全部临时端点；关闭时逆序注销成功组，再关闭客户端。默认 `fail-fast=true`，失败组先尽力清理，再逆序回滚成功组并使启动失败。`fail-fast=false` 保留成功组、清理失败整组后继续，不增加后台重试；此时应用健康不代表网关已有可用实例，应检查安全日志和服务目录。网络异常下注销是尽力保证，远端残留可能要等客户端会话终止或心跳过期。
+
+SDK 的停止阶段高于 Web Server 与 demo Dubbo 导出阶段；严格的先注销、后停服务顺序以清理在 Spring 停止阶段超时前完成为前提，超时后框架可能继续其它生命周期。SDK 只注册实例，不生成或发布网关路由。注解字段、元数据限制、失败组语义与 demo 环境变量映射见 [配置参考](docs/config-reference.md#argusgatesdk下游自动注册)。
+
 ### Dubbo 泛化调用
 
 Dubbo 路由从配置读取服务名、接口、方法和参数类型，客户端只发送 JSON 参数数组。网关不依赖示例接口 JAR，继续使用现有 Nacos 服务目录选择实例，再通过直连 Reference 调用。Dubbo 注册发现关闭，Cluster 固定 `failfast`、`retries=0`；重试、熔断和实例健康由网关统一治理。Reference 缓存键只使用路由固定的单次尝试超时，不使用逐请求变化的剩余预算；每次调用持有可关闭租约，配置退役、实例移除和淘汰在最后一个租约释放后关闭。同步调用、Reference 创建和响应序列化均进入独立有界业务线程池。
@@ -154,6 +208,7 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 - [任务 007：超时、重试、熔断与实例健康](docs/tasks/007-timeout-retry-circuit-breaker-instance-health.md)
 - [任务 008：指标、健康检查与部署](docs/tasks/008-observability-health-deployment.md)
 - [任务 009：Dubbo 泛化调用](docs/tasks/009-dubbo-generic-invocation.md)
+- [任务 010：SDK 自动注册](docs/tasks/010-sdk-auto-registration.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)

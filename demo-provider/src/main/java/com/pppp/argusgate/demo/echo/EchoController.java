@@ -1,5 +1,6 @@
 package com.pppp.argusgate.demo.echo;
 
+import com.pppp.argusgate.sdk.annotation.ArgusGateService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -9,6 +10,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
 
+@ArgusGateService(service = "${argusgate.demo.http.service-name:demo-provider}",
+        port = "${argusgate.demo.http.port:}")
 @RestController
 public class EchoController {
 

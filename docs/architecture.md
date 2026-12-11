@@ -11,8 +11,8 @@
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约 | 无 |
 | `gateway-core` | 流量治理；入口、配置快照、过滤器链、路由、鉴权、Redis 限流、超时重试、路由熔断、被动健康、日志、Nacos 配置与服务发现、平滑加权轮询、HTTP 转发、独立管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本发布、回滚和审计（后续任务实现） | `gateway-model` |
-| `gateway-sdk` | 下游注解扫描、注册元数据生成与自动注册（后续任务实现） | 无 |
-| `demo-provider` | 使用 SDK 的示例下游应用，提供回显接口用于验证转发，并支持可选的 Nacos 最小注册 | `gateway-sdk` |
+| `gateway-sdk` | 下游注解扫描、端点编译校验、Nacos 批量注册与生命周期 | 无 |
+| `demo-provider` | 使用 SDK 声明 HTTP 与可选 Dubbo 端点，提供回显与程序化 Dubbo 导出 | `gateway-sdk` |
 | `deploy` | 部署文件，包含本地 Nacos、Redis、完整 Compose、Prometheus 抓取配置与演练说明，不参与 Maven 模块聚合 | 无 |
 
 项目内依赖方向固定为：
@@ -37,9 +37,11 @@ demo-provider  -> gateway-sdk
 
 ### 服务注册上下文：gateway-sdk
 
-负责下游服务的注解扫描和自动注册，以注册元数据与公开接口描述上游能力。示例应用 `demo-provider` 是该 SDK 的使用方。
+负责下游 Spring Bean 的端点注解扫描、配置校验和 Nacos 临时实例注册。示例应用 `demo-provider` 是该 SDK 的使用方；它不再持有 Nacos 客户端，只声明 HTTP 与可选 Dubbo 端点并导出 Dubbo 服务。SDK 只注册实例，不扫描 Controller 路径、不生成或发布网关路由。
 
-上下文之间只通过配置契约、注册元数据和公开接口通信。具体存储、发现或通信组件在对应后续任务中实现。
+SDK 依赖 Spring Boot 自动配置、Spring Context、SLF4J 与 Nacos Client 3.3.0，不依赖 `gateway-model`、`gateway-core`、Dubbo、Netty、Redis 或 Spring Cloud。纯 Dubbo 端点应用不要求 Web 依赖，Dubbo 导出由应用负责。Nacos 类型只在 SDK 的基础设施适配层出现，不进入公开注解、注册端点定义或 demo。
+
+上下文之间只通过配置契约、注册元数据和公开接口通信。网关继续消费原有服务目录与 `scheme` 元数据，不调用 SDK 内部类。
 
 ## 已落地的请求链路
 
@@ -369,6 +371,46 @@ Spring 中业务服务器使用延迟 transport 释放模式；最终释放生�
 访问日志保持单行 `key=value` 和既有字段顺序；进入日志前把空白与控制字符归一为 `_`，避免恶意路由、traceId 或上游标识伪造字段或拆行。日志取消使用 `status=499`，指标取消使用 `status="-"`，两者都保留 `outcome`/日志可解析语义，不伪造 HTTP 响应。
 
 Dockerfile 使用多阶段构建和固定 Java 运行时，最终镜像以非 root 用户运行、只含运行时 jar，并通过管理面 readiness 做健康检查。Compose 固定 Nacos、Redis、Prometheus 版本，全部宿主机端口绑定回环，密码与哈希由未提交的 `.env` 注入；服务依赖使用健康检查而非 `sleep`。自动化测试只做文件静态校验，不依赖 Docker daemon；真实 Compose 演练须经用户批准并单独记录。
+
+## 任务 010 的 SDK 自动注册边界
+
+任务 010 按“代码与本地集成测试完成”记录；本次真实 Compose/Nacos/Redis/Dubbo 演练未执行，任务 009 的独立演练边界与既有历史记录保持不变。
+
+### 注册概念与职责
+
+`EndpointDefinition` 是注解占位符已解析、尚未合并默认值与实际 HTTP 端口的不可变声明；`ServiceEndpoint` 是校验、默认值继承、元数据合并及去重后的不可变注册端点，包含服务、协议、分组、IP、实际端口、权重与元数据。二者均属于 SDK 服务注册上下文的内部注册概念，虽由注册接口使用，也不成为跨上下文共享模型，不放入 `gateway-model`。`gateway-core.registry.UpstreamInstance` 继续描述网关消费的可选实例，不与注册端点强行合并。
+
+| SDK 能力 | 唯一职责 |
+|---|---|
+| `annotation` | `@ArgusGateService`、重复注解容器与协议枚举，只声明端点身份 |
+| `scan.AnnotatedEndpointScanner` | 根据 Bean 类型与注解元数据扫描，支持直接、重复、元注解、父类、接口及代理目标类型，不为扫描提前实例化懒加载 Bean |
+| `config` 与 `registration.EndpointCompiler` | 校验启动配置、编译有效端点、合并元数据、拒绝实例冲突，不创建客户端 |
+| `registration.DefaultServiceRegistrar` | 唯一拥有注册状态、一个客户端、在途操作和清理记录，协调一次注册与唯一清理执行者 |
+| `nacos` | 创建固定版本 Nacos 客户端，将端点批次转换为临时实例调用，隔离外部异常 |
+| `lifecycle.SdkApplicationLifecycle` | 适配主上下文端口、Ready、启动失败与 Spring 停止事件，不承担注册并发协议 |
+| `autoconfigure` | 根据 enabled 条件选择默认实现并装配依赖；用户提供注册器或客户端工厂时退让 |
+
+SDK 默认禁用，禁用时不创建扫描器、注册器或客户端。启用后先校验配置与注解，捕获主 Web Server 的实际端口，在主上下文 `ApplicationReadyEvent` 后才创建客户端。HTTP/HTTPS 无主 Web Server、显式端口不等于实际端口、端点为空或冲突均在客户端创建前失败；仅有 Dubbo 端点时不需要 Web Server。管理子上下文端口不覆盖主端口。
+
+demo 的 `DemoEchoServiceImpl` 只在 Dubbo 启用时作为 Bean 存在；导出适配器注入该实现，`DemoDubboLifecycle` 仅管理导出与取消导出，phase 为 `0`。它要求 SDK 已启用、HTTP/Dubbo 服务名不同、实际 Dubbo 端口为 `1..65535`；注解与导出读取同一组生效 Spring 属性，不支持随机端口回填。现有环境变量经 `application.yml` 映射到 `argusgate.sdk`、`argusgate.demo.http` 与 `argusgate.demo.dubbo`，默认本地 HTTP 启动不连接 Nacos。
+
+### 批量注册与失败组
+
+编译结果按服务、协议、分组与端口排序。注册器再按 `service/group` 分组，以服务、分组顺序对同一客户端调用一次 `batchRegisterInstance` 注册整组端点，组内按协议与端口排序。Nacos 的同服务临时实例批量语义要求一次提交同组的全部端口，避免逐个注册覆盖前一个端口；不同服务或分组使用独立批次。demo 的 HTTP 与 Dubbo 服务名不同，因此是共享一个客户端的两组注册。
+
+默认 `fail-fast=true`：失败批次即使抛异常也可能已被远端接受，先对该组全部端点尽力注销，再按成功组的逆序回滚，最后关闭客户端并抛固定安全启动异常。未尝试组不清理。`fail-fast=false` 以组为单位继续：失败整组清理且不计为成功，成功组保留；全部失败或创建客户端失败时允许应用继续启动，并关闭已取得且不再使用的客户端。不增加 SDK 后台重试，应用健康不代表网关目录中已有可用实例。
+
+正常关闭按成功组逆序清理，组内端点也逆序注销；单个注销失败不阻断剩余清理，最后关闭客户端。清理调用是尽力保证：响应丢失、注销失败或客户端关闭失败时，不能保证远端立即零残留；临时实例最终移除还依赖会话终止或心跳过期。best-effort 保留成功组时，失败组的远端残留也可能持续到会话终止。
+
+### 并发与停止完成
+
+状态流转为 `NEW -> REGISTERING -> REGISTERED/PARTIAL -> CLOSING -> CLOSED`，创建失败或全部注册失败也可直接进入清理。注册器锁只保护状态判定、在途操作认领和清理所有权转移，客户端创建、注册、注销与关闭都在锁外执行。重复 Ready、并发注册、重复关闭与失败回滚共享同一所有权协议，不重复创建或清理，关闭后的迟到 Ready 不复活客户端。
+
+关闭遇到在途创建或注册时，先进入 `CLOSING` 并停止认领后续操作；已认领调用返回后，其迟到客户端或注册结果必须交给唯一清理执行者。只有在途调用结束、全部清理均已尝试后才进入 `CLOSED`，同步关闭才返回，异步停止回调才执行。`CLOSED` 表示本地清理尝试完成，不表示远端已确认移除。
+
+SDK `SmartLifecycle` 停止 phase 为 `Integer.MAX_VALUE`，高于 Web Server 优雅关闭与 demo Dubbo 导出的 phase；先注销并关闭注册客户端，再允许其它生命周期停止。严格顺序以清理在 Spring 的停止阶段超时（`spring.lifecycle.timeout-per-shutdown-phase`）前完成为前提：若底层调用尚未返回或框架阶段超时，不能提前标记 `CLOSED` 或调用完成回调，框架也可能继续关闭其它生命周期。本任务不增加 SDK 专用超时或后台重试配置。
+
+SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不输出元数据全文、账号密码、Token、完整连接串或外部异常文本/cause/堆栈；固定启动异常也不携带 SDK 原因。demo 继续在 main 启动前禁用 Nacos 默认文件日志，并保留控制台敏感值替换。
 
 ## 复杂度护栏与职责边界
 

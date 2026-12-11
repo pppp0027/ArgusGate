@@ -5,19 +5,17 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.SmartLifecycle;
 
-/** Serializes demo startup/shutdown and owns the ordered lifecycle of its two adapters. */
+/** Owns only the ordered export and unexport of the demo Dubbo service. */
 public final class DemoDubboLifecycle implements SmartLifecycle, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(DemoDubboLifecycle.class);
 
     private final DemoDubboServiceExport service;
-    private final DemoDubboRegistration registration;
     private boolean running;
     private boolean closed;
 
-    DemoDubboLifecycle(DemoDubboServiceExport service, DemoDubboRegistration registration) {
+    DemoDubboLifecycle(DemoDubboServiceExport service) {
         this.service = service;
-        this.registration = registration;
     }
 
     @Override
@@ -27,12 +25,10 @@ public final class DemoDubboLifecycle implements SmartLifecycle, DisposableBean 
         }
         try {
             int port = service.export();
-            registration.register(port);
             running = true;
-            log.info("Demo Dubbo registration ready port={}", port);
+            log.info("Demo Dubbo export ready port={}", port);
         } catch (Exception ignored) {
             stop();
-            // Neither Nacos credentials nor arbitrary SDK exception text may escape.
             throw new IllegalStateException("Demo Dubbo startup failed; resources released");
         }
     }
@@ -44,13 +40,10 @@ public final class DemoDubboLifecycle implements SmartLifecycle, DisposableBean 
         }
         closed = true;
         running = false;
-        registration.deregister();
         try {
             service.close();
         } catch (Exception ignored) {
-            log.warn("Demo Dubbo service cleanup failed; closing naming client");
-        } finally {
-            registration.closeClient();
+            log.warn("Demo Dubbo service cleanup failed");
         }
     }
 
@@ -61,7 +54,7 @@ public final class DemoDubboLifecycle implements SmartLifecycle, DisposableBean 
 
     @Override
     public int getPhase() {
-        // Start before Boot's HTTP server lifecycle so /echo cannot pass health checks early.
+        // Export before Ready; the SDK's higher stop phase deregisters before unexport.
         return 0;
     }
 
