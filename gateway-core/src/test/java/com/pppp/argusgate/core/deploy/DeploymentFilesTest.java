@@ -27,6 +27,7 @@ class DeploymentFilesTest {
     void dockerfilesBuildReproducibleNonRootImagesWithHealthChecks() throws Exception {
         Map<String, ImageUser> users = Map.of(
                 "gateway-core", new ImageUser("10001", "argusgate"),
+                "gateway-center", new ImageUser("10003", "argusgate-center"),
                 "demo-provider", new ImageUser("10002", "demo"));
         for (Map.Entry<String, ImageUser> entry : users.entrySet()) {
             String module = entry.getKey();
@@ -55,6 +56,13 @@ class DeploymentFilesTest {
                 .contains("EXPOSE 8080 18081");
         String demo = Files.readString(ROOT.resolve("demo-provider/Dockerfile"));
         assertThat(demo).contains("http://127.0.0.1:8082/echo").contains("EXPOSE 8082");
+        String center = Files.readString(ROOT.resolve("gateway-center/Dockerfile"));
+        assertThat(center)
+                .contains("/actuator/health/readiness")
+                .contains("EXPOSE 8081")
+                .doesNotContain("ARGUSGATE_CENTER_ADMIN_TOKEN")
+                .doesNotContain("ARGUSGATE_CENTER_DB_PASSWORD")
+                .doesNotContain("NACOS_PASSWORD");
     }
 
     @Test
@@ -64,8 +72,8 @@ class DeploymentFilesTest {
         @SuppressWarnings("unchecked")
         Map<String, Map<String, Object>> services =
                 (Map<String, Map<String, Object>>) compose.get("services");
-        assertThat(services).containsKeys("nacos", "redis", "gateway-core", "demo-provider-a",
-                "demo-provider-b", "prometheus");
+        assertThat(services).containsKeys("nacos", "redis", "postgres", "gateway-center", "gateway-core",
+                "demo-provider-a", "demo-provider-b", "prometheus");
 
         for (Map.Entry<String, Map<String, Object>> entry : services.entrySet()) {
             String service = entry.getKey();
@@ -75,7 +83,8 @@ class DeploymentFilesTest {
             if (!service.startsWith("demo-provider") && !service.equals("gateway-core")) {
                 assertThat(definition).as("%s healthcheck", service).containsKey("healthcheck");
                 assertThat(healthcheckTest(definition)).as("%s healthcheck command", service)
-                        .doesNotContain("sleep").containsAnyOf("curl", "redis-cli", "/dev/tcp", "wget", "promtool");
+                        .doesNotContain("sleep").containsAnyOf("curl", "redis-cli", "/dev/tcp", "wget",
+                                "promtool", "pg_isready");
             }
             assertThat(definition).as("%s restart policy", service).containsEntry("restart", "no");
             for (String mapping : ports(definition)) {
@@ -93,8 +102,32 @@ class DeploymentFilesTest {
 
         assertThat(services.get("nacos").get("image")).isEqualTo("nacos/nacos-server:v3.3.0");
         assertThat(services.get("redis").get("image")).isEqualTo("redis:8.12.0-alpine");
+        assertThat(services.get("postgres").get("image")).isEqualTo("postgres:17.2-alpine");
+        assertThat(services.get("gateway-center").get("image"))
+                .isEqualTo("argusgate/gateway-center:0.1.0-SNAPSHOT");
         assertThat(services.get("prometheus").get("image")).isEqualTo("prom/prometheus:v3.1.0");
         assertThat(services.get("gateway-core").get("stop_grace_period")).isEqualTo("25s");
+        assertThat(services.get("gateway-center").get("stop_grace_period")).isEqualTo("30s");
+
+        assertThat(ports(services.get("postgres"))).as("PostgreSQL is not published to the host").isEmpty();
+        assertThat(ports(services.get("gateway-center"))).containsExactly("127.0.0.1:8081:8081");
+        Map<String, Object> centerDependsOn = (Map<String, Object>) services.get("gateway-center").get("depends_on");
+        assertThat(centerDependsOn.keySet()).containsExactlyInAnyOrder("postgres", "nacos");
+        for (Object dependency : centerDependsOn.values()) {
+            assertThat((Map<String, Object>) dependency).containsEntry("condition", "service_healthy");
+        }
+        Map<String, String> centerEnvironment =
+                (Map<String, String>) services.get("gateway-center").get("environment");
+        assertThat(centerEnvironment)
+                .containsEntry("ARGUSGATE_CENTER_NACOS_SERVER_ADDR", "nacos:8848")
+                .containsEntry("ARGUSGATE_CENTER_DB_URL",
+                        "jdbc:postgresql://postgres:5432/${ARGUSGATE_CENTER_DB_NAME:-argusgate_center}")
+                .containsEntry("ARGUSGATE_CENTER_NACOS_DATA_ID", "argusgate-gateway.json");
+        assertThat(centerEnvironment).doesNotContainKeys("ARGUSGATE_CENTER_ADMIN_TOKEN");
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> volumes = (Map<String, Object>) compose.get("volumes");
+        assertThat(volumes).containsKeys("nacos-data", "postgres-data", "prometheus-data");
 
         String composeText = Files.readString(ROOT.resolve("deploy/docker-compose.yml"));
         assertThat(composeText).doesNotContain(":latest").doesNotContain("\n    privileged:")
@@ -233,7 +266,9 @@ class DeploymentFilesTest {
     void environmentTemplateAndDockerIgnoreDoNotContainRealSecrets() throws Exception {
         String template = Files.readString(ROOT.resolve("deploy/.env.example"));
         assertThat(template).contains("NACOS_PASSWORD=<", "REDIS_PASSWORD=<",
-                "ARGUSGATE_DEMO_API_KEY_HASH=<").doesNotContainPattern("[0-9a-f]{64}")
+                "ARGUSGATE_DEMO_API_KEY_HASH=<", "ARGUSGATE_CENTER_DB_PASSWORD=<",
+                "ARGUSGATE_CENTER_ADMIN_TOKEN_HASH=<")
+                .doesNotContainPattern("[0-9a-f]{64}")
                 .doesNotContain("nacos/nacos-server").doesNotContain("password=");
         String ignore = Files.readString(ROOT.resolve(".dockerignore"));
         assertThat(ignore).contains("**/target", "deploy/.env", ".git");

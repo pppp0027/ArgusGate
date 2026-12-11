@@ -56,6 +56,63 @@ services:
     restart: "no"
     stop_grace_period: 10s
 
+  postgres:
+    image: postgres:17.2-alpine
+    environment:
+      POSTGRES_DB: ${ARGUSGATE_CENTER_DB_NAME:-argusgate_center}
+      POSTGRES_USER: ${ARGUSGATE_CENTER_DB_USERNAME:?Set ARGUSGATE_CENTER_DB_USERNAME in deploy/.env}
+      POSTGRES_PASSWORD: ${ARGUSGATE_CENTER_DB_PASSWORD:?Set ARGUSGATE_CENTER_DB_PASSWORD in deploy/.env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      argusgate:
+        ipv4_address: 172.28.0.5
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: "no"
+    stop_grace_period: 30s
+
+  gateway-center:
+    image: argusgate/gateway-center:0.1.0-SNAPSHOT
+    build:
+      context: ..
+      dockerfile: gateway-center/Dockerfile
+    environment:
+      ARGUSGATE_CENTER_PORT: "8081"
+      ARGUSGATE_CENTER_DB_URL: jdbc:postgresql://postgres:5432/${ARGUSGATE_CENTER_DB_NAME:-argusgate_center}
+      ARGUSGATE_CENTER_DB_USERNAME: ${ARGUSGATE_CENTER_DB_USERNAME:?Set ARGUSGATE_CENTER_DB_USERNAME in deploy/.env}
+      ARGUSGATE_CENTER_DB_PASSWORD: ${ARGUSGATE_CENTER_DB_PASSWORD:?Set ARGUSGATE_CENTER_DB_PASSWORD in deploy/.env}
+      ARGUSGATE_CENTER_ADMIN_TOKEN_HASH: ${ARGUSGATE_CENTER_ADMIN_TOKEN_HASH:?Set ARGUSGATE_CENTER_ADMIN_TOKEN_HASH in deploy/.env}
+      ARGUSGATE_CENTER_ACTOR: ${ARGUSGATE_CENTER_ACTOR:-admin}
+      ARGUSGATE_CENTER_NACOS_SERVER_ADDR: nacos:8848
+      ARGUSGATE_CENTER_NACOS_NAMESPACE: ${NACOS_NAMESPACE:-public}
+      ARGUSGATE_CENTER_NACOS_USERNAME: ${NACOS_USERNAME:?Set NACOS_USERNAME in deploy/.env}
+      ARGUSGATE_CENTER_NACOS_PASSWORD: ${NACOS_PASSWORD:?Set NACOS_PASSWORD in deploy/.env}
+      ARGUSGATE_CENTER_NACOS_DATA_ID: argusgate-gateway.json
+      ARGUSGATE_CENTER_NACOS_GROUP: ARGUSGATE
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks:
+      argusgate:
+        ipv4_address: 172.28.0.11
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/actuator/health/readiness || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nacos:
+        condition: service_healthy
+    restart: "no"
+    stop_grace_period: 30s
+
   demo-provider-a:
     image: argusgate/demo-provider:0.1.0-SNAPSHOT
     build:
@@ -186,4 +243,5 @@ networks:
 
 volumes:
   nacos-data:
+  postgres-data:
   prometheus-data:

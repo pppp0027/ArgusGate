@@ -1,6 +1,46 @@
 spring:
   application:
     name: argusgate-center
+  datasource:
+    url: ${ARGUSGATE_CENTER_DB_URL:jdbc:postgresql://127.0.0.1:5432/argusgate_center}
+    username: ${ARGUSGATE_CENTER_DB_USERNAME:}
+    password: ${ARGUSGATE_CENTER_DB_PASSWORD:}
+  flyway:
+    enabled: true
 
 server:
-  port: 8081
+  port: ${ARGUSGATE_CENTER_PORT:8081}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+
+argusgate:
+  center:
+    admin-token-hash: ${ARGUSGATE_CENTER_ADMIN_TOKEN_HASH:}
+    actor: ${ARGUSGATE_CENTER_ACTOR:admin}
+    gateway-capabilities:
+      service-discovery: ${ARGUSGATE_CENTER_SERVICE_DISCOVERY:true}
+      dubbo: ${ARGUSGATE_CENTER_DUBBO:true}
+      rate-limit: ${ARGUSGATE_CENTER_RATE_LIMIT:true}
+    nacos:
+      server-addr: ${ARGUSGATE_CENTER_NACOS_SERVER_ADDR:127.0.0.1:8848}
+      namespace: ${ARGUSGATE_CENTER_NACOS_NAMESPACE:public}
+      username: ${ARGUSGATE_CENTER_NACOS_USERNAME:}
+      password: ${ARGUSGATE_CENTER_NACOS_PASSWORD:}
+      data-id: ${ARGUSGATE_CENTER_NACOS_DATA_ID:argusgate-gateway.json}
+      group: ${ARGUSGATE_CENTER_NACOS_GROUP:ARGUSGATE}
+      timeout: ${ARGUSGATE_CENTER_NACOS_TIMEOUT:5s}
+    publish:
+      poll-interval: ${ARGUSGATE_CENTER_PUBLISH_POLL_INTERVAL:1s}
+      lease-duration: ${ARGUSGATE_CENTER_PUBLISH_LEASE_DURATION:30s}
+      max-attempts: ${ARGUSGATE_CENTER_PUBLISH_MAX_ATTEMPTS:8}
+      initial-backoff: ${ARGUSGATE_CENTER_PUBLISH_INITIAL_BACKOFF:1s}
+      max-backoff: ${ARGUSGATE_CENTER_PUBLISH_MAX_BACKOFF:30s}
