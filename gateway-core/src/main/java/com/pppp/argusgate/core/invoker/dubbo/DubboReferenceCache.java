@@ -25,9 +25,9 @@ import org.apache.dubbo.rpc.service.GenericService;
 
 /**
  * Owns bounded, single-flight direct References keyed by the fixed attempt timeout. Callers hold
- * a lease: retirement, eviction, and shutdown never physically close a Reference that still has a
- * lease. Entries move through CREATING (one factory call, waiters reserved), ACTIVE (leases may be
- * granted), RETIRED (only eligible old-snapshot leases may be granted), CLOSING (detached,
+ * a lease: retirement and eviction wait for the last lease, while shutdown may force close after
+ * its drain deadline. Entries move through CREATING (one factory call, waiters reserved), ACTIVE
+ * (leases may be granted), RETIRED (only eligible old-snapshot leases may be granted), CLOSING (detached,
  * physical close in flight), and CLOSED (terminal). Only this cache's monitor protects entry
  * state, lease counts, and the capacity counters; physical closes always run outside that monitor.
  */
@@ -108,10 +108,14 @@ public final class DubboReferenceCache implements AutoCloseable {
     }
 
     private static final Validity ALWAYS_VALID = key -> new Validity.Target(true, true, 0);
+    private static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(2);
+    private static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(1);
 
     private final int maximum;
     private final Factory factory;
     private final AutoCloseable model;
+    private final long shutdownWaitNanos;
+    private final long shutdownGraceNanos;
     private final Map<Key, Entry> entries = new LinkedHashMap<>(16, .75f, true);
     private final AtomicBoolean closed = new AtomicBoolean();
     private Validity validity = ALWAYS_VALID;
@@ -122,6 +126,8 @@ public final class DubboReferenceCache implements AutoCloseable {
     public DubboReferenceCache(int maximum, Duration connectTimeout) {
         if (maximum < 1) { throw new IllegalArgumentException("maximum references must be positive"); }
         this.maximum = maximum;
+        this.shutdownWaitNanos = SHUTDOWN_WAIT.toNanos();
+        this.shutdownGraceNanos = SHUTDOWN_GRACE.toNanos();
         FrameworkModel framework = new FrameworkModel();
         ApplicationModel application = framework.newApplication();
         ApplicationConfig config = new ApplicationConfig("argusgate-dubbo");
@@ -132,9 +138,20 @@ public final class DubboReferenceCache implements AutoCloseable {
     }
 
     DubboReferenceCache(int maximum, Factory factory) {
+        this(maximum, factory, () -> { }, SHUTDOWN_WAIT, SHUTDOWN_GRACE);
+    }
+
+    /** Package-local seam for observing model destruction and shortening shutdown tests. */
+    DubboReferenceCache(int maximum, Factory factory, AutoCloseable model,
+                        Duration shutdownWait, Duration shutdownGrace) {
         this.maximum = maximum;
         this.factory = factory;
-        this.model = () -> { };
+        this.model = model;
+        this.shutdownWaitNanos = shutdownWait.toNanos();
+        this.shutdownGraceNanos = shutdownGrace.toNanos();
+        if (shutdownWaitNanos <= 0 || shutdownGraceNanos <= 0) {
+            throw new IllegalArgumentException("shutdown budgets must be positive");
+        }
     }
 
     synchronized void validity(Validity validity) {
@@ -263,6 +280,8 @@ public final class DubboReferenceCache implements AutoCloseable {
             if (closed.get() || entry.state != State.CREATING || entries.get(key) != entry) {
                 entry.state = State.CLOSED;
                 entries.remove(key, entry);
+                unreserve(entry);
+                closing++;
                 discard = reference;
                 granted = false;
             } else {
@@ -281,7 +300,7 @@ public final class DubboReferenceCache implements AutoCloseable {
             notifyAll();
         }
         if (discard != null) {
-            safeClose(discard);
+            closeDetached(discard);
             throw unavailable();
         }
         if (!granted) {
@@ -421,15 +440,23 @@ public final class DubboReferenceCache implements AutoCloseable {
     }
 
     /**
-     * Stops admission, fails creators and waiters, waits a bounded time for outstanding leases and
-     * creations, then closes every remaining Reference and the client model outside the monitor.
+     * Stops admission, fails creators and waiters, and shares a two-second drain deadline across
+     * leases, creations, and detached closes. One additional second covers forced closes and model
+     * destruction, including detached closes that finish during this cleanup grace. Both deadlines
+     * start here, not when the daemon gets scheduled. If a close or destruction outlasts the grace,
+     * the caller logs and returns without interrupting the daemon; admission remains closed and the
+     * daemon continues cleanup. Only an overdue detached close permits forced model destruction
+     * while that close is still running. Late creations are discarded and late leases only release
+     * their reservation. No physical close or model destruction runs under the cache monitor.
      */
     @Override public void close() {
         if (!closed.compareAndSet(false, true)) { return; }
+        long drainDeadline = System.nanoTime() + shutdownWaitNanos;
+        long completionDeadline = drainDeadline + shutdownGraceNanos;
+        AtomicBoolean detachedCloseTimedOut = new AtomicBoolean();
         Thread closer = new Thread(() -> {
             List<Reference> references = new ArrayList<>();
             synchronized (this) {
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
                 for (Entry entry : entries.values()) {
                     if (entry.state == State.CREATING) {
                         entry.state = State.CLOSED;
@@ -437,7 +464,7 @@ public final class DubboReferenceCache implements AutoCloseable {
                     }
                 }
                 notifyAll();
-                awaitUnderLock(() -> leases == 0 && creations == 0, deadline);
+                awaitUnderLock(() -> leases == 0 && creations == 0, drainDeadline);
                 for (Entry entry : entries.values()) {
                     if (entry.reference != null) {
                         entry.state = State.CLOSING;
@@ -450,17 +477,23 @@ public final class DubboReferenceCache implements AutoCloseable {
             }
             references.forEach(this::closeDetached);
             synchronized (this) {
-                awaitUnderLock(() -> closing == 0, System.nanoTime() + TimeUnit.SECONDS.toNanos(2));
+                awaitUnderLock(() -> closing == 0, drainDeadline);
+                // Existing physical closes may use the remaining grace, never a fresh drain budget.
+                awaitUnderLock(() -> closing == 0, completionDeadline);
+                detachedCloseTimedOut.set(closing != 0);
             }
             try { model.close(); } catch (Exception ignored) { }
         }, "argusgate-dubbo-reference-close");
         closer.setDaemon(true);
         closer.start();
         try {
-            closer.join(2000);
-            if (closer.isAlive()) {
+            while (closer.isAlive()) {
+                long remaining = completionDeadline - System.nanoTime();
+                if (remaining <= 0) { break; }
+                TimeUnit.NANOSECONDS.timedJoin(closer, remaining);
+            }
+            if (closer.isAlive() || detachedCloseTimedOut.get()) {
                 org.slf4j.LoggerFactory.getLogger(DubboReferenceCache.class).warn("Dubbo references shutdown timed out");
-                closer.interrupt();
             }
         } catch (InterruptedException failure) { Thread.currentThread().interrupt(); }
     }
