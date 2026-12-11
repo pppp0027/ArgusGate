@@ -1,16 +1,24 @@
 package com.pppp.argusgate.core.invoker.dubbo;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.invoker.UpstreamCallException;
 import org.apache.dubbo.rpc.service.GenericService;
 import org.junit.jupiter.api.Test;
@@ -354,46 +362,232 @@ class DubboReferenceCacheTest {
 
     @Test void closeForceClosesAfterTheBoundedLeaseWait() {
         FakeReference reference = new FakeReference();
-        var cache = new DubboReferenceCache(2, key -> reference);
-        try {
+        AtomicInteger modelClosed = new AtomicInteger();
+        var cache = new DubboReferenceCache(2, key -> reference, modelClosed::incrementAndGet,
+                Duration.ofSeconds(2), Duration.ofSeconds(1));
+        try (var log = new ShutdownLog()) {
             var held = acquire(cache, key("echo"), V1);
             cache.close();
             assertThat(reference.closed).hasValue(1);
+            assertThat(modelClosed).hasValue(1);
+            assertThat(log.timeouts()).isZero();
+            assertUnavailable(cache);
             held.close();
-            assertThat(reference.closed).hasValue(1);
+            held.close();
             cache.close();
+            assertThat(reference.closed).hasValue(1);
+            assertThat(modelClosed).hasValue(1);
         } finally {
             cache.close();
         }
     }
 
-    @Test void closeUnblocksWaitersAndClosesCreationThatFinishesAfterClose() throws Exception {
+    @Test void closeUnblocksReservedWaiterAndPromptlyDiscardsCreation() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         FakeReference reference = new FakeReference();
-        ExecutorService pool = Executors.newFixedThreadPool(3);
+        AtomicInteger modelClosed = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
         var cache = new DubboReferenceCache(1, key -> {
             entered.countDown();
             await(release);
             return reference;
-        });
-        try {
+        }, modelClosed::incrementAndGet, Duration.ofSeconds(2), Duration.ofSeconds(1));
+        FutureTask<DubboReferenceCache.Lease> waiter = new FutureTask<>(() -> acquire(cache, key("echo"), V1));
+        Thread waiterThread = new Thread(waiter, "reference-creation-waiter");
+        try (var log = new ShutdownLog()) {
             Future<DubboReferenceCache.Lease> creator = pool.submit(() -> acquire(cache, key("echo"), V1));
             assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
-            Future<DubboReferenceCache.Lease> waiter = pool.submit(() -> acquire(cache, key("echo"), V1));
+            waiterThread.start();
+            awaitWaiting(waiterThread);
+            Future<?> closer = pool.submit(cache::close);
+            awaitClosed(cache, key("echo"));
+            assertUnavailable(waiter);
+            release.countDown();
+            assertUnavailable(creator);
+            // A leaked creator reservation would consume the remaining two-second drain budget.
+            closer.get(1, TimeUnit.SECONDS);
+            assertThat(reference.closed).hasValue(1);
+            assertThat(modelClosed).hasValue(1);
+            assertThat(log.timeouts()).isZero();
+            cache.close();
+            assertThat(reference.closed).hasValue(1);
+            assertThat(modelClosed).hasValue(1);
+        } finally {
+            release.countDown();
+            cache.close();
+            waiterThread.join(2000);
+            pool.shutdownNow();
+        }
+    }
+
+    @Test void discardCloseDelaysModelDestructionIncludingDuringCleanupGrace() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        BlockingCloseReference reference = new BlockingCloseReference();
+        CountDownLatch modelClosed = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        var cache = new DubboReferenceCache(1, key -> {
+            entered.countDown();
+            await(release);
+            return reference;
+        }, modelClosed::countDown, Duration.ofMillis(100), Duration.ofSeconds(1));
+        try (var log = new ShutdownLog()) {
+            Future<?> creator = pool.submit(() -> acquire(cache, key("echo"), V1));
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
             Future<?> closer = pool.submit(cache::close);
             awaitClosed(cache, key("echo"));
             release.countDown();
-            assertThatThrownBy(() -> creator.get(5, TimeUnit.SECONDS))
-                    .isInstanceOf(ExecutionException.class)
-                    .hasCauseInstanceOf(UpstreamCallException.class);
-            assertThatThrownBy(() -> waiter.get(5, TimeUnit.SECONDS))
-                    .isInstanceOf(ExecutionException.class)
-                    .hasCauseInstanceOf(UpstreamCallException.class);
-            closer.get(5, TimeUnit.SECONDS);
+            assertThat(reference.closeEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            // Cross the drain deadline while the physical close is held by a latch.
+            assertThat(modelClosed.await(250, TimeUnit.MILLISECONDS)).isFalse();
+            assertThat(closer.isDone()).isFalse();
+            synchronized (cache) {
+                assertUnavailable(cache);
+            }
+            reference.releaseClose.countDown();
+            assertUnavailable(creator);
+            closer.get(1, TimeUnit.SECONDS);
+            assertThat(modelClosed.getCount()).isZero();
             assertThat(reference.closed).hasValue(1);
+            assertThat(log.timeouts()).isZero();
         } finally {
             release.countDown();
+            reference.releaseClose.countDown();
+            cache.close();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test void creationFinishingAfterShutdownReturnsIsDiscardedOnce() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FakeReference reference = new FakeReference();
+        AtomicInteger creations = new AtomicInteger();
+        AtomicInteger modelClosed = new AtomicInteger();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        var cache = new DubboReferenceCache(1, key -> {
+            creations.incrementAndGet();
+            entered.countDown();
+            await(release);
+            return reference;
+        }, modelClosed::incrementAndGet, Duration.ofMillis(100), Duration.ofMillis(100));
+        try (var log = new ShutdownLog()) {
+            Future<?> creator = pool.submit(() -> acquire(cache, key("echo"), V1));
+            assertThat(entered.await(2, TimeUnit.SECONDS)).isTrue();
+            pool.submit(cache::close).get(1, TimeUnit.SECONDS);
+            assertThat(modelClosed).hasValue(1);
+            assertThat(reference.closed).hasValue(0);
+            assertUnavailable(cache);
+            release.countDown();
+            assertUnavailable(creator);
+            assertThat(reference.closed).hasValue(1);
+            cache.close();
+            assertThat(reference.closed).hasValue(1);
+            assertThat(modelClosed).hasValue(1);
+            assertThat(creations).hasValue(1);
+            assertThat(log.timeouts()).isZero();
+        } finally {
+            release.countDown();
+            cache.close();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test void stuckPhysicalCloseReturnsWithinBudgetWithoutInterruptingCleanup() throws Exception {
+        BlockingCloseReference reference = new BlockingCloseReference();
+        CountDownLatch modelClosed = new CountDownLatch(1);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        var cache = new DubboReferenceCache(1, key -> reference, modelClosed::countDown,
+                Duration.ofMillis(100), Duration.ofMillis(100));
+        try (var log = new ShutdownLog()) {
+            callAndRelease(cache, key("echo"), V1);
+            Future<?> closer = pool.submit(cache::close);
+            assertThat(reference.closeEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            closer.get(1, TimeUnit.SECONDS);
+            assertThat(log.timeouts()).isPositive();
+            assertThat(reference.closeThread.isInterrupted()).isFalse();
+            assertThat(reference.closed).hasValue(0);
+            assertThat(modelClosed.getCount()).isEqualTo(1);
+            assertUnavailable(cache);
+            cache.close();
+            reference.releaseClose.countDown();
+            assertThat(modelClosed.await(2, TimeUnit.SECONDS)).isTrue();
+            assertThat(reference.closed).hasValue(1);
+        } finally {
+            reference.releaseClose.countDown();
+            cache.close();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test void stuckModelDestructionReturnsWithinBudgetWithoutInterruptingCleanup() throws Exception {
+        FakeReference reference = new FakeReference();
+        CountDownLatch modelEntered = new CountDownLatch(1);
+        CountDownLatch releaseModel = new CountDownLatch(1);
+        CountDownLatch modelClosed = new CountDownLatch(1);
+        AtomicReference<Thread> modelThread = new AtomicReference<>();
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        var cache = new DubboReferenceCache(1, key -> reference, () -> {
+            modelThread.set(Thread.currentThread());
+            modelEntered.countDown();
+            await(releaseModel);
+            modelClosed.countDown();
+        }, Duration.ofMillis(100), Duration.ofMillis(100));
+        try (var log = new ShutdownLog()) {
+            callAndRelease(cache, key("echo"), V1);
+            Future<?> closer = pool.submit(cache::close);
+            assertThat(modelEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            closer.get(1, TimeUnit.SECONDS);
+            assertThat(reference.closed).hasValue(1);
+            assertThat(modelClosed.getCount()).isEqualTo(1);
+            assertThat(modelThread.get().isInterrupted()).isFalse();
+            assertThat(log.timeouts()).isPositive();
+            synchronized (cache) {
+                assertUnavailable(cache);
+            }
+            releaseModel.countDown();
+            assertThat(modelClosed.await(2, TimeUnit.SECONDS)).isTrue();
+            cache.close();
+            assertThat(reference.closed).hasValue(1);
+        } finally {
+            releaseModel.countDown();
+            cache.close();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test void detachedCloseAndHeldLeaseShareTheTotalShutdownBudget() throws Exception {
+        FakeReference heldReference = new FakeReference();
+        BlockingCloseReference detached = new BlockingCloseReference();
+        CountDownLatch modelClosed = new CountDownLatch(1);
+        FakeValidity validity = new FakeValidity();
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        var cache = new DubboReferenceCache(2,
+                key -> "held".equals(key.service()) ? heldReference : detached,
+                modelClosed::countDown, Duration.ofMillis(100), Duration.ofMillis(100));
+        cache.validity(validity);
+        try (var log = new ShutdownLog()) {
+            var held = acquire(cache, key("held"), V1);
+            callAndRelease(cache, key("detached"), V1);
+            validity.routeDeleted(V2);
+            Future<?> retiring = pool.submit(cache::reconcile);
+            assertThat(detached.closeEntered.await(2, TimeUnit.SECONDS)).isTrue();
+            pool.submit(cache::close).get(1, TimeUnit.SECONDS);
+            assertThat(modelClosed.await(1, TimeUnit.SECONDS)).isTrue();
+            assertThat(log.timeouts()).isPositive();
+            assertThat(heldReference.closed).hasValue(1);
+            assertThat(detached.closed).hasValue(0);
+            assertThat(detached.closeThread.isInterrupted()).isFalse();
+            held.close();
+            held.close();
+            detached.releaseClose.countDown();
+            retiring.get(2, TimeUnit.SECONDS);
+            cache.close();
+            assertThat(heldReference.closed).hasValue(1);
+            assertThat(detached.closed).hasValue(1);
+        } finally {
+            detached.releaseClose.countDown();
             cache.close();
             pool.shutdownNow();
         }
@@ -445,6 +639,36 @@ class DubboReferenceCacheTest {
             cache.close();
             pool.shutdownNow();
         }
+    }
+
+    private static void assertUnavailable(Future<?> caller) {
+        assertThatThrownBy(() -> caller.get(2, TimeUnit.SECONDS))
+                .isInstanceOfSatisfying(ExecutionException.class, failure ->
+                        assertThat(failure.getCause()).isInstanceOfSatisfying(UpstreamCallException.class,
+                                DubboReferenceCacheTest::assertSafeUnavailable));
+    }
+
+    private static void assertUnavailable(DubboReferenceCache cache) {
+        assertThatThrownBy(() -> cache.acquire(key("echo"), V1))
+                .isInstanceOfSatisfying(UpstreamCallException.class, DubboReferenceCacheTest::assertSafeUnavailable);
+    }
+
+    private static void assertSafeUnavailable(UpstreamCallException failure) {
+        assertThat(failure.code()).isEqualTo(GatewayErrorCode.SERVICE_UNAVAILABLE);
+        assertThat(failure.getCause()).isNull();
+        assertThat(failure.getMessage()).isEqualTo(GatewayErrorCode.SERVICE_UNAVAILABLE.message());
+        assertThat(failure.downstreamFailure()).isFalse();
+        assertThat(failure.retryable()).isFalse();
+    }
+
+    private static void awaitWaiting(Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (System.nanoTime() < deadline) {
+            // This dedicated thread's only wait is the cache's single-flight creation wait.
+            if (thread.getState() == Thread.State.WAITING) { return; }
+            Thread.onSpinWait();
+        }
+        throw new AssertionError("waiter did not reserve a creation lease");
     }
 
     private static void awaitClosed(DubboReferenceCache cache, DubboReferenceCache.Key key) {
@@ -510,13 +734,36 @@ class DubboReferenceCacheTest {
         public void close() { closed.incrementAndGet(); }
     }
 
+    private static final class ShutdownLog implements AutoCloseable {
+        private final Logger logger = (Logger) org.slf4j.LoggerFactory.getLogger(DubboReferenceCache.class);
+        private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+
+        private ShutdownLog() {
+            appender.list = new CopyOnWriteArrayList<>();
+            appender.start();
+            logger.addAppender(appender);
+        }
+
+        private long timeouts() {
+            return appender.list.stream().filter(event ->
+                    event.getFormattedMessage().equals("Dubbo references shutdown timed out")).count();
+        }
+
+        @Override public void close() {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
     static final class BlockingCloseReference implements DubboReferenceCache.Reference {
         final CountDownLatch closeEntered = new CountDownLatch(1);
         final CountDownLatch releaseClose = new CountDownLatch(1);
         final AtomicInteger closed = new AtomicInteger();
+        volatile Thread closeThread;
         private final GenericService service = (method, types, args) -> null;
         public GenericService service() { return service; }
         public void close() {
+            closeThread = Thread.currentThread();
             closeEntered.countDown();
             await(releaseClose);
             closed.incrementAndGet();
