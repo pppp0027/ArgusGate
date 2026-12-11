@@ -168,6 +168,80 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 服务发现订阅与配置发布分开：成功发布的路由快照决定订阅哪些 `lb://` 服务。订阅失败或实例拉取失败按上述退避重试，单个服务同时最多一个待执行重试；连接恢复只表示可以重新尝试，不表示数据已经同步。实例列表全部为空是合法结果，会清空该服务目录；断连或拉取失败保留最后一次成功列表。退出时先停止 Netty，再拒绝配置发布，随后取消订阅与重试并关闭客户端。
 
+## argusgate.center（配置中心）
+
+配置中心是独立的管理进程，默认监听 `8081`，不属于网关请求热路径，也不是网关 Nacos JSON 的一部分。中心只发布完整配置，不生成路由；发布成功只表示 Nacos 已回读确认，不表示任何网关实例已应用。除能力门禁外，以下配置都是启动配置，修改后重启中心。
+
+### 数据库与迁移
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `spring.datasource.url` | `jdbc:postgresql://127.0.0.1:5432/argusgate_center` | PostgreSQL 连接串；生产必须由环境变量注入 |
+| `spring.datasource.username` | 无 | 缺失或空值时启动失败 |
+| `spring.datasource.password` | 无 | 缺失或空值时启动失败；不记录到日志或错误响应 |
+| `spring.flyway.enabled` | `true` | 启动时从 `db/migration` 自动迁移；测试可用隔离 H2 验证仓储与 SQL，但不能替代真实 PostgreSQL 锁行为演练 |
+
+迁移包含 `config_version`、`publication_state`、`publish_outbox`、`audit_event`、`idempotency_record` 与版本号序列。版本内容不可更新；回滚复制历史内容创建新版本编号。
+
+### 启动与安全
+
+| 配置项 | 环境变量 | 默认值 | 说明 |
+|---|---|---|---|
+| `admin-token-hash` | `ARGUSGATE_CENTER_ADMIN_TOKEN_HASH` | 无 | 管理令牌的小写 SHA-256 十六进制，必须 64 字符；不提供默认值。明文令牌只由部署环境保存 |
+| `actor` | `ARGUSGATE_CENTER_ACTOR` | `admin` | 审计主体，1～64 个安全字符；不接受请求头伪造主体 |
+| `nacos.enabled` | - | `true` | `false` 时需由测试或部署提供其他 `RemoteConfigPort`；正常部署应启用 |
+| `nacos.server-addr` | `ARGUSGATE_CENTER_NACOS_SERVER_ADDR` | `127.0.0.1:8848` | 与核心相同的 `host:port` 较严格校验；Compose 中为 `nacos:8848` |
+| `nacos.namespace` | `ARGUSGATE_CENTER_NACOS_NAMESPACE` | `public` | Nacos namespace ID |
+| `nacos.username` / `nacos.password` | `ARGUSGATE_CENTER_NACOS_USERNAME` / `..._PASSWORD` | 无 | 必填；日志、审计与响应不回显 |
+| `nacos.data-id` | `ARGUSGATE_CENTER_NACOS_DATA_ID` | `argusgate-gateway.json` | 与网关读取的完整配置相同 |
+| `nacos.group` | `ARGUSGATE_CENTER_NACOS_GROUP` | `ARGUSGATE` | 与网关 `argusgate.nacos.config.group` 相同 |
+| `nacos.timeout` | `ARGUSGATE_CENTER_NACOS_TIMEOUT` | `5s` | 单次远端读取/发布请求超时，`1ms`～`5m` |
+
+所有 `/api/v1/**` 请求要求 `Authorization: Bearer <admin-token>`。中心对令牌计算 SHA-256 后与配置哈希做常量时间比较；缺失、格式错误与不匹配统一返回 `401`，并记录不带令牌的安全审计事件。请求体上限为 1 MiB 加 8 KiB 管理字段余量，缺失 `Content-Length` 或分块传输同样受限，超限返回 `413`。管理外层与 `configuration` 内层都拒绝重复字段、未知字段和尾随内容。
+
+### 发布与能力门禁
+
+| 配置项 | 环境变量 | 默认值 | 说明 |
+|---|---|---|---|
+| `gateway-capabilities.service-discovery` | `ARGUSGATE_CENTER_SERVICE_DISCOVERY` | `true` | 关闭时拒绝 `upstream-uri` 服务目标与 Dubbo 目标 |
+| `gateway-capabilities.dubbo` | `ARGUSGATE_CENTER_DUBBO` | `true` | 关闭时拒绝 Dubbo 目标 |
+| `gateway-capabilities.rate-limit` | `ARGUSGATE_CENTER_RATE_LIMIT` | `true` | 关闭时拒绝路由限流策略 |
+
+门禁在创建草稿、发布、回滚和导入时按当前中心配置重新执行；修改门禁后旧版本可能校验失败，但不会被自动删除。
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `publish.poll-interval` | `1s` | 工作器轮询间隔，`100ms`～`60s` |
+| `publish.lease-duration` | `30s` | 单任务租约，`1s`～`10m`，且不短于轮询间隔 |
+| `publish.max-attempts` | `8` | 单任务累计尝试上限 `1`～`20`；重新领取不重置预算 |
+| `publish.initial-backoff` | `1s` | 可重试失败首次退避，`100ms`～`1m` |
+| `publish.max-backoff` | `30s` | 退避上限，不小于初始值且不超过 `5m`；实际加入有界抖动 |
+
+### 管理 API
+
+| 方法与路径 | 说明 |
+|---|---|
+| `POST /api/v1/config-versions` | 创建草稿；请求体 `{changeReason, configuration}`，返回 `201` 摘要，不返回全文 |
+| `GET /api/v1/config-versions?page&size` | 按版本号倒序分页；不返回全文或 Key 哈希 |
+| `GET /api/v1/config-versions/{id}` | 版本详情、来源、原因、创建者与期望/确认状态 |
+| `GET /api/v1/config-versions/{id}/content` | 鉴权后返回规范配置全文 |
+| `POST /api/v1/config-versions/{id}/validate` | 按当前能力重新解析和整份校验，不写 Nacos |
+| `POST /api/v1/config-versions/{id}/publish` | 请求体 `{expectedRevision, changeReason}`；成功返回 `202` 与发布任务 |
+| `POST /api/v1/config-versions/{id}/rollback` | 同样使用 `expectedRevision`；复制目标内容创建新版本并进入同一发布流水线 |
+| `GET /api/v1/publication` | 期望版本、已确认版本、修订号、当前任务与阻塞任务及安全原因 |
+| `GET /api/v1/audit-events?page&size` | 追加式审计，按时间倒序，不返回全文或凭据 |
+| `POST /api/v1/publication/import-current` | 仅当尚无期望版本时导入当前 Nacos 完整配置，保存原文 MD5，不回写 Nacos；已有期望返回 `409` |
+
+创建、发布、回滚与导入支持 `Idempotency-Key`：同主体、同接口、同键和相同请求摘要返回原结果；同键不同摘要返回 `409`。成功业务变更的期望状态、Outbox、审计和幂等结果同事务提交；校验失败、修订冲突等拒绝审计在业务回滚后独立提交。错误响应只含安全 `code`、`message`、`requestId` 与 `field`，不回显配置、Key 哈希、令牌或外部异常原文。
+
+### 摘要、CAS 与漂移
+
+- 版本保存规范内容的 SHA-256 与规范 JSON 的 UTF-8 MD5；前者用于语义比较，后者不是远端 CAS 基线；
+- 导入保存 Nacos 实际返回原文的 MD5；即使原文缩进或字段顺序不同，后续首次覆盖仍以该原文 MD5 做 `publishConfigCas`；
+- 工作器每次写入前重新读取服务端原文，只有“规范摘要等于目标”或“规范摘要等于当前已确认版本”才允许确认或 CAS；本地 failover、snapshot 与缓存内容不能作为确认；
+- 外部语义漂移、非法内容或确认后删除进入 `CONFLICT`，不自动覆盖；接管后不提供重新导入或强制覆盖接口，需先人工把 Nacos 恢复到中心最近已确认版本，再用最新 `expectedRevision` 重新发布或回滚；
+- 回滚创建新版本、不删除历史，也不绕过漂移保护；发布失败不会自动把期望版本改回旧版本。
+
 ## argusgate.sdk（下游自动注册）
 
 下游 Spring Boot 应用引入 `gateway-sdk` 后，通过 `@ArgusGateService` 声明端点，自动配置会在主上下文 Ready 后注册 Nacos 临时实例。SDK 只注册实例，不生成或发布网关路由；网关仍独立声明 Route、Policy 与 ApiKey。此配置不放入网关 Nacos JSON，不支持运行期热更新。
@@ -703,4 +777,4 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 待后续任务补充
 
-主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo Triple、流式调用、回调、LLM 故障切换、灰度与配置回滚留待后续任务。HTTP 上游响应体上限仍按任务 002 补充清单在后续任务落实；Dubbo 返回结果采用本文的 1 MiB 上限。优雅关闭已在任务 008 实现，Dubbo 资源纳入同一关闭边界。
+主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo Triple、流式调用、回调、LLM 故障切换与灰度留待后续任务。配置版本、发布、审计与回滚已在任务 011 实现；接管后的重新导入、强制覆盖与自动漂移修复明确不提供。HTTP 上游响应体上限仍按任务 002 补充清单在后续任务落实；Dubbo 返回结果采用本文的 1 MiB 上限。优雅关闭已在任务 008 实现，Dubbo 资源纳入同一关闭边界。

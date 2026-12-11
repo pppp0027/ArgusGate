@@ -473,3 +473,22 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 - Nacos 数据卷为本轮重建，管理员密码沿用服务器 `deploy/.env` 中的既有值；记录与证据不含凭据、API Key 明文或可用哈希。
 - 本轮只覆盖上述定向六项；008.2.2 的自动化测试结论不变。
 - 证据保存在服务器 `/opt/argusgate/evidence/retest-20261208/`（脱敏输出）；本节为该次复测的仓库归档记录。
+
+## 任务 011 配置中心真实演练（未执行）
+
+**状态：未执行。** 以下只是待演练清单，不是真实结果；本地 H2、假 Nacos 发布客户端与静态 Compose 检查不能替代真实 PostgreSQL / Nacos 验证。执行需要启动容器、写数据库并向 Nacos 发布配置，必须先取得用户当次明确批准。
+
+待演练项：
+
+1. 从空库启动 `postgres` 与 `gateway-center`，确认 Flyway 迁移成功、readiness `UP`，且发布轮询不会自动写 Nacos；
+2. 将当前 Nacos 完整配置通过 `POST /api/v1/publication/import-current` 导入为基线，确认保存的是原文 MD5、未回写 Nacos；
+3. 创建草稿并发布，状态从 `PENDING`/`PUBLISHING` 到 `PUBLISHED`，Nacos 内容与服务端回读一致；
+4. 网关快照摘要变化且业务请求仍正常，确认“Nacos 已确认”与“网关已应用”是两个独立状态；
+5. 手工修改 Nacos 语义后再次发布与直接回滚，确认均进入 `CONFLICT` 且不覆盖；
+6. 按人工恢复流程把 Nacos 恢复到中心最近已确认版本，再回滚到初始基线，生成新版本并恢复网关行为；
+7. 重启中心后版本、审计、期望/确认状态和未完成 Outbox 仍可读取并继续处理；
+8. 使用两个中心实例或手工租约竞争验证：同一目标只有一个有效执行租约，旧 `lease_token` 不能再提交结果或释放新执行位置；
+9. 在真实 PostgreSQL 上核对 `FOR UPDATE`、行锁等待、`LIMIT 1 FOR UPDATE` 与租约交接行为，记录 H2 未覆盖的差异；
+10. 检查日志、审计与 API 响应不含管理令牌、数据库/Nacos 密码、完整配置或 Key 哈希。
+
+演练记录必须写明源码提交、环境、命令、结果和未覆盖项。未执行前，任务 011 只能按“代码与本地集成测试完成”描述。

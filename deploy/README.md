@@ -1,8 +1,8 @@
 # 本地 Compose 环境
 
-本目录提供完整本地环境：`gateway-core`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`。这是开发与故障演练环境，不是生产部署方案。
+本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发与故障演练环境，不是生产部署方案。
 
-任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 008 的历史证据不能证明新增 Dubbo 链路或 SDK 注册迁移已经真实部署验证。
+任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成代码与本地集成测试，但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移或配置中心已经真实部署验证。
 
 > 部署文件已通过静态校验，并于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
 
@@ -25,7 +25,13 @@ openssl rand -hex 24         # NACOS_AUTH_IDENTITY_KEY
 openssl rand -hex 32         # NACOS_AUTH_IDENTITY_VALUE
 openssl rand -hex 32         # ARGUSGATE_DEMO_API_KEY（明文只留在本地 shell）
 printf '%s' "$ARGUSGATE_DEMO_API_KEY" | sha256sum | cut -d ' ' -f 1  # ARGUSGATE_DEMO_API_KEY_HASH
+
+openssl rand -hex 32         # ARGUSGATE_CENTER_DB_PASSWORD（写入 .env，不提交）
+openssl rand -base64 32      # ARGUSGATE_CENTER_ADMIN_TOKEN（明文只留在本地 shell）
+printf '%s' "$ARGUSGATE_CENTER_ADMIN_TOKEN" | sha256sum | cut -d ' ' -f 1  # ARGUSGATE_CENTER_ADMIN_TOKEN_HASH
 ```
+
+中心只从环境变量读取管理令牌哈希、数据库密码和 Nacos 凭据；裸令牌只用于本地 curl，不能写入 `.env` 之外的仓库文件或日志。
 
 `NACOS_USERNAME` / `NACOS_PASSWORD` 是 Nacos 管理员账号。Nacos 3 首次进入控制台时会引导设置管理员密码；先在启动后完成初始化，再把同一密码写入 `deploy/.env` 供网关和 demo 使用。不要把真实哈希或密钥提交到仓库。
 
@@ -41,7 +47,73 @@ docker compose -f deploy/docker-compose.yml up -d nacos redis
 
 演示配置中的 `demo-http` 路由把 `/api/demo/**` 去掉前两段转发到 `lb://demo-provider`。另有 `demo-dubbo-echo`、`demo-dubbo-add`、`demo-dubbo-fail`、`demo-dubbo-delay` 四条 POST 路由，接口固定为 `com.pppp.argusgate.demo.dubbo.DemoEchoService`，Key 的 `allowed-routes` 已包括全部五条路由。请求只能提供 JSON 参数数组；客户端不能指定接口、方法或参数类型。如需限流，按 [deploy/redis/README.md](redis/README.md) 给目标路由增加 `rate-limit` 策略。
 
-## 3. 启动完整环境
+## 3. 启动配置中心并接管现有配置
+
+配置中心使用 PostgreSQL 的命名卷和固定镜像，Flyway 在启动时自动建表；数据库端口不映射到宿主机，中心只发布到 `127.0.0.1:8081`。中心启动不会自动发布 Nacos 配置，也不会自动接管已有内容。以下命令是操作说明，任务 011 的真实 Compose / PostgreSQL / Nacos 演练尚未执行。
+
+```bash
+# 先让数据库和 Nacos 健康，再启动中心
+docker compose -f deploy/docker-compose.yml up -d postgres nacos
+docker compose -f deploy/docker-compose.yml up -d gateway-center
+curl -fsS http://127.0.0.1:8081/actuator/health/readiness
+```
+
+管理令牌只放在当前 shell，避免进入命令历史：
+
+```bash
+read -rs ARGUSGATE_CENTER_ADMIN_TOKEN
+```
+
+首次接入有两种模式，不能对同一状态重复接管：
+
+```bash
+# 模式 A：Nacos 已有完整配置，导入为基线；只读取，不回写 Nacos
+curl -fsS -X POST http://127.0.0.1:8081/api/v1/publication/import-current \
+  -H "Authorization: Bearer $ARGUSGATE_CENTER_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"changeReason":"adopt existing gateway configuration"}'
+
+# 模式 B：Nacos 尚无可接管内容，先创建草稿再发布；创建接口外层必须包住 configuration
+python3 -c 'import json; print(json.dumps({"changeReason":"initial route","configuration":json.load(open("deploy/nacos/argusgate-gateway.json"))}))' > /tmp/argusgate-draft.json
+curl -fsS -X POST http://127.0.0.1:8081/api/v1/config-versions \
+  -H "Authorization: Bearer $ARGUSGATE_CENTER_ADMIN_TOKEN" \
+  -H 'Idempotency-Key: local-draft-1' \
+  -H 'Content-Type: application/json' \
+  --data-binary @/tmp/argusgate-draft.json
+```
+
+创建后按返回的 `versionId` 发布；发布使用当前 `stateRevision`，成功后后台工作器才会写 Nacos：
+
+```bash
+REV=$(curl -fsS http://127.0.0.1:8081/api/v1/publication \
+  -H "Authorization: Bearer $ARGUSGATE_CENTER_ADMIN_TOKEN" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["stateRevision"])')
+
+curl -fsS -X POST http://127.0.0.1:8081/api/v1/config-versions/<versionId>/publish \
+  -H "Authorization: Bearer $ARGUSGATE_CENTER_ADMIN_TOKEN" \
+  -H 'Idempotency-Key: local-publish-1' \
+  -H 'Content-Type: application/json' \
+  -d "{\"expectedRevision\":$REV,\"changeReason\":\"release demo route\"}"
+
+# 轮询状态：任务 PENDING/PUBLISHING → PUBLISHED；失败看 lastErrorCode，漂移为 CONFLICT
+curl -fsS http://127.0.0.1:8081/api/v1/publication \
+  -H "Authorization: Bearer $ARGUSGATE_CENTER_ADMIN_TOKEN"
+```
+
+回滚到任意历史版本会复制内容创建新版本，并使用同一套修订号与 CAS 流水线：
+
+```bash
+curl -fsS -X POST http://127.0.0.1:8081/api/v1/config-versions/<targetVersionId>/rollback \
+  -H "Authorization: Bearer $ARGUSGATE_CENTER_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"expectedRevision\":$REV,\"changeReason\":\"rollback bad route\"}"
+```
+
+状态为 `PUBLISHED` 只表示 Nacos 已回读确认，不表示网关实例已应用；以网关访问日志的 `configVersion` 和业务请求结果确认应用。外部语义漂移进入 `CONFLICT` 时，中心不提供强制覆盖或重新导入：先从鉴权后的 `/content` 接口取出最近已确认版本，由管理员在 Nacos 控制台恢复该完整内容，再用最新 `stateRevision` 重新发布或回滚。重复发布本身不会绕过漂移保护。
+
+PostgreSQL 数据卷 `postgres-data` 保存版本、审计和发布状态；`docker compose ... down` 保留数据，`down -v` 会一并删除。真实 PostgreSQL 的 `FOR UPDATE`、行锁等待与租约交接必须在独立演练中验证，H2 兼容模式不能替代。
+
+## 4. 启动完整环境
 
 确认 Nacos 配置已发布、`deploy/.env` 已填写后：
 
@@ -50,7 +122,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 docker compose -f deploy/docker-compose.yml ps
 ```
 
-Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gateway 等待 Nacos、Redis 和两个 demo 健康，Prometheus 在 gateway 启动后开始抓取。没有使用固定 `sleep`。镜像构建需要访问 Maven 与 Docker 镜像仓库。
+Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gateway 等待 Nacos、Redis 和两个 demo 健康，中心等待 PostgreSQL 与 Nacos 健康，Prometheus 在 gateway 启动后开始抓取。没有使用固定 `sleep`。镜像构建需要访问 Maven 与 Docker 镜像仓库。
 
 两个现有 demo 容器均设置 `ARGUSGATE_NACOS_ENABLED=true`、`DEMO_DUBBO_ENABLED=true`、`DEMO_DUBBO_PORT=20880`、`DEMO_DUBBO_SERVICE_NAME=demo-dubbo-provider`。demo 通过 `@ArgusGateService` 声明端点，由 `gateway-sdk` 共享一个 Nacos 客户端注册：HTTP 服务 `demo-provider` 使用容器内实际 HTTP 端口 `8082` 和 `scheme=http`；RPC 服务 `demo-dubbo-provider` 使用配置的实际导出端口 `20880` 和 `scheme=dubbo`。RPC 实例地址分别为 `172.28.0.21:20880`、`172.28.0.22:20880`，复用 HTTP 的 group 与权重（默认 `DEFAULT_GROUP`，5:1）。两类实例还固定包含 `argusgate.sdk.version=1`。在控制台确认两个服务各有两个健康实例，再发业务请求。
 
@@ -64,12 +136,13 @@ SDK 按 `service/group` 一次提交同组全部端口，两个不同名服务�
 
 固定版本：
 
-- `gateway-core` / `demo-provider`：本地构建，标签 `0.1.0-SNAPSHOT`；
+- `gateway-core` / `gateway-center` / `demo-provider`：本地构建，标签 `0.1.0-SNAPSHOT`；
 - `nacos/nacos-server:v3.3.0`；
+- `postgres:17.2-alpine`；
 - `redis:8.12.0-alpine`；
 - `prom/prometheus:v3.1.0`。
 
-## 4. 检查入口
+## 5. 检查入口
 
 | 用途 | 地址 |
 |---|---|
@@ -81,6 +154,8 @@ SDK 按 `service/group` 一次提交同组全部端口，两个不同名服务�
 | 配置快照 | `http://127.0.0.1:18081/actuator/configsnapshot` |
 | Prometheus UI | `http://127.0.0.1:9090` |
 | Nacos 控制台 | `http://127.0.0.1:18080` |
+| 配置中心健康 | `http://127.0.0.1:8081/actuator/health/readiness` |
+| 配置中心状态 | `http://127.0.0.1:8081/api/v1/publication`（需要 Bearer 令牌） |
 | demo A / B | `http://127.0.0.1:18082/echo`、`http://127.0.0.1:18083/echo` |
 
 发送演示请求时 Key 从本地环境读取，不写入仓库或聊天记录：
@@ -125,10 +200,10 @@ curl -fsS 'http://127.0.0.1:9090/api/v1/targets?state=active'
 
 指标语义、标签、PromQL 和故障定位路径见 [docs/observability.md](../docs/observability.md)。
 
-## 5. 停止与清理
+## 6. 停止与清理
 
 ```bash
-# 只停止容器，保留 Nacos / Prometheus 数据卷
+# 只停止容器，保留 Nacos / PostgreSQL / Prometheus 数据卷
 docker compose -f deploy/docker-compose.yml down
 
 # 删除本轮容器、网络和数据卷（不可恢复）
@@ -137,9 +212,9 @@ docker compose -f deploy/docker-compose.yml down -v
 
 清理前确认没有与本次演练无关的容器或数据卷被一并删除。日志在容器标准输出中，可用 `docker compose -f deploy/docker-compose.yml logs --tail=200 gateway-core` 查看；日志轮转由 Docker 或宿主机负责，本任务不引入日志采集平台。
 
-## 6. 安全与生产边界
+## 7. 安全与生产边界
 
-- 管理面没有账号体系。容器内绑定 `0.0.0.0` 只是为了让同一 Compose 网络中的 Prometheus 抓取；宿主机仍只发布到 `127.0.0.1`，不得映射到公网，也不得暴露在不可信局域网。
-- 本环境没有 TLS、备份、高可用、访问审计、密钥轮换、资源配额和网络策略。Nacos、Redis、Prometheus 均以单节点运行。
+- 管理面没有账号体系。容器内绑定 `0.0.0.0` 只是为了让同一 Compose 网络中的 Prometheus 抓取；宿主机仍只发布到 `127.0.0.1`，不得映射到公网，也不得暴露在不可信局域网。配置中心的管理 API 使用 Bearer 令牌，但同样只能通过回环地址访问，且没有 TLS、角色体系或令牌轮换。
+- 本环境没有 TLS、备份、高可用、访问审计、密钥轮换、资源配额和网络策略。Nacos、Redis、PostgreSQL、Prometheus 均以单节点运行。PostgreSQL 不向宿主机发布端口。
 - `deploy/.env` 只用于本地，禁止提交。不要执行会回显密钥的 `docker compose config`、`docker inspect` 或 `set -x`。
 - 本地 Compose 不能作为生产部署或安全方案。

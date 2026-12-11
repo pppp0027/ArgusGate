@@ -52,7 +52,7 @@ JWT、请求头路由、Grafana 面板。管理端前端、Kubernetes、WebSocke
 
 任务编号表示当前计划顺序。每个任务开始前，以 `docs/tasks/` 下对应任务文件为唯一实施范围；后续任务可根据前一任务的验收结果拆分或调整。
 
-当前进度：任务 001～008 已完成；任务 009 在 009.1 与 009.1.1 修复 Reference 缓存键、租约生命周期及关闭竞态后，代码与本地集成测试完成，真实 Compose/Nacos/Redis/Dubbo 演练需用户明确批准后执行，目前尚未执行，不能视为真实部署已验证。任务 010 的代码与本地集成测试完成：SDK 支持 HTTP/HTTPS/Dubbo 端点注解、Spring Boot 自动配置、共享客户端的同服务/分组批量注册、fail-fast / best-effort 组级清理，以及在途调用与有序关闭；demo 已移除自有注册实现。SDK 仅注册实例、不发布路由，默认禁用，best-effort 不增加后台重试。任务 010 的真实 Compose/Nacos/Redis/Dubbo 演练也未执行，既有历史演练不覆盖本次迁移；任务 011 起未开始。
+当前进度：任务 001～008 已完成；任务 009 在 009.1 与 009.1.1 修复 Reference 缓存键、租约生命周期及关闭竞态后，代码与本地集成测试完成，真实 Compose/Nacos/Redis/Dubbo 演练需用户明确批准后执行，目前尚未执行，不能视为真实部署已验证。任务 010 的代码与本地集成测试完成：SDK 支持 HTTP/HTTPS/Dubbo 端点注解、Spring Boot 自动配置、共享客户端的同服务/分组批量注册、fail-fast / best-effort 组级清理，以及在途调用与有序关闭；demo 已移除自有注册实现。SDK 仅注册实例、不发布路由，默认禁用，best-effort 不增加后台重试。任务 010 的真实 Compose/Nacos/Redis/Dubbo 演练也未执行，既有历史演练不覆盖本次迁移。任务 011 的配置中心代码与本地集成测试完成：中心具备严格共享编解码与整份校验、PostgreSQL 版本/审计/幂等/Outbox、期望修订号并发控制、单目标执行位置与租约凭证、Nacos 原文 MD5 CAS、漂移冲突保护、导入、回滚与管理 API。真实 Compose / PostgreSQL / Nacos 发布演练未执行，真实 PostgreSQL 行锁与租约交接仍需独立演练，不能由 H2 或假客户端测试推导；任务 012 尚未开始。
 
 ## 每个需求做深的标准
 
