@@ -80,6 +80,21 @@ class ResilientUpstreamExecutorTest {
         assertThat(f.delays.waits).containsExactly(Duration.ofMillis(10), Duration.ofMillis(20));
     }
 
+    @Test
+    void httpAttemptTimeoutIsCappedByRemainingBudget() {
+        Fixture f = new Fixture("http://localhost:8082", new ResiliencePolicy(Duration.ofSeconds(2),
+                new RetryPolicy(2, Duration.ZERO, Duration.ZERO), null));
+        f.answerNanos.set(Duration.ofSeconds(3).toNanos());
+        f.responses.add(completed(503));
+        f.responses.add(completed(200));
+        RequestContext context = f.context("GET");
+        var result = f.executor.execute(context);
+        f.delays.next();
+        assertThat(result.join().status()).isEqualTo(200);
+        // Budget is two attempts of 2 s; the first consumed 3 s, so attempt two is capped at 1 s.
+        assertThat(f.timeouts).containsExactly(Duration.ofSeconds(2), Duration.ofSeconds(1));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"POST", "PUT", "PATCH", "DELETE", "TRACE"})
     void unsafeMethodsNeverRetryEvenWithIdempotencyKey(String method) {
@@ -466,6 +481,7 @@ class ResilientUpstreamExecutorTest {
         final Deque<CompletableFuture<GatewayResponse>> responses = new ArrayDeque<>();
         final List<Duration> timeouts = new ArrayList<>();
         final List<URI> targets = new ArrayList<>();
+        final AtomicLong answerNanos = new AtomicLong();
         final ManualDelays delays = new ManualDelays(nanos);
         final GatewayErrors errors = new GatewayErrors(new ObjectMapper());
         final GatewayConfigStore store;
@@ -478,6 +494,7 @@ class ResilientUpstreamExecutorTest {
             HttpUpstreamInvoker invoker = mock(HttpUpstreamInvoker.class);
             when(invoker.invoke(any(), any(), nullable(com.pppp.argusgate.model.auth.ApiKeyIdentity.class), any(), any()))
                     .thenAnswer(call -> {
+                        nanos.addAndGet(answerNanos.get());
                         targets.add(call.getArgument(3));
                         timeouts.add(call.getArgument(4));
                         return responses.removeFirst();

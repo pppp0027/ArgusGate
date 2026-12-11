@@ -334,7 +334,7 @@ Liveness 只反映进程阶段，依赖故障不触发重启。Readiness 要求�
 
 `Route` 的目标新增 `UpstreamTarget.Dubbo`：配置中的服务、接口、方法、参数类型、group、version 与幂等声明组成允许调用的契约。客户端只能提供值，不能指定接口或方法；`gateway-model` 不依赖 Dubbo。已有静态 HTTP 与 `lb://` 目标保持兼容。实例的 `scheme` 扩展接受 `dubbo`，旧实例缺省仍为 HTTP，普通选择与恢复探测都先按协议过滤。
 
-请求继续执行 `AccessLog → Route → ApiKey → RateLimit → Terminal`。终端调用 `UpstreamInvoker.prepare` 完成参数校验，然后熔断准入和实例选择；参数错误在取得熔断许可或选择实例之前返回。`ResilientUpstreamExecutor` 只编排调用计划、预算、重试和结算；适配器负责参数、协议上下文和安全故障映射。执行接纳与实际开始 RPC 分开，线程池拒绝及排队取消不会增加 attempts、最后实例或 retry。业务异常和部署签名错误属于下游失败，但不可重试；Dubbo 重试还要求配置显式 `idempotent=true` 及 HTTP 安全方法。
+请求继续执行 `AccessLog → Route → ApiKey → RateLimit → Terminal`。终端调用 `UpstreamInvoker.prepare` 完成参数校验，然后熔断准入和实例选择；参数错误在取得熔断许可或选择实例之前返回。`ResilientUpstreamExecutor` 只编排调用计划、预算、重试和结算；适配器负责参数、协议上下文和安全故障映射。每次尝试同时携带固定单次尝试超时与本次剩余总预算：HTTP 上游超时和 Dubbo 线程池任务截止时间取两者较小值，Dubbo Reference 缓存键与 `ReferenceConfig.timeout` 只使用固定单次尝试超时，因此排队和重试导致的预算变化不会反复重建 Reference；固定超时转毫秒时向上取整、至少 1ms、超出 int 范围封顶，同一超时始终得到同一键。执行接纳与实际开始 RPC 分开，线程池拒绝及排队取消不会增加 attempts、最后实例或 retry。业务异常和部署签名错误属于下游失败，但不可重试；Dubbo 重试还要求配置显式 `idempotent=true` 及 HTTP 安全方法。
 
 Dubbo 版本固定为 `3.3.7`，通过核心 API 程序化构造 Reference/Service，没有引入 Starter 自动配置。Java 17、Boot 3.5.16、Nacos Client 3.3.0 的依赖树已核对，统一解析 Netty 4.1.135.Final、Jackson 2.21.4、Spring 6.2.19 与 SLF4J 2.0.18。Provider 由现有 Nacos 命名服务独立注册；网关自己选择实例，再创建直连泛化 Reference。Dubbo 注册中心订阅关闭，Cluster 固定 `failfast`、`retries=0`，避免两套负载均衡、重试和实例健康。后续切换到 Dubbo 原生发现，必须先重新定义目录与容错边界。
 
@@ -342,8 +342,8 @@ Dubbo 版本固定为 `3.3.7`，通过核心 API 程序化构造 Reference/Servi
 
 - `DubboArgumentConverter` 负责类型和结构校验、数值范围与参数副本；不加载业务类。
 - `DubboCallExecutor` 拥有有界池、排队和在途任务，负责拒绝、截止时间、取消桥接与有界关闭。排队、Reference 获取、同步 `$invoke` 和有界 JSON 序列化都受外层时限控制。
-- `DubboReferenceCache` 拥有单飞创建、有界复用、锁内摘除/锁外关闭的淘汰和客户端模型关闭。`closing` 计数与缓存条目共同维持上限，替代条目必须等被淘汰 Reference 关闭后才创建；退役清理同样在缓存锁外销毁。创建失败不缓存；关闭或退休后不能重新发布已失效引用。
-- `DubboReferenceLifecycle` 拥有配置/目录派生的合法目标视图、订阅句柄及后台失效清理。配置变化使用现有 `onPublish`；目录变化使用专用多订阅失效通知，不占用指标 observer。注册先于初始唤醒，通知与初始唤醒均重读权威状态；回调在目录锁外执行，异常逐个隔离，注销幂等，在途回调允许完成但关闭标志禁止再派发。清理不能阻塞配置发布或 Nacos 控制线程。
+- `DubboReferenceCache` 拥有条目状态、单飞创建、租约计数、退役标记、LRU 淘汰、容量上限和物理关闭线性化。调用方只能通过 `acquire(key, snapshotVersion)` 取得可关闭租约；等待者加入创建时先计入引用计数，物理关闭只在锁外执行且每个代次只发生一次。配置退役按失效配置版本设置截止：更早快照的在途请求仍可取得租约，新快照请求被拒绝；实例消失不改变配置版本，已经选出的目标对该次尝试是权威的，缓存不得再用当前目录拒绝。退役或淘汰条目在最后一个租约释放后关闭；正在关闭的旧代次与退役等待租约的条目都计入容量上限。创建失败不缓存结果，缓存关闭后不再创建 Reference。
+- `DubboReferenceLifecycle` 拥有当前配置/目录有效性判断、订阅句柄及后台退役唤醒。配置变化使用现有 `onPublish`；目录变化使用专用多订阅失效通知，不占用指标 observer。发布与回调线程只唤醒 worker，不等待 Reference 创建或关闭；worker 逐条读取当前有效性并标记退役或恢复，恢复有效且尚未开始关闭的条目可重新复用。`GatewayConfigStore` 不新增 Dubbo 缓存、租约或关闭职责。
 
 可信 Dubbo attachments 仅包含 traceId、认证成功的 apiKeyId 与 owner，每次 worker 调用在 `finally` 中清理上下文。公开路由不设置身份。网关只输出安全错误类别，不透传业务异常消息或堆栈。响应使用 1 MiB 有界序列化，超限或序列化失败返回 502 且不记下游失败；Provider 已返回后序列化超过尝试时限，同样按网关侧超时处理。
 

@@ -109,7 +109,7 @@ class DubboGovernanceTest {
         List<String> selected = new ArrayList<>();
         UpstreamInvoker transport = context -> new UpstreamInvoker.PreparedCall() {
             @Override public boolean retryAllowed() { return idempotent; }
-            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget target, Duration timeout,
+            @Override public CompletableFuture<GatewayResponse> invoke(ResolvedTarget target, AttemptTiming timing,
                                                                         BooleanSupplier started) {
                 assertThat(started.getAsBoolean()).isTrue();
                 selected.add(target.instance().instanceId());
