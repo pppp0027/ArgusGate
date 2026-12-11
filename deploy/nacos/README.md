@@ -2,7 +2,7 @@
 
 本目录保留任务 005 的 Nacos 操作步骤与历史演练记录；当前网关已支持任务 007 的路由超时、有限重试、熔断及实例被动健康，新的故障演练入口为 [docs/fault-drills.md](../../docs/fault-drills.md)。Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
 
-任务 009 已在本目录主示例加入四条 Dubbo 路由；以下新步骤仅为操作说明，新增 Dubbo 的真实 Compose/Nacos 发布、实例注册与故障演练尚未执行，需用户当次明确批准。第 9 节仍是任务 005 的历史记录，不涵盖 Dubbo。
+任务 009 已在本目录主示例加入四条 Dubbo 路由；以下新步骤仅为操作说明，新增 Dubbo 的真实 Compose/Nacos 发布、实例注册与故障演练尚未执行，需用户当次明确批准。任务 010 已将 demo 注册迁移到 `gateway-sdk`，代码与本地集成测试完成，本次真实 Compose/Nacos/Redis/Dubbo 演练也未执行。第 9 节仍是任务 005 的历史记录，不涵盖 Dubbo 或 SDK 自动注册迁移。
 
 Nacos 只能运行在可信内网。本 Compose 仅供本机开发，缺少生产所需的 TLS、集群、外部存储和安全运维配置，不可直接用于生产。不要打印 `docker compose config`、容器环境或客户端 Properties，它们可能包含凭据；不要开启 shell 的 `set -x`。以下步骤是操作说明，**不是已执行的验收结果**。
 
@@ -65,9 +65,12 @@ PY
 
 ## 3. 启动网关和两个 demo 实例
 
+注册 IP 必须由部署环境明确提供。以下两个进程与网关运行在同一主机，因此显式使用回环地址；跨主机部署必须改为网关可达的真实 IP。SDK 不自动猜测地址，也不发布路由，步骤 2 的网关配置仍需单独发布。
+
 先打包：
 
 ```bash
+export DEMO_NACOS_IP=127.0.0.1
 mvn -pl demo-provider -am package -DskipTests
 mvn -pl gateway-core -am package -DskipTests
 
@@ -84,30 +87,35 @@ java -jar gateway-core/target/gateway-core-0.1.0-SNAPSHOT.jar \
 ARGUSGATE_GATEWAY_PID=$!
 ```
 
-等待两个 demo 的注册成功日志及网关监听成功日志，在控制台服务管理中确认 `DEFAULT_GROUP@@demo-provider` 有 `127.0.0.1:8082`、`127.0.0.1:8083` 两个健康、启用的临时实例，权重分别为 `5`、`1`，元数据只有 `scheme=http`。demo 注册失败采用 fail-fast：启动失败并清理已取得的 NamingService；关闭时先主动注销，再调用 SDK `shutDown()`。SDK 注册 RPC 的异常不附带原文或凭据进入应用错误日志。
+等待每个 demo 的 `ArgusGate SDK registered` 安全日志及网关监听成功日志，在控制台服务管理中确认 `DEFAULT_GROUP@@demo-provider` 有 `127.0.0.1:8082`、`127.0.0.1:8083` 两个健康、启用的临时实例，权重分别为 `5`、`1`，元数据含 `scheme=http` 与 `argusgate.sdk.version=1`。demo 不再自行创建 NamingService，HTTP 与 RPC 由同一个 SDK 客户端在主应用 Ready 后注册。注册异常使用固定安全错误，不附带外部异常文本、cause、堆栈或凭据。
 
-同时确认 `DEFAULT_GROUP@@demo-dubbo-provider` 有 `127.0.0.1:20880`、`127.0.0.1:20881` 两个健康临时实例，元数据 `scheme=dubbo`，权重同样为 5、1。本机两个进程共用网络命名空间，因此 RPC 端口必须不同；完整 Compose 复用现有两个 demo 容器，它们各自可用容器内 `20880`，且不发布 RPC 宿主机端口。HTTP `DEMO_NACOS_PORT` 仍只校验 HTTP 监听端口，RPC 注册一律读取实际导出端口，不借用 HTTP 端口字段。启用 Dubbo 后必须先导出、再完成普通 NamingService 注册，应用才能完成启动；失败会注销可能已注册实例、unexport 并关闭客户端。关闭时顺序同样为注销、unexport、客户端 shutdown。
+同时确认 `DEFAULT_GROUP@@demo-dubbo-provider` 有 `127.0.0.1:20880`、`127.0.0.1:20881` 两个健康临时实例，元数据含 `scheme=dubbo` 与 `argusgate.sdk.version=1`，权重同样为 5、1。本机两个进程共用网络命名空间，因此 RPC 端口必须不同；完整 Compose 复用现有两个 demo 容器，它们各自可用容器内 `20880`，且不发布 RPC 宿主机端口。HTTP `DEMO_NACOS_PORT` 仍只断言 HTTP 实际监听端口；RPC 注解与导出共同使用 `argusgate.demo.dubbo.port`，必须为预先配置的实际端口 `1..65535`，SDK 不支持随机端口导出后回填。开启 Dubbo 时要求 SDK enabled，导出失败不会发起注册。
+
+同一个 `service/group` 的全部端点通过 Nacos `batchRegisterInstance` 一次提交，两个不同名服务形成两组。默认 `fail-fast=true`：失败整组先尽力清理，成功组逆序回滚，最后关闭客户端并使启动失败；应用失败关闭时取消 Dubbo 导出。显式设置 `argusgate.sdk.fail-fast=false` 时，成功组保留、失败整组清理后继续，不增加 SDK 后台重试；此时应用健康不代表网关已有实例，应分别检查日志和服务目录。失败响应可能丢失，注销与关闭也可能失败，不能声称远端立即零残留，临时实例可能依赖会话终止或心跳过期移除。
+
+正常关闭按成功组逆序注销，组内端点也逆序，再关闭共享客户端，之后才取消 Dubbo 导出并停止 Web Server。严格顺序以 SDK 在 Spring `spring.lifecycle.timeout-per-shutdown-phase` 内完成清理为前提；在途操作未返回时不提前报告停止完成，阶段超时后 Spring 可能继续其它生命周期。SDK 不增加专用超时或重试配置。
 
 ### demo 启动参数
 
 | 配置 | 环境变量 | 默认值 / 约束 |
 |---|---|---|
-| `argusgate.nacos.enabled` | `ARGUSGATE_NACOS_ENABLED` | `false`；禁用时不创建客户端或注册组件 |
-| `argusgate.nacos.server-addr` | `NACOS_SERVER_ADDR` | `127.0.0.1:8848`；一个或逗号分隔的 `host:port`，支持方括号 IPv6 |
-| `argusgate.nacos.namespace` | `NACOS_NAMESPACE` | `public`；非空 namespace ID |
-| `argusgate.nacos.username` | `NACOS_USERNAME` | 无默认凭据；启用时必填 |
-| `argusgate.nacos.password` | `NACOS_PASSWORD` | 无默认凭据；启用时必填，错误不回显值 |
-| `argusgate.nacos.registration.service-name` | `DEMO_NACOS_SERVICE_NAME` | `demo-provider`；字母、数字、点、下划线、连字符 |
-| `argusgate.nacos.registration.group` | `DEMO_NACOS_GROUP` | `DEFAULT_GROUP`；非空、最多 128 个字母、数字、点、下划线或连字符；启用注册时必须与网关 `argusgate.nacos.discovery.group` 相同 |
-| `argusgate.nacos.registration.ip` | `DEMO_NACOS_IP` | `127.0.0.1`；可被网关访问的 IPv4/IPv6 字面量，不解析域名 |
-| `argusgate.nacos.registration.port` | `DEMO_NACOS_PORT` | 不设置时读取 WebServerInitializedEvent 的实际端口；设置则必须在 1～65535 且与实际监听端口相同 |
-| `argusgate.nacos.registration.weight` | `DEMO_NACOS_WEIGHT` | `1.0`；有限正数，拒绝 0、负数、NaN 和无穷大 |
-| `server.port` | `SERVER_PORT` | `8082`；可设 `0` 由操作系统分配，注册仍使用事件中的实际端口 |
-| `argusgate.demo.dubbo.enabled` | `DEMO_DUBBO_ENABLED` | `false`；开启时要求 Nacos enabled，默认本地旧 HTTP 行为不变 |
-| `argusgate.demo.dubbo.port` | `DEMO_DUBBO_PORT` | `20880`；0～65535，`0` 使用 OS 临时可用端口再 export，注册使用实际 export 结果 |
+| `argusgate.sdk.enabled` | `ARGUSGATE_NACOS_ENABLED` | `false`；禁用时不扫描、不创建注册器或客户端，本地 HTTP 行为不变 |
+| `argusgate.sdk.fail-fast` | 可用标准 Spring 属性覆盖 | `true`；false 保留成功组、清理失败整组，不新增后台重试 |
+| `argusgate.sdk.nacos.server-addr` | `NACOS_SERVER_ADDR` | `127.0.0.1:8848`；一个或逗号分隔的 `host:port`，支持方括号 IPv6 |
+| `argusgate.sdk.nacos.namespace` | `NACOS_NAMESPACE` | `public`；非空 namespace ID |
+| `argusgate.sdk.nacos.username` | `NACOS_USERNAME` | 无默认凭据；启用时必填 |
+| `argusgate.sdk.nacos.password` | `NACOS_PASSWORD` | 无默认凭据；启用时必填，错误不回显值 |
+| `argusgate.demo.http.service-name` | `DEMO_NACOS_SERVICE_NAME` | `demo-provider`；字母、数字、点、下划线、连字符 |
+| `argusgate.sdk.registration.group` | `DEMO_NACOS_GROUP` | `DEFAULT_GROUP`；非空、最多 128 个字母、数字、点、下划线或连字符；必须与网关 `argusgate.nacos.discovery.group` 相同 |
+| `argusgate.sdk.registration.ip` | `DEMO_NACOS_IP` | demo 本地映射默认 `127.0.0.1`；SDK 自身无默认 IP，部署时须显式提供可达 IPv4/IPv6 字面量 |
+| `argusgate.demo.http.port` | `DEMO_NACOS_PORT` | 空时使用主 Web Server 实际端口；显式声明必须为 1～65535 且与实际端口相同 |
+| `argusgate.sdk.registration.weight` | `DEMO_NACOS_WEIGHT` | `1.0`；HTTP/RPC 共用有限正数权重 |
+| `server.port` | `SERVER_PORT` | `8082`；可设 `0` 由操作系统分配，HTTP 注册仍用实际端口 |
+| `argusgate.demo.dubbo.enabled` | `DEMO_DUBBO_ENABLED` | `false`；开启时要求 SDK enabled |
+| `argusgate.demo.dubbo.port` | `DEMO_DUBBO_PORT` | `20880`；仅 1～65535，不支持随机端口回填 |
 | `argusgate.demo.dubbo.service-name` | `DEMO_DUBBO_SERVICE_NAME` | `demo-dubbo-provider`；安全服务名且不得等于 HTTP 服务名 |
 
-注册 group 默认为 `DEFAULT_GROUP`，可通过 `DEMO_NACOS_GROUP` 修改，注册与注销使用同一配置分组。启用注册时，demo 的 `DEMO_NACOS_GROUP` 必须与网关 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关看不到实例并返回 503。分组在创建 Nacos 客户端前校验：非空、最多 128 个字母、数字、点、下划线或连字符。HTTP 与 Dubbo 各持有独立普通 NamingService，复用同一客户端 Factory 和 Nacos 地址/凭据配置。Dubbo 使用固定 3.3.7 核心 API、`dubbo` 协议和程序化 `ServiceConfig`，没有 starter 或 Dubbo 注册中心；此例不新增 SDK 能力，不实现 SDK 注解扫描、生产自动注册或额外重试。显式注册端口不是端口映射功能；当网关与 demo 不在同一主机时，必须配置真实可达 IP，不能继续注册回环地址。此例两个 demo 均运行在本机，Nacos 容器里的回环地址不会成为它们的监听地址。
+注册 group 默认为 `DEFAULT_GROUP`，可通过 `DEMO_NACOS_GROUP` 修改，注册与注销使用同一配置分组。启用注册时，demo 的 `DEMO_NACOS_GROUP` 必须与网关 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关看不到实例并返回 503。分组在创建客户端前校验。以上是新的生效 Spring 属性映射，旧环境变量名保持兼容，旧 demo 的 `argusgate.nacos.registration.*` 不再生效。HTTP 与 Dubbo 的 `@ArgusGateService` 读取与绑定/导出相同的生效属性，SDK 自动配置完成扫描、校验与共享客户端注册；注解字段、元数据限制和重复端点冲突规则见 [配置参考](../../docs/config-reference.md#argusgatesdk下游自动注册)。Dubbo 使用固定 3.3.7 核心 API、`dubbo` 协议和程序化 `ServiceConfig`，没有 starter 或 Dubbo 注册中心；只有 Dubbo 端点的下游接入 SDK 时无需 Web 依赖。显式注册端口不是端口映射功能，跨主机须配置可达 IP。demo 保留启动前禁用 Nacos 默认文件日志与控制台敏感值替换；不要分享外部客户端原始日志或凭据。
 
 ## 4. 收集安全的请求与分布证据
 
@@ -209,7 +217,7 @@ docker compose -f deploy/nacos/docker-compose.yml start nacos
 docker compose -f deploy/nacos/docker-compose.yml stop nacos
 unset NACOS_PASSWORD NACOS_USERNAME ARGUSGATE_LOCAL_KEY
 unset NACOS_AUTH_TOKEN NACOS_AUTH_IDENTITY_KEY NACOS_AUTH_IDENTITY_VALUE
-unset ARGUSGATE_NACOS_ENABLED NACOS_SERVER_ADDR NACOS_NAMESPACE
+unset ARGUSGATE_NACOS_ENABLED NACOS_SERVER_ADDR NACOS_NAMESPACE DEMO_NACOS_IP
 ```
 
 查看并筛选临时目录中的证据后自行清理本次 `$ARGUSGATE_NACOS_WORK`，不将真实凭据、哈希或完整配置纳入 Git。

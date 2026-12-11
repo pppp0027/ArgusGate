@@ -13,19 +13,22 @@ server:
 
 argusgate:
   demo:
+    http:
+      service-name: ${DEMO_NACOS_SERVICE_NAME:demo-provider}
+      port: ${DEMO_NACOS_PORT:}
     dubbo:
       enabled: ${DEMO_DUBBO_ENABLED:false}
       port: ${DEMO_DUBBO_PORT:20880}
       service-name: ${DEMO_DUBBO_SERVICE_NAME:demo-dubbo-provider}
-  nacos:
+  sdk:
     enabled: ${ARGUSGATE_NACOS_ENABLED:false}
-    server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
-    namespace: ${NACOS_NAMESPACE:public}
-    username: ${NACOS_USERNAME:}
-    password: ${NACOS_PASSWORD:}
+    fail-fast: true
+    nacos:
+      server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+      namespace: ${NACOS_NAMESPACE:public}
+      username: ${NACOS_USERNAME:}
+      password: ${NACOS_PASSWORD:}
     registration:
-      service-name: ${DEMO_NACOS_SERVICE_NAME:demo-provider}
       group: ${DEMO_NACOS_GROUP:DEFAULT_GROUP}
       ip: ${DEMO_NACOS_IP:127.0.0.1}
-      port: ${DEMO_NACOS_PORT:}
       weight: ${DEMO_NACOS_WEIGHT:1.0}

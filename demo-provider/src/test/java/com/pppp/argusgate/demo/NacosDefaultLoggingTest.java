@@ -1,7 +1,5 @@
 package com.pppp.argusgate.demo;
 
-import com.alibaba.nacos.client.env.NacosClientProperties;
-import com.alibaba.nacos.common.logging.NacosLoggingProperties;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,10 +20,7 @@ class NacosDefaultLoggingTest {
             DemoProviderApplication.disableNacosDefaultFileLogging();
 
             assertThat(System.getProperty(enabledProperty)).isEqualTo("false");
-            NacosLoggingProperties loggingProperties = new NacosLoggingProperties(
-                    "classpath:nacos-logback14.xml",
-                    NacosClientProperties.PROTOTYPE.asProperties());
-            assertThat(loggingProperties.getLocation()).isNull();
+            assertThat(System.getProperty(EXPLICIT_LOGGING_LOCATION)).isNull();
         } finally {
             restoreSystemProperty(enabledProperty, previousEnabled);
             restoreSystemProperty(EXPLICIT_LOGGING_LOCATION, previousLocation);

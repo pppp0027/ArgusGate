@@ -119,6 +119,60 @@ class DeploymentFilesTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void sdkMigrationKeepsExistingDemoEnvironmentMappingsAndWeights() throws Exception {
+        Map<String, Object> application = yaml(ROOT.resolve("demo-provider/src/main/resources/application.yml"));
+        Map<String, Object> argusgate = (Map<String, Object>) application.get("argusgate");
+        Map<String, Object> sdk = (Map<String, Object>) argusgate.get("sdk");
+        assertThat(sdk).containsEntry("enabled", "${ARGUSGATE_NACOS_ENABLED:false}")
+                .containsEntry("fail-fast", true);
+        assertThat((Map<String, Object>) sdk.get("nacos"))
+                .containsEntry("server-addr", "${NACOS_SERVER_ADDR:127.0.0.1:8848}")
+                .containsEntry("namespace", "${NACOS_NAMESPACE:public}")
+                .containsEntry("username", "${NACOS_USERNAME:}")
+                .containsEntry("password", "${NACOS_PASSWORD:}");
+        assertThat((Map<String, Object>) sdk.get("registration"))
+                .containsEntry("group", "${DEMO_NACOS_GROUP:DEFAULT_GROUP}")
+                .containsEntry("ip", "${DEMO_NACOS_IP:127.0.0.1}")
+                .containsEntry("weight", "${DEMO_NACOS_WEIGHT:1.0}");
+        Map<String, Object> demo = (Map<String, Object>) argusgate.get("demo");
+        assertThat((Map<String, Object>) demo.get("http"))
+                .containsEntry("service-name", "${DEMO_NACOS_SERVICE_NAME:demo-provider}")
+                .containsEntry("port", "${DEMO_NACOS_PORT:}");
+        assertThat((Map<String, Object>) demo.get("dubbo"))
+                .containsEntry("enabled", "${DEMO_DUBBO_ENABLED:false}")
+                .containsEntry("service-name", "${DEMO_DUBBO_SERVICE_NAME:demo-dubbo-provider}")
+                .containsEntry("port", "${DEMO_DUBBO_PORT:20880}");
+        assertThat(argusgate).doesNotContainKey("nacos");
+
+        Map<String, Object> compose = yaml(ROOT.resolve("deploy/docker-compose.yml"));
+        Map<String, Map<String, Object>> services = (Map<String, Map<String, Object>>) compose.get("services");
+        assertThat((Map<String, String>) services.get("demo-provider-a").get("environment"))
+                .containsEntry("DEMO_NACOS_WEIGHT", "5.0");
+        assertThat((Map<String, String>) services.get("demo-provider-b").get("environment"))
+                .containsEntry("DEMO_NACOS_WEIGHT", "1.0");
+    }
+
+    @Test
+    void sdkOwnsNacosAdapterAndDemoProductionSourcesDoNotReferenceNacosTypes() throws Exception {
+        String sdk = Files.readString(ROOT.resolve("gateway-sdk/pom.xml"));
+        assertThat(sdk).contains("<artifactId>nacos-client</artifactId>", "<version>3.3.0</version>")
+                .doesNotContain("<artifactId>gateway-core</artifactId>", "<artifactId>gateway-center</artifactId>",
+                        "<artifactId>gateway-model</artifactId>", "<artifactId>dubbo</artifactId>",
+                        "<groupId>io.netty</groupId>", "<groupId>org.springframework.cloud</groupId>",
+                        "<artifactId>spring-boot-starter-web</artifactId>");
+        String demo = Files.readString(ROOT.resolve("demo-provider/pom.xml"));
+        assertThat(demo).contains("<artifactId>gateway-sdk</artifactId>")
+                .doesNotContain("<artifactId>nacos-client</artifactId>");
+        try (var sources = Files.walk(ROOT.resolve("demo-provider/src/main/java"))) {
+            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
+                assertThat(Files.readString(source)).as("%s has no Nacos SDK types", source)
+                        .doesNotContain("com.alibaba.nacos");
+            }
+        }
+    }
+
+    @Test
     void nacosExampleAllowsOnlyTheFourConfiguredDemoRpcMethodsAndKeepsKeyUnusable() throws Exception {
         JsonNode config = new ObjectMapper().readTree(ROOT.resolve("deploy/nacos/argusgate-gateway.json").toFile());
         assertThat(config.path("schemaVersion").intValue()).isEqualTo(1);

@@ -1,6 +1,15 @@
 package com.pppp.argusgate.demo.dubbo;
 
+import com.pppp.argusgate.sdk.annotation.ArgusGateProtocol;
+import com.pppp.argusgate.sdk.annotation.ArgusGateService;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
+
 /** Supplies deterministic demo results and explicit failure/delay probes. */
+@ArgusGateService(service = "${argusgate.demo.dubbo.service-name:demo-dubbo-provider}",
+        protocol = ArgusGateProtocol.DUBBO, port = "${argusgate.demo.dubbo.port:20880}")
+@Component
+@ConditionalOnProperty(prefix = "argusgate.demo.dubbo", name = "enabled", havingValue = "true")
 public final class DemoEchoServiceImpl implements DemoEchoService {
 
     @Override

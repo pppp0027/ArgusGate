@@ -1,6 +1,6 @@
 package com.pppp.argusgate.demo.dubbo;
 
-import com.pppp.argusgate.demo.registry.DemoNacosProperties;
+import com.pppp.argusgate.sdk.config.ArgusGateSdkProperties;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** Holds and validates only the demo Dubbo export settings. */
@@ -11,18 +11,17 @@ public class DemoDubboProperties {
     private int port = 20880;
     private String serviceName = "demo-dubbo-provider";
 
-    void validate(DemoNacosProperties nacos) {
-        if (!nacos.isEnabled()) {
-            throw new IllegalArgumentException("argusgate.demo.dubbo requires argusgate.nacos.enabled=true");
+    void validate(ArgusGateSdkProperties sdk, String httpServiceName) {
+        if (!sdk.isEnabled()) {
+            throw new IllegalArgumentException("argusgate.demo.dubbo requires argusgate.sdk.enabled=true");
         }
-        nacos.validate();
-        if (port < 0 || port > 65535) {
-            throw new IllegalArgumentException("argusgate.demo.dubbo.port must be between 0 and 65535");
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("argusgate.demo.dubbo.port must be between 1 and 65535");
         }
         if (serviceName == null || !serviceName.matches("[A-Za-z0-9._-]+")) {
             throw new IllegalArgumentException("argusgate.demo.dubbo.service-name must contain safe service name characters");
         }
-        if (serviceName.equals(nacos.getRegistration().getServiceName())) {
+        if (serviceName.equals(httpServiceName)) {
             throw new IllegalArgumentException("argusgate.demo.dubbo.service-name must differ from the HTTP service name");
         }
     }
