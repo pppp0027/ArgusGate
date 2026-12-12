@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Predicate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -75,8 +76,24 @@ public final class ServiceDirectory {
     }
 
     private static final Comparator<UpstreamInstance> ORDER = Comparator.comparing(UpstreamInstance::instanceId)
+            .thenComparingInt(ServiceDirectory::versionRank)
+            .thenComparing(UpstreamInstance::serviceVersion,
+                    Comparator.nullsFirst(Comparator.<String>naturalOrder()))
             .thenComparing(UpstreamInstance::host).thenComparingInt(UpstreamInstance::port)
             .thenComparing(UpstreamInstance::scheme).thenComparingDouble(UpstreamInstance::weight);
+
+    private static int versionRank(UpstreamInstance instance) {
+        return switch (instance.versionStatus()) {
+            case VALID -> 0;
+            case ABSENT -> 1;
+            case INVALID -> 2;
+        };
+    }
+
+    private static boolean sameVersion(UpstreamInstance left, UpstreamInstance right) {
+        return left.versionStatus() == right.versionStatus()
+                && Objects.equals(left.serviceVersion(), right.serviceVersion());
+    }
     private final ConcurrentHashMap<String, Entry> services = new ConcurrentHashMap<>();
     private final InstanceHealthSettings healthSettings;
     private final Clock clock;
@@ -193,11 +210,20 @@ public final class ServiceDirectory {
     }
 
     public Optional<InstanceSelection> selectForAttempt(String service, Set<String> excludedInstanceIds,
-            Instant now, boolean allowProbe, java.util.function.Predicate<UpstreamInstance> protocol) {
+            Instant now, boolean allowProbe, Predicate<UpstreamInstance> protocol) {
+        return selectForAttempt(service, excludedInstanceIds, now, allowProbe, protocol, null, null);
+    }
+
+    /** Check the preferred and optional fallback pools against one directory generation. */
+    public Optional<InstanceSelection> selectForAttempt(String service, Set<String> excludedInstanceIds,
+            Instant now, boolean allowProbe, Predicate<UpstreamInstance> protocol,
+            String preferredVersion, String fallbackVersion) {
         Entry entry = services.get(service);
-        return entry == null ? Optional.empty()
-                : entry.selectForAttempt(excludedInstanceIds == null ? Set.of() : excludedInstanceIds,
-                        now, allowProbe, protocol);
+        if (entry == null) {
+            return Optional.empty();
+        }
+        return entry.selectForAttempt(excludedInstanceIds == null ? Set.of() : excludedInstanceIds,
+                now, allowProbe, protocol, preferredVersion, fallbackVersion);
     }
 
     public void recordAttempt(InstanceSelection selection, AttemptOutcome outcome) {
@@ -272,6 +298,17 @@ public final class ServiceDirectory {
         }
 
         private synchronized void replace(List<UpstreamInstance> latest) {
+            Map<String, UpstreamInstance> previousById = new HashMap<>();
+            for (UpstreamInstance instance : instances) {
+                previousById.put(instance.instanceId(), instance);
+            }
+            for (UpstreamInstance instance : latest) {
+                UpstreamInstance previous = previousById.get(instance.instanceId());
+                if (previous != null && (!sameVersion(previous, instance)
+                        || "dubbo".equals(previous.scheme()) != "dubbo".equals(instance.scheme()))) {
+                    selector.reset(instance.instanceId());
+                }
+            }
             Map<InstanceKey, InstanceHealthState> next = new HashMap<>();
             for (UpstreamInstance instance : latest) {
                 InstanceKey key = InstanceKey.of(instance);
@@ -327,23 +364,29 @@ public final class ServiceDirectory {
         }
 
         private synchronized Optional<InstanceSelection> selectForAttempt(Set<String> excluded, Instant now,
-                boolean allowProbe, java.util.function.Predicate<UpstreamInstance> protocol) {
-            InstanceSelection probe = allowProbe ? selectProbe(excluded, now, protocol) : null;
+                boolean allowProbe, Predicate<UpstreamInstance> protocol,
+                String preferredVersion, String fallbackVersion) {
+            var selected = selectPool(excluded, now, allowProbe, protocol, preferredVersion);
+            return selected.isPresent() || fallbackVersion == null ? selected
+                    : selectPool(excluded, now, allowProbe, protocol, fallbackVersion);
+        }
+
+        private Optional<InstanceSelection> selectPool(Set<String> excluded, Instant now,
+                boolean allowProbe, Predicate<UpstreamInstance> protocol, String version) {
+            var pool = version == null ? protocol : protocol.and(instance -> instance.hasServiceVersion(version));
+            InstanceSelection probe = allowProbe ? selectProbe(excluded, now, pool) : null;
             if (probe != null) {
                 return Optional.of(probe);
             }
-            Optional<UpstreamInstance> selected = selector.select(instance -> {
-                if (excluded.contains(instance.instanceId()) || !protocol.test(instance)) {
-                    return false;
-                }
-                InstanceHealthState state = health.get(InstanceKey.of(instance));
-                return state == null || state.ejectedUntil() == null;
-            });
+            var eligible = pool.and(instance -> !excluded.contains(instance.instanceId())
+                    && health.get(InstanceKey.of(instance)).ejectedUntil() == null);
+            Optional<UpstreamInstance> selected = version == null
+                    ? selector.select(eligible) : selector.selectVersioned(eligible);
             return selected.map(instance -> health.get(InstanceKey.of(instance)).select(instance));
         }
 
         private InstanceSelection selectProbe(Set<String> excluded, Instant now,
-                                              java.util.function.Predicate<UpstreamInstance> protocol) {
+                                              Predicate<UpstreamInstance> protocol) {
             UpstreamInstance chosen = null;
             InstanceHealthState chosenState = null;
             Instant earliest = null;

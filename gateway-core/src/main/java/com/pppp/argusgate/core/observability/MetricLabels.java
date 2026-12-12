@@ -31,6 +31,14 @@ public final class MetricLabels {
         return normalize(serviceName, "unknown");
     }
 
+    /** Gray cohorts are a fixed three-value vocabulary, never a version name or split key. */
+    public static String cohort(String cohort) {
+        if ("baseline".equals(cohort) || "candidate".equals(cohort)) {
+            return cohort;
+        }
+        return "none";
+    }
+
     private static String normalize(String value, String fallback) {
         if (value == null || value.isBlank()) {
             return fallback;

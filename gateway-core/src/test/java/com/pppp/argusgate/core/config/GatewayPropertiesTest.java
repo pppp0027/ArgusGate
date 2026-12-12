@@ -334,6 +334,41 @@ class GatewayPropertiesTest {
         });
     }
 
+    @Test
+    void grayPropertiesApplySharedRulesWithRoutePrefixedErrors() {
+        GatewayProperties.GrayProperties properties = new GatewayProperties.GrayProperties();
+        properties.setBaselineVersion("v1");
+        properties.setCandidateVersion("v2");
+        properties.setCandidateBasisPoints(500);
+        properties.setKey("HEADER");
+        properties.setHeaderName("X-User-Id");
+        assertThat(properties.toPolicy("argusgate.routes[0]").fallback())
+                .isEqualTo(com.pppp.argusgate.model.route.GrayFallback.BASELINE);
+
+        properties.setCandidateVersion("v1");
+        assertThatIllegalArgumentException().isThrownBy(() -> properties.toPolicy("argusgate.routes[0]"))
+                .withMessageContaining("argusgate.routes[0].gray.candidate-version");
+
+        properties.setCandidateVersion("v2");
+        properties.setKey("OWNER");
+        assertThatIllegalArgumentException().isThrownBy(() -> properties.toPolicy("argusgate.routes[0]"))
+                .withMessageContaining("argusgate.routes[0].gray.header-name is only allowed");
+
+        properties.setKey("HEADER");
+        properties.setHeaderName(null);
+        assertThatIllegalArgumentException().isThrownBy(() -> properties.toPolicy("argusgate.routes[0]"))
+                .withMessageContaining("argusgate.routes[0].gray.header-name must be set");
+
+        properties.setKey("owner");
+        assertThatIllegalArgumentException().isThrownBy(() -> properties.toPolicy("argusgate.routes[0]"))
+                .withMessageContaining("argusgate.routes[0].gray.key");
+
+        properties.setKey("OWNER");
+        properties.setCandidateBasisPoints(null);
+        assertThatIllegalArgumentException().isThrownBy(() -> properties.toPolicy("argusgate.routes[0]"))
+                .withMessageContaining("argusgate.routes[0].gray.candidate-basis-points");
+    }
+
     private ApplicationContextRunner keyRunner() {
         return runner.withPropertyValues(KEY_PROPERTIES);
     }

@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.gray.GrayRoutingFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.config.nacos.NacosConfigSource;
 import com.pppp.argusgate.core.config.nacos.NacosGatewayConfiguration;
@@ -171,7 +172,8 @@ public class GatewayConfiguration {
                                                     GatewayMetrics metrics) {
         return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(), new RouteFilter(),
                 new ApiKeyFilter(), new RateLimitFilter(rateLimitChecker, properties.getRedis().isEnabled(),
-                        properties.getRedis().resolveFailureMode(), metrics)), executor,
+                        properties.getRedis().resolveFailureMode(), metrics),
+                new GrayRoutingFilter(metrics)), executor,
                 new GatewayErrors(new ObjectMapper()), inFlight, metrics);
     }
 

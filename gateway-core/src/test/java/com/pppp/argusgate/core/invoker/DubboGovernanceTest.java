@@ -181,7 +181,10 @@ class DubboGovernanceTest {
                 public void close() { }
             };
             GatewayMetrics metrics = new GatewayMetrics() {
-                public void upstreamAttempt(String route, String result, long nanos) { attemptMetrics.add(result); }
+                public void upstreamAttempt(String route, String cohort, String result,
+                        boolean initial, boolean http5xx, long nanos) {
+                    attemptMetrics.add(result);
+                }
                 public void retry(String route, String reason) { retryMetrics.add(reason); }
             };
             return new ResilientUpstreamExecutor(invoker, new UpstreamTargetResolver(directory), directory,

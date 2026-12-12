@@ -8,6 +8,8 @@ import com.pppp.argusgate.core.observability.MetricsContract.Label;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 
+import static com.pppp.argusgate.core.observability.MetricsContract.GRAY_DECISIONS;
+import static com.pppp.argusgate.core.observability.MetricsContract.GRAY_OUTCOMES;
 import static com.pppp.argusgate.core.observability.MetricsContract.HTTP_REQUEST_DURATION;
 import static com.pppp.argusgate.core.observability.MetricsContract.HTTP_REQUESTS;
 import static com.pppp.argusgate.core.observability.MetricsContract.HTTP_RETRIES;
@@ -25,16 +27,20 @@ final class RequestMetricsRecorder {
     }
 
     void request(String route, String method, String status, String errorCode,
-                 String outcome, long durationNanos) {
+                 String outcome, String cohort, boolean fallback, long durationNanos) {
         try {
             String routeLabel = MetricLabels.route(route);
             String methodLabel = MetricLabels.method(method);
+            String cohortLabel = MetricLabels.cohort(cohort);
+            String fallbackLabel = Boolean.toString(fallback);
             registry.counter(HTTP_REQUESTS,
                     Label.ROUTE, routeLabel, Label.METHOD, methodLabel, Label.STATUS, status,
-                    Label.ERROR_CODE, errorCode, Label.OUTCOME, outcome).increment();
+                    Label.ERROR_CODE, errorCode, Label.OUTCOME, outcome,
+                    Label.COHORT, cohortLabel, Label.FALLBACK, fallbackLabel).increment();
             Timer.builder(HTTP_REQUEST_DURATION)
                     .tags(Label.ROUTE, routeLabel, Label.METHOD, methodLabel, Label.STATUS, status,
-                            Label.OUTCOME, outcome)
+                            Label.OUTCOME, outcome, Label.COHORT, cohortLabel,
+                            Label.FALLBACK, fallbackLabel)
                     .register(registry)
                     .record(durationNanos, TimeUnit.NANOSECONDS);
         } catch (RuntimeException ignored) {
@@ -42,14 +48,36 @@ final class RequestMetricsRecorder {
         }
     }
 
-    void upstreamAttempt(String route, String result, long durationNanos) {
+    void upstreamAttempt(String route, String cohort, String result,
+            boolean initial, boolean http5xx, long durationNanos) {
         try {
             String routeLabel = MetricLabels.route(route);
-            registry.counter(HTTP_UPSTREAM_ATTEMPTS, Label.ROUTE, routeLabel, Label.RESULT, result)
-                    .increment();
-            Timer.builder(HTTP_UPSTREAM_DURATION).tags(Label.ROUTE, routeLabel, Label.RESULT, result)
+            String cohortLabel = MetricLabels.cohort(cohort);
+            registry.counter(HTTP_UPSTREAM_ATTEMPTS, Label.ROUTE, routeLabel,
+                    Label.COHORT, cohortLabel, Label.RESULT, result,
+                    Label.INITIAL, Boolean.toString(initial), Label.HTTP_5XX, Boolean.toString(http5xx)).increment();
+            Timer.builder(HTTP_UPSTREAM_DURATION).tags(Label.ROUTE, routeLabel,
+                            Label.COHORT, cohortLabel, Label.RESULT, result)
                     .register(registry)
                     .record(durationNanos, TimeUnit.NANOSECONDS);
+        } catch (RuntimeException ignored) {
+            // Best-effort telemetry.
+        }
+    }
+
+    void grayDecision(String route, String cohort, String reason) {
+        try {
+            registry.counter(GRAY_DECISIONS, Label.ROUTE, MetricLabels.route(route),
+                    Label.COHORT, MetricLabels.cohort(cohort), Label.REASON, reason).increment();
+        } catch (RuntimeException ignored) {
+            // Best-effort telemetry.
+        }
+    }
+
+    void grayOutcome(String route, String outcome, String reason) {
+        try {
+            registry.counter(GRAY_OUTCOMES, Label.ROUTE, MetricLabels.route(route),
+                    Label.OUTCOME, outcome, Label.REASON, reason).increment();
         } catch (RuntimeException ignored) {
             // Best-effort telemetry.
         }

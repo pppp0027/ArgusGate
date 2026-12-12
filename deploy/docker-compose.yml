@@ -131,6 +131,7 @@ services:
       DEMO_DUBBO_PORT: "20880"
       DEMO_DUBBO_SERVICE_NAME: demo-dubbo-provider
       DEMO_NACOS_WEIGHT: "5.0"
+      DEMO_SERVICE_VERSION: "v1"
     ports:
       - "127.0.0.1:18082:8082"
     networks:
@@ -160,6 +161,7 @@ services:
       DEMO_DUBBO_PORT: "20880"
       DEMO_DUBBO_SERVICE_NAME: demo-dubbo-provider
       DEMO_NACOS_WEIGHT: "1.0"
+      DEMO_SERVICE_VERSION: "v2"
     ports:
       - "127.0.0.1:18083:8082"
     networks:

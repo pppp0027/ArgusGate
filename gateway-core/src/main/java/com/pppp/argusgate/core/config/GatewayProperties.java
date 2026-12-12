@@ -15,6 +15,9 @@ import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
+import com.pppp.argusgate.model.route.GrayFallback;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
@@ -74,10 +77,11 @@ public class GatewayProperties {
             AuthPolicy policy = parseAuthPolicy(item.authPolicy, index);
             RateLimitPolicy rateLimit = item.rateLimit == null ? null : item.rateLimit.toPolicy(prefix);
             ResiliencePolicy resilience = item.resilience == null ? null : item.resilience.toPolicy(prefix);
+            GrayPolicy gray = item.gray == null ? null : item.gray.toPolicy(prefix);
             try {
                 result.add(new Route(item.routeId, item.pathPattern,
                         item.methods == null ? null : new LinkedHashSet<>(item.methods),
-                        item.toTarget(), item.stripPrefix, policy, rateLimit, resilience));
+                        item.toTarget(), item.stripPrefix, policy, rateLimit, resilience, gray));
             } catch (IllegalArgumentException exception) {
                 throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
@@ -360,6 +364,7 @@ public class GatewayProperties {
         private String authPolicy;
         private RateLimitProperties rateLimit;
         private ResilienceProperties resilience;
+        private GrayProperties gray;
 
         private UpstreamTarget toTarget() {
             if (upstreamUriPresent == dubboPresent) {
@@ -398,6 +403,66 @@ public class GatewayProperties {
         public void setRateLimit(RateLimitProperties rateLimit) { this.rateLimit = rateLimit; }
         public ResilienceProperties getResilience() { return resilience; }
         public void setResilience(ResilienceProperties resilience) { this.resilience = resilience; }
+        public GrayProperties getGray() { return gray; }
+        public void setGray(GrayProperties gray) { this.gray = gray; }
+    }
+
+    public static class GrayProperties {
+        private String baselineVersion;
+        private String candidateVersion;
+        private Integer candidateBasisPoints;
+        private String key;
+        private String headerName;
+        private String fallback;
+
+        public GrayPolicy toPolicy(String routePrefix) {
+            String prefix = routePrefix + ".gray";
+            if (candidateBasisPoints == null) {
+                throw new IllegalArgumentException(prefix + ".candidate-basis-points must be set");
+            }
+            if (key == null) {
+                throw new IllegalArgumentException(prefix + ".key must be API_KEY_ID, OWNER or HEADER");
+            }
+            GrayKey parsedKey;
+            try {
+                parsedKey = GrayKey.valueOf(key);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException(prefix + ".key must be API_KEY_ID, OWNER or HEADER");
+            }
+            GrayFallback parsedFallback = GrayFallback.BASELINE;
+            if (fallback != null) {
+                try {
+                    parsedFallback = GrayFallback.valueOf(fallback);
+                } catch (IllegalArgumentException exception) {
+                    throw new IllegalArgumentException(prefix + ".fallback must be BASELINE or FAIL");
+                }
+            }
+            try {
+                return new GrayPolicy(baselineVersion, candidateVersion, candidateBasisPoints,
+                        parsedKey, headerName, parsedFallback);
+            } catch (IllegalArgumentException exception) {
+                String message = exception.getMessage();
+                if (message != null && message.startsWith("gray.")) {
+                    message = message.substring("gray.".length());
+                }
+                throw new IllegalArgumentException(prefix + "." + message);
+            }
+        }
+
+        public String getBaselineVersion() { return baselineVersion; }
+        public void setBaselineVersion(String baselineVersion) { this.baselineVersion = baselineVersion; }
+        public String getCandidateVersion() { return candidateVersion; }
+        public void setCandidateVersion(String candidateVersion) { this.candidateVersion = candidateVersion; }
+        public Integer getCandidateBasisPoints() { return candidateBasisPoints; }
+        public void setCandidateBasisPoints(Integer candidateBasisPoints) {
+            this.candidateBasisPoints = candidateBasisPoints;
+        }
+        public String getKey() { return key; }
+        public void setKey(String key) { this.key = key; }
+        public String getHeaderName() { return headerName; }
+        public void setHeaderName(String headerName) { this.headerName = headerName; }
+        public String getFallback() { return fallback; }
+        public void setFallback(String fallback) { this.fallback = fallback; }
     }
 
     public static class ResilienceProperties {

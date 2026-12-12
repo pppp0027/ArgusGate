@@ -7,7 +7,14 @@
       "methods": ["GET", "POST"],
       "upstream-uri": "lb://demo-provider",
       "strip-prefix": 2,
-      "auth-policy": "API_KEY"
+      "auth-policy": "API_KEY",
+      "gray": {
+        "baseline-version": "v1",
+        "candidate-version": "v2",
+        "candidate-basis-points": 1000,
+        "key": "API_KEY_ID",
+        "fallback": "BASELINE"
+      }
     },
     {
       "route-id": "demo-dubbo-echo",

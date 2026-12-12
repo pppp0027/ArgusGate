@@ -168,6 +168,39 @@ class GatewayConfigUpdaterTest {
     }
 
     @Test
+    void rejectedGrayUpdatesKeepTheSnapshotAndValidRollbackRestoresTheOriginalMapping() {
+        String original = """
+                {"schemaVersion":1,"routes":[{"route-id":"demo","path-pattern":"/api/**",
+                 "methods":["GET"],"auth-policy":"NONE","upstream-uri":"lb://demo-provider",
+                 "gray":{"baseline-version":"v1","candidate-version":"v2","key":"HEADER",
+                         "header-name":"X-User-Id","candidate-basis-points":1000}}],"api-keys":[]}
+                """;
+        var parser = new GatewayConfigJsonCodec();
+        var store = new GatewayConfigStore(parser.parse(original), Clock.systemUTC(),
+                new GatewayConfigCapabilities(true, false), GatewayConfigOrigin.nacos(original));
+        var initial = store.current();
+        var executor = new ManualExecutor();
+        try (var updater = new GatewayConfigUpdater(store, parser, original, executor)) {
+            for (String invalid : List.of(original.replace("1000", "10001"),
+                    original.replace("lb://demo-provider", "https://demo-provider"))) {
+                updater.offer(invalid);
+                executor.runNext();
+                assertThat(store.current()).isSameAs(initial);
+            }
+            updater.offer(original.replace("1000", "5000").replace("v2", "v3"));
+            executor.runNext();
+            var expanded = store.current().routes().match("GET", "/api/item").route().grayPolicy();
+            assertThat(expanded.candidateVersion()).isEqualTo("v3");
+            assertThat(expanded.candidateBasisPoints()).isEqualTo(5000);
+            updater.offer(original);
+            executor.runNext();
+            assertThat(store.current().version()).isEqualTo(3);
+            assertThat(store.current().routes().match("GET", "/api/item").route().grayPolicy())
+                    .isEqualTo(initial.routes().match("GET", "/api/item").route().grayPolicy());
+        }
+    }
+
+    @Test
     void rateLimitPolicyUpdateWithoutRedisCapabilityPreservesSnapshotAndVersion() {
         GatewayConfigJsonCodec parser = new GatewayConfigJsonCodec();
         GatewayConfigStore store = new GatewayConfigStore(parser.parse(A), Clock.systemUTC(),

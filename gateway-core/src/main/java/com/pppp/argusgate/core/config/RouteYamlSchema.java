@@ -11,9 +11,11 @@ final class RouteYamlSchema {
     static final String ROOT = "argusgate.routes";
     static final Set<String> ROUTE_FIELDS = Set.of(
             "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy",
-            "rate-limit", "resilience", "dubbo");
+            "rate-limit", "resilience", "dubbo", "gray");
     static final Set<String> DUBBO_FIELDS = Set.of("service", "interface", "method", "parameter-types",
             "group", "version", "idempotent");
+    static final Set<String> GRAY_FIELDS = Set.of("baseline-version", "candidate-version",
+            "candidate-basis-points", "key", "header-name", "fallback");
     static final Set<String> RATE_LIMIT_FIELDS = Set.of("capacity", "refill-tokens",
             "refill-period", "dimension");
     static final Set<String> RESILIENCE_FIELDS = Set.of("timeout", "retry", "circuit-breaker");
@@ -21,7 +23,7 @@ final class RouteYamlSchema {
     static final Set<String> CIRCUIT_BREAKER_FIELDS = Set.of("sliding-window-size", "minimum-calls",
             "failure-rate-threshold", "wait-duration-in-open-state", "permitted-calls-in-half-open");
     static final Set<String> OBJECT_PATHS = Set.of(
-            "dubbo", "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker");
+            "dubbo", "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker", "gray");
 
     private static final Set<String> ALLOWED = allAllowed();
     private static final Pattern ROUTE_PROPERTY = Pattern.compile(
@@ -84,6 +86,9 @@ final class RouteYamlSchema {
         }
         for (String field : RATE_LIMIT_FIELDS) {
             allowed.add("rate-limit." + field);
+        }
+        for (String field : GRAY_FIELDS) {
+            allowed.add("gray." + field);
         }
         for (String field : RESILIENCE_FIELDS) {
             allowed.add("resilience." + field);

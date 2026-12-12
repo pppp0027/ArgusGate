@@ -286,6 +286,40 @@ class GatewayRouteYamlValidatorTest {
     }
 
     @Test
+    void validatesAndBindsTheCompleteGrayPolicy() throws Exception {
+        var environment = yamlEnvironment(routeYaml("""
+                gray:
+                  baseline-version: v1
+                  candidate-version: v2
+                  candidate-basis-points: 500
+                  key: HEADER
+                  header-name: X-User-Id
+                  fallback: FAIL
+                """.stripTrailing().replace("\n", "\n      ")));
+
+        GatewayRouteYamlValidator.validate(environment);
+        var policy = org.springframework.boot.context.properties.bind.Binder.get(environment)
+                .bind("argusgate", GatewayProperties.class).get().toCandidate().routes().get(0).grayPolicy();
+        assertThat(policy.baselineVersion()).isEqualTo("v1");
+        assertThat(policy.candidateVersion()).isEqualTo("v2");
+        assertThat(policy.candidateBasisPoints()).isEqualTo(500);
+        assertThat(policy.headerName()).isEqualTo("X-User-Id");
+        assertThat(policy.fallback()).isEqualTo(com.pppp.argusgate.model.route.GrayFallback.FAIL);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "gray: {}",
+            "gray: {baseline-version: v1, candidate-version: v2, candidate-basis-points: 500}",
+            "gray: {baseline-version: v1, candidate-version: v2, candidate-basis-points: '500', key: OWNER}",
+            "gray: {baseline-version: v1, candidate-version: v2, candidate-basis-points: 500, key: OWNER, unknown: 1}"
+    })
+    void rejectsIncompleteOrInvalidGrayPolicies(String field) {
+        assertThatIllegalArgumentException().isThrownBy(() -> validateRaw(routeYaml(field)))
+                .withMessageContaining("argusgate.routes[0].gray");
+    }
+
+    @Test
     void leavesUnrelatedApplicationPropertiesAndRelaxedNamesAlone() throws Exception {
         var environment = yamlEnvironment("""
                 another-app:

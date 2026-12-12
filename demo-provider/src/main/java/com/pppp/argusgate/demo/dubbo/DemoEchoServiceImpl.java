@@ -7,7 +7,8 @@ import org.springframework.stereotype.Component;
 
 /** Supplies deterministic demo results and explicit failure/delay probes. */
 @ArgusGateService(service = "${argusgate.demo.dubbo.service-name:demo-dubbo-provider}",
-        protocol = ArgusGateProtocol.DUBBO, port = "${argusgate.demo.dubbo.port:20880}")
+        protocol = ArgusGateProtocol.DUBBO, port = "${argusgate.demo.dubbo.port:20880}",
+        version = "${DEMO_SERVICE_VERSION:v1}")
 @Component
 @ConditionalOnProperty(prefix = "argusgate.demo.dubbo", name = "enabled", havingValue = "true")
 public final class DemoEchoServiceImpl implements DemoEchoService {

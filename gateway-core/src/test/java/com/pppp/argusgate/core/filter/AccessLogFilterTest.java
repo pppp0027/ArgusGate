@@ -147,6 +147,26 @@ class AccessLogFilterTest {
     }
 
     @Test
+    void grayFieldsShowCohortActualVersionAndFallbackWithoutSplitValues() throws Exception {
+        RequestContext candidate = context(Map.of());
+        candidate.grayCohort(com.pppp.argusgate.core.gray.GrayCohort.CANDIDATE);
+        candidate.grayVersion("v2");
+        logOnly(candidate, CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])));
+
+        RequestContext fallback = context(Map.of());
+        fallback.grayCohort(com.pppp.argusgate.core.gray.GrayCohort.CANDIDATE);
+        fallback.grayVersion("v1");
+        fallback.grayFallback(true);
+        logOnly(fallback, CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])));
+
+        assertThat(appender.list).hasSize(2);
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("grayCohort=candidate", "grayVersion=v2", "grayFallback=false");
+        assertThat(appender.list.get(1).getFormattedMessage())
+                .contains("grayCohort=candidate", "grayVersion=v1", "grayFallback=true");
+    }
+
+    @Test
     void rateLimitFieldsAreLowercaseSafeAndUseDashForUnknownOrDegradedValues() throws Exception {
         RequestContext allowed = context(Map.of());
         allowed.rateLimitOutcome(RateLimitOutcome.ALLOWED);
