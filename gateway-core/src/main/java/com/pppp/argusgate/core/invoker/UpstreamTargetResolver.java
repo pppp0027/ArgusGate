@@ -6,10 +6,14 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
 
+import com.pppp.argusgate.core.gray.GrayCohort;
+import com.pppp.argusgate.core.gray.GrayReason;
 import com.pppp.argusgate.core.registry.InstanceSelection;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.model.route.GrayFallback;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.model.route.UpstreamTarget;
 
@@ -22,43 +26,57 @@ public final class UpstreamTargetResolver {
         this.directory = directory;
     }
 
-    /**
-     * Resolves one attempt. A service route returns empty when no untried non-ejected instance is
-     * available; the orchestrator decides whether that is an initial 503 or a retry stop.
-     */
-    public Optional<ResolvedTarget> resolveForAttempt(Route route, RequestContext context,
-                                                       Set<String> excludedInstanceIds, Instant now) {
+    public UpstreamResolution resolveForAttempt(Route route, RequestContext context,
+                                                 Set<String> excludedInstanceIds, Instant now) {
         return resolveForAttempt(route, context, excludedInstanceIds, now, true);
     }
 
-    public Optional<ResolvedTarget> resolveForAttempt(Route route, RequestContext context,
-                                                       Set<String> excludedInstanceIds, Instant now,
-                                                       boolean allowProbe) {
+    /** Selection is provisional until the transport confirms that the attempt started. */
+    public UpstreamResolution resolveForAttempt(Route route, RequestContext context,
+                                                 Set<String> excludedInstanceIds, Instant now,
+                                                 boolean allowProbe) {
         if (route.target() instanceof UpstreamTarget.Static target) {
-            return Optional.of(new ResolvedTarget(target.uri(), null, null));
+            return new UpstreamResolution.Selected(new ResolvedTarget(target.uri(), null, null));
         }
         boolean dubbo = route.target() instanceof UpstreamTarget.Dubbo;
         String serviceName = dubbo ? ((UpstreamTarget.Dubbo) route.target()).serviceName()
                 : ((UpstreamTarget.Service) route.target()).serviceName();
         context.upstreamService(serviceName);
+        GrayPolicy gray = route.grayPolicy();
+        boolean candidate = gray != null && context.grayCohort() == GrayCohort.CANDIDATE && !context.grayFallback();
+        String preferred = gray == null ? null : candidate ? gray.candidateVersion() : gray.baselineVersion();
+        String fallback = candidate && gray.fallback() == GrayFallback.BASELINE ? gray.baselineVersion() : null;
         Optional<InstanceSelection> selected = directory == null ? Optional.empty()
                 : directory.selectForAttempt(serviceName, excludedInstanceIds, now, allowProbe,
-                        instance -> dubbo ? "dubbo".equals(instance.scheme())
-                                : "http".equals(instance.scheme()) || "https".equals(instance.scheme()));
+                        instance -> protocol(instance, dubbo), preferred, fallback);
         if (selected.isEmpty()) {
-            return Optional.empty();
+            // Baseline retry exhaustion preserves the last real response or error.
+            if (gray == null || (!candidate && context.upstreamAttempts() > 0)) {
+                return new UpstreamResolution.NoInstance();
+            }
+            return new UpstreamResolution.GrayUnavailable(candidate && fallback == null
+                    ? candidateReason(context) : GrayReason.BASELINE_UNAVAILABLE);
         }
         InstanceSelection selection = selected.get();
         UpstreamInstance instance = selection.instance();
         try {
-            // The instance is written to the access log by the orchestrator only after the call
-            // has actually been dispatched.
             URI base = dubbo ? null : origin(instance, ((UpstreamTarget.Service) route.target()).rawBasePath());
-            return Optional.of(new ResolvedTarget(base, instance, selection));
+            GrayReason reason = fallback != null && instance.hasServiceVersion(fallback)
+                    ? candidateReason(context) : null;
+            return new UpstreamResolution.Selected(new ResolvedTarget(base, instance, selection), reason);
         } catch (URISyntaxException | IllegalArgumentException exception) {
             directory.releaseAttempt(selection);
-            return Optional.empty();
+            return new UpstreamResolution.NoInstance();
         }
+    }
+
+    private static GrayReason candidateReason(RequestContext context) {
+        return context.upstreamAttempts() > 0 ? GrayReason.CANDIDATE_EXHAUSTED : GrayReason.CANDIDATE_UNAVAILABLE;
+    }
+
+    private static boolean protocol(UpstreamInstance instance, boolean dubbo) {
+        return dubbo ? "dubbo".equals(instance.scheme())
+                : "http".equals(instance.scheme()) || "https".equals(instance.scheme());
     }
 
     private static URI origin(UpstreamInstance instance, String path) throws URISyntaxException {

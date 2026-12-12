@@ -7,9 +7,13 @@ import java.util.Set;
 
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.GrayFallback;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -44,6 +48,36 @@ class GatewayConfigOriginTest {
                 Duration.ofMillis(1001), RateLimitDimension.OWNER))).revision()).isNotEqualTo(base);
         assertThat(GatewayConfigOrigin.staticConfig(candidate(new RateLimitPolicy(20, 10,
                 Duration.ofSeconds(1), RateLimitDimension.API_KEY))).revision()).isNotEqualTo(base);
+    }
+
+    @Test
+    void staticRevisionIncludesPresenceAndEveryGrayField() {
+        GrayPolicy basePolicy = new GrayPolicy("v1", "v2", 500, GrayKey.HEADER, "X-User-Id",
+                GrayFallback.BASELINE);
+        String base = grayCandidate(basePolicy).revision();
+
+        assertThat(grayCandidate(null).revision()).isNotEqualTo(base);
+        assertThat(grayCandidate(new GrayPolicy("v0", "v2", 500, GrayKey.HEADER, "X-User-Id",
+                GrayFallback.BASELINE)).revision()).isNotEqualTo(base);
+        assertThat(grayCandidate(new GrayPolicy("v1", "v3", 500, GrayKey.HEADER, "X-User-Id",
+                GrayFallback.BASELINE)).revision()).isNotEqualTo(base);
+        assertThat(grayCandidate(new GrayPolicy("v1", "v2", 501, GrayKey.HEADER, "X-User-Id",
+                GrayFallback.BASELINE)).revision()).isNotEqualTo(base);
+        assertThat(grayCandidate(new GrayPolicy("v1", "v2", 500, GrayKey.OWNER, null,
+                GrayFallback.BASELINE)).revision()).isNotEqualTo(base);
+        assertThat(grayCandidate(new GrayPolicy("v1", "v2", 500, GrayKey.HEADER, "X-Other-Id",
+                GrayFallback.BASELINE)).revision()).isNotEqualTo(base);
+        assertThat(grayCandidate(new GrayPolicy("v1", "v2", 500, GrayKey.HEADER, "X-User-Id",
+                GrayFallback.FAIL)).revision()).isNotEqualTo(base);
+    }
+
+    private static GatewayConfigOrigin grayCandidate(GrayPolicy gray) {
+        AuthPolicy auth = gray != null
+                && (gray.key() == GrayKey.API_KEY_ID || gray.key() == GrayKey.OWNER)
+                ? AuthPolicy.API_KEY : AuthPolicy.NONE;
+        Route route = new Route("demo", "/api/**", Set.of("GET"),
+                new UpstreamTarget.Service("demo-provider", ""), 0, auth, null, null, gray);
+        return GatewayConfigOrigin.staticConfig(new GatewayConfigCandidate(List.of(route), List.of()));
     }
 
     @Test

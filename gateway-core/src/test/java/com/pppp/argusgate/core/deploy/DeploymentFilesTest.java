@@ -149,6 +149,10 @@ class DeploymentFilesTest {
             assertThat(ports(services.get(name))).noneMatch(port -> port.endsWith(":20880"));
         }
         assertThat(services.keySet()).filteredOn(name -> name.startsWith("demo-provider")).hasSize(2);
+        assertThat((Map<String, String>) services.get("demo-provider-a").get("environment"))
+                .containsEntry("DEMO_SERVICE_VERSION", "v1");
+        assertThat((Map<String, String>) services.get("demo-provider-b").get("environment"))
+                .containsEntry("DEMO_SERVICE_VERSION", "v2");
     }
 
     @Test
@@ -215,6 +219,13 @@ class DeploymentFilesTest {
             if (!route.has("dubbo")) {
                 assertThat(route.path("route-id").textValue()).isEqualTo("demo-http");
                 assertThat(route.path("upstream-uri").textValue()).isEqualTo("lb://demo-provider");
+                JsonNode gray = route.path("gray");
+                assertThat(gray.path("baseline-version").textValue()).isEqualTo("v1");
+                assertThat(gray.path("candidate-version").textValue()).isEqualTo("v2");
+                assertThat(gray.path("candidate-basis-points").intValue()).isEqualTo(1000);
+                assertThat(gray.path("key").textValue()).isEqualTo("API_KEY_ID");
+                assertThat(gray.path("fallback").textValue()).isEqualTo("BASELINE");
+                assertThat(gray.has("header-name")).isFalse();
                 continue;
             }
             JsonNode dubbo = route.path("dubbo");

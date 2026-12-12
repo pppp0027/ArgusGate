@@ -299,7 +299,7 @@ class GatewayRequestProcessorTest {
         GatewayMetrics metrics = new GatewayMetrics() {
             @Override
             public void request(String routeLabel, String method, String statusLabel, String errorCodeLabel,
-                                String outcomeLabel, long durationNanos) {
+                                String outcomeLabel, String cohort, boolean fallback, long durationNanos) {
                 calls.incrementAndGet();
                 route.set(routeLabel);
                 status.set(statusLabel);

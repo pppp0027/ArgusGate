@@ -118,7 +118,7 @@ gray:
 - `header-name`：仅 `key=HEADER` 时必填；其他分流键出现该字段必须拒绝，不能静默忽略。
 - `fallback`：可选，只允许 `BASELINE`、`FAIL`，缺省为 `BASELINE`。规范化输出应显式写出最终值，避免缺省与显式默认值产生不同摘要。
 - 版本值长度为 1～128，不得包含空白或控制字符；不裁剪、不截断、不做大小写折叠。版本比较区分大小写。
-- 请求头名称必须是合法 HTTP token，长度 1～64；配置中保留原大小写，读取时按 HTTP 规则不区分大小写。
+- 请求头名称必须是合法 HTTP token，长度 1～64；配置中保留原大小写，读取时按 HTTP 规则不区分大小写。`X-Trace-Id` 会进入访问日志与错误响应，禁止用作灰度分流头。
 - `gray` 只能用于服务发现目标：
   - `upstream-uri: lb://...` 可以配置；
   - Dubbo 目标可以配置；
@@ -134,7 +134,7 @@ gray:
 
 - 灰度策略是路由配置契约，应位于 `gateway-model`，不依赖 Netty、Nacos、Redis、Dubbo 或 Spring。
 - 路由模型继续不可变；配置热更新通过完整快照原子替换，不原地修改正在使用的策略。
-- 不把请求头值、API Key ID 或 owner 写入配置模型、指标标签或访问日志。
+- 灰度配置、指标和新增访问日志字段不得记录请求头值、API Key ID 或 owner。按 §16.2 方案 A 保留既有认证日志字段。
 
 ## 5. 实例版本元数据
 
@@ -260,13 +260,13 @@ gray:
 灰度路由的访问日志至少增加低基数字段：
 
 - `grayCohort=baseline|candidate|none`
-- `grayVersion=<实际归属版本或 ->`
+- `grayVersion=<最后实际派发版本或 ->`
 - `grayFallback=true|false`
 
 要求：
 
 - 非灰度路由使用 `none`、`-`、`false` 或等价固定值，保持日志字段稳定；
-- 不记录原始分流键、请求头值、API Key、owner 或完整哈希；
+- 新增灰度字段不记录原始分流键、请求头值、API Key、owner 或完整哈希。既有认证字段遵循 §16.2 方案 A。
 - 回退到基线时，归属仍能看出原候选意图，并通过 `grayFallback=true` 区分；
 - 日志字段顺序和解析兼容性要有测试，不能破坏 ArgusTriage 后续日志聚合。
 
@@ -308,6 +308,11 @@ gray:
   2. `feat(core): 实现稳定分桶与版本实例选择`
   3. `docs(gray): 同步灰度配置、观测与部署说明`
 - 每个提交应能独立编译并通过相关测试。
+
+### 11.1 复评修订的结构影响
+
+- `ServiceDirectory.Entry` 仍拥有每个服务的实例、健康状态与轮询分数。普通路由与灰度路由分别保留分数，灰度路由按精确版本和协议过滤。分数随当前实例增删，不按路由、历史版本或比例累积。两类选择共用原有健康状态和探测单飞约束。
+- `GrayRoutingFilter` 只写归属，`UpstreamTargetResolver` 提供选择结果，`ResilientUpstreamExecutor` 在已有派发确认点写实际版本和回退标记，沿用尝试结束后的锁外指标记录。`GatewayRequest` 保留请求头的字节映射方式，仅对指定分流头严格解码 UTF-8。保持方案 A 的既有身份字段和指标名，尝试计数器增加固定布尔标签 `initial` 和 `http_5xx`。沿用原有目录锁、监听器、生命周期和外部客户端，配置中心仅增加本地集成测试。
 
 ## 12. 测试要求
 
@@ -405,3 +410,96 @@ gray:
 - 各模块 Surefire 汇总与全仓总数；
 - `git diff --check` 结果；
 - 是否执行真实 Compose / Nacos 灰度演练。未执行时必须明确写未执行。
+
+## 16. 验收结果（2026-12-11）
+
+状态：代码与本地自动化测试完成；真实 Compose / Nacos 灰度演练未执行，不能视为真实部署已验证。按项目规则未提交、未推送 Git。
+
+### 16.1 自动化测试
+
+执行 `mvn test`，全仓通过：
+
+| 模块 | Tests | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|
+| `gateway-model` | 234 | 0 | 0 | 0 |
+| `gateway-core` | 953 | 0 | 0 | 0 |
+| `gateway-center` | 85 | 0 | 0 | 0 |
+| `gateway-sdk` | 98 | 0 | 0 | 0 |
+| `demo-provider` | 25 | 0 | 0 | 0 |
+| **合计** | **1395** | **0** | **0** | **0** |
+
+`git diff --check` 通过。
+
+新增或扩展的关键测试：
+
+- `GrayPolicyTest`、`GrayBucketTest`（固定哈希向量与单调扩量）、`GrayRoutingFilterTest`（缺失/空/多值/超长/控制字符、身份键、0/10000 边界）；
+- `UpstreamTargetResolverTest`（HTTP/Dubbo 版本过滤、协议优先、候选回退、基线不溢出、FAIL）；
+- `GrayRoutingResilienceTest`（同轮预算内回退、候选失败不跨版本、FAIL/基线不可用 503）；
+- `InstanceHealthTest`（版本变化退休健康、版本变化重置该实例轮询分数、同 ID 不双版本）；
+- `NacosServiceDiscoveryClientTest`（只读取保留元数据键、非法版本隔离、非灰度兼容）；
+- `GatewayConfigJsonCodecTest`、`GatewayConfigValidatorTest`、`GatewayRouteYamlValidatorTest`、`GatewayPropertiesTest`、`GatewayConfigOriginTest`（严格解析、共享校验、静态目标/能力门禁、摘要）；
+- `AccessLogFilterTest`、`MicrometerGatewayMetricsTest`、`ConfigSnapshotEndpointTest`、`DeploymentFilesTest`（日志/指标/快照/部署静态契约）。
+
+### 16.2 与任务正文的约定
+
+- 访问日志采用方案 A：保留既有 `apiKeyId`、`owner` 字段和值，仅追加 `grayCohort`、`grayVersion`、`grayFallback`；不新增任何原始分流键或完整哈希字段。
+- `HEADER` 分流值上限取 `1024` 个 UTF-8 字节；同名多值、缺失、空值和控制字符均归基线。
+- 配置快照只返回基线/候选版本、候选基点、分流键类型和回退策略，不返回请求头名/值、API Key ID、owner 或分桶结果。
+- 示例 `demo-http` 灰度为 1000 基点（10%）、`API_KEY_ID`、`BASELINE` 回退；Compose 的 A/B demo 分别设置 `DEMO_SERVICE_VERSION=v1` / `v2`。
+
+### 16.3 未执行项
+
+- 真实 Compose 启动、Nacos 配置发布、两个 demo 实例的 `v1`/`v2` 注册与 0%/10%/50%/100% 灰度演练；
+- 通过真实配置中心发布、回滚灰度比例并观察网关热更新；
+- 真实停止候选实例后的回退/失败策略演练；
+- 性能、容量、长稳和跨实例指标聚合验证。
+
+上述项目需用户当次明确批准后按 §14 执行。
+
+## 17. 复评与验收（2026-12-12）
+
+**结论**　代码与本地集成测试完成。§16 保留初次验收结果。真实 Compose / Nacos 灰度演练未执行，§16.3 所列真实环境和性能验证仍未覆盖。
+
+交接分支为 `feat/task-012-gray-routing`，基线为 `e4ad267`。提交按以下职责组织。
+
+1. `34c032d` 新增共享灰度策略、配置校验与配置中心集成测试。
+2. `2847f5c` 实现网关分流、版本选择、预算内回退和观测，包含配套测试与双版本部署示例。Java 接口迁移说明见该提交的 `BREAKING CHANGE` 页脚。
+3. `docs(docs): 补充灰度路由配置、观测与验收记录` 同步架构、操作说明及本任务的复评结果。
+
+### 17.1 复评修订
+
+| 检查项 | 复评结果与证据 |
+|---|---|
+| 轮询与服务发现 | 修复前，交错选择时普通路由首个实例应为 `a`，实际为 `b`。现已隔离分数，协议族变化时重置分数，候选和回退在同一目录临界区内选择。`UpstreamTargetResolverTest` 验证两组加权序列、目录刷新和跨池恢复探测。 |
+| 归属与实际调用 | 修复前，未选择实例时已记录 `v2`。现在由传输层开始调用时确认实际版本及回退，排队被拒不记回退。基线重试没有新实例时保留最后上游错误。按灰度策略返回无实例 503 时不计路由熔断失败，保留真实尝试的实例健康记录。 |
+| 在途请求 | `GrayRoutingResilienceTest` 用未完成的 Future 和可控时钟验证新请求改走基线、旧请求先重试其他候选再回退，6 秒总预算消耗 750 毫秒后只剩 5250 毫秒。回退后重新出现的候选不会被再次选中。 |
+| 配置闭环 | `GatewayConfigUpdaterTest` 覆盖解析拒绝、整份校验拒绝、合法扩量及旧映射恢复。`CenterApiIntegrationTest` 使用本地数据库和模拟远端，验证草稿、发布及回滚拒绝同一非法策略，并验证 10% → 50% → 10% 的规范化内容和 Outbox 发布。 |
+| 分流输入 | 共享模型拒绝会公开回显的 `X-Trace-Id`。`GrayPolicyTest` 补齐 1 和 9999 基点。`GatewayHttpHandlerTest` 通过 Netty 内存通道验证 1024 与 1025 字节的多字节请求头、日志和错误响应。`InstanceHealthTest` 验证适配器不能把非法版本标为有效。 |
+| 指标与演练 | `RequestMetricsIntegrationTest` 验证鉴权拒绝不分桶、候选 503、候选超时与基线成功的完整计数。尝试计数器的 `initial`、`http_5xx` 分别标记第一次派发和真实 5xx。演练说明要求先确认候选命中，再停候选实例。 |
+
+### 17.2 全仓验收
+
+在仓库根目录执行 `mvn test`，结果为 `BUILD SUCCESS`。Maven 汇总与 Surefire XML 统计相符，较初验新增 15 个用例。
+
+| 模块 | Tests | Failures | Errors | Skipped |
+|---|---:|---:|---:|---:|
+| `gateway-model` | 236 | 0 | 0 | 0 |
+| `gateway-core` | 964 | 0 | 0 | 0 |
+| `gateway-center` | 87 | 0 | 0 | 0 |
+| `gateway-sdk` | 98 | 0 | 0 | 0 |
+| `demo-provider` | 25 | 0 | 0 | 0 |
+| **合计** | **1410** | **0** | **0** | **0** |
+
+`git diff --check` 通过。另检查 13 个未跟踪的新文件，均无行尾空白且保留文件末尾换行。
+
+### 17.3 任务 012 工作区文件清单
+
+相对任务开始前的 Git 基线，共 70 个文件，含 57 个已跟踪修改和 13 个新增文件。Java 文件按类名列出。
+
+- `gateway-model` 生产代码包括 `GrayPolicy`、`GrayKey`、`GrayFallback`、`Route`、`GatewayConfigJsonCodec`、`GatewayConfigValidator`。测试包括 `GrayPolicyTest`、`GatewayConfigJsonCodecTest`、`GatewayConfigValidatorTest`。
+- `gateway-core` 配置及入口包括 `GatewayConfigOrigin`、`GatewayConfiguration`、`GatewayProperties`、`RouteYamlNodeValidator`、`RouteYamlSchema`、`GatewayHttpHandler`、`GatewayRequest`、`GatewayRequestProcessor`、`RequestContext`。
+- `gateway-core` 分流、目录及调用包括 `GrayBucket`、`GrayCohort`、`GrayReason`、`GrayRoutingFilter`、`InstanceKey`、`ServiceDirectory`、`ServiceVersionStatus`、`SmoothWeightedRoundRobin`、`UpstreamInstance`、`NacosServiceDiscoveryClient`、`ResilientUpstreamExecutor`、`UpstreamResolution`、`UpstreamTargetResolver`。
+- `gateway-core` 观测包括 `AccessLogFilter`、`ConfigSnapshotEndpoint`、`GatewayMetrics`、`MetricLabels`、`MetricsContract`、`MicrometerGatewayMetrics`、`RequestMetricsRecorder`。
+- `gateway-core` 测试包括 `GatewayConfigOriginTest`、`GatewayConfigUpdaterTest`、`GatewayPropertiesTest`、`GatewayRouteYamlValidatorTest`、`GatewayHttpHandlerTest`、`GatewayRequestProcessorTest`、`GrayBucketTest`、`GrayRoutingFilterTest`、`InstanceHealthTest`、`NacosServiceDiscoveryClientTest`、`DubboGovernanceTest`、`GrayRoutingResilienceTest`、`UpstreamTargetResolverTest`、`AccessLogFilterTest`、`ConfigSnapshotEndpointTest`、`ManagementConfigurationTest`、`GatewayMetricsContractTest`、`MicrometerGatewayMetricsTest`、`RequestMetricsIntegrationTest`、`DeploymentFilesTest`。
+- `gateway-center` 仅修改 `CenterApiIntegrationTest`。`demo-provider` 修改 `DemoEchoServiceImpl`、`EchoController`。`gateway-sdk` 无改动。
+- 部署和文档包括 `deploy/docker-compose.yml`、`deploy/nacos/argusgate-gateway.json`、`deploy/README.md`、`README.md`、`docs/architecture.md`、`docs/config-reference.md`、`docs/observability.md`、`docs/roadmap.md`、`docs/tasks/012-gray-routing.md`。

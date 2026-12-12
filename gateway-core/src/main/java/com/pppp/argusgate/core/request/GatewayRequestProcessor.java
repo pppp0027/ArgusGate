@@ -141,20 +141,23 @@ public final class GatewayRequestProcessor {
             String route = context.routeMatch() == null ? "unmatched"
                     : context.routeMatch().route().routeId();
             String method = context.request().method();
+            String cohort = context.grayCohort().logValue();
+            boolean fallback = context.grayFallback();
             if (cancelled) {
-                metrics.request(route, method, "-", "CANCELLED", "cancelled", context.elapsedNanos());
+                metrics.request(route, method, "-", "CANCELLED", "cancelled", cohort, fallback,
+                        context.elapsedNanos());
                 return;
             }
             if (response == null) {
                 String errorCode = context.errorCode() == null ? "INTERNAL_ERROR" : context.errorCode().name();
                 metrics.request(route, method, Integer.toString(GatewayErrorCode.INTERNAL_ERROR.status()),
-                        errorCode, "failure", context.elapsedNanos());
+                        errorCode, "failure", cohort, fallback, context.elapsedNanos());
                 return;
             }
             String outcome = response.status() < 400 ? "success" : "failure";
             String errorCode = context.errorCode() == null ? "none" : context.errorCode().name();
             metrics.request(route, method, Integer.toString(response.status()), errorCode, outcome,
-                    context.elapsedNanos());
+                    cohort, fallback, context.elapsedNanos());
         } catch (RuntimeException ignored) {
             // A metric failure must never change the response already produced for this request.
         }

@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 @Timeout(10)
 class InstanceHealthTest {
@@ -29,6 +30,13 @@ class InstanceHealthTest {
     private static final String SERVICE = "demo";
     private static final Instant NOW = Instant.parse("2030-01-01T00:00:00Z");
     private static final Duration EJECTION = Duration.ofSeconds(1);
+
+    @Test
+    void invalidVersionCannotBeMarkedValidByAnAdapter() {
+        assertThatIllegalArgumentException().isThrownBy(() ->
+                new UpstreamInstance(SERVICE, "a", "127.0.0.1", 8080, 1, true, true, "http",
+                        ServiceVersionStatus.VALID, "v 2"));
+    }
 
     @Test
     void thresholdCountsConsecutiveDistinctFailuresAndSuccessResetsTheCount() {
@@ -382,8 +390,61 @@ class InstanceHealthTest {
         assertThat(actualSequence.stream().filter("C"::equals)).hasSize(2);
     }
 
+    @Test
+    void versionChangeRetiresOldHealthEvenWhenTheInstanceIdIsReused() {
+        Harness h = new Harness(1, versioned("A", 1, "v1"));
+        InstanceSelection old = h.pick();
+        h.eject("A");
+        assertThat(old.health().ejectedUntil()).isNotNull();
+
+        UpstreamInstance v2 = versioned("A", 1, "v2");
+        h.directory.replace(SERVICE, List.of(v2));
+        InstanceSelection current = h.pick();
+
+        assertThat(current.instance()).isEqualTo(v2);
+        assertThat(old.health().isRetired()).isTrue();
+        assertThat(current.health()).isNotSameAs(old.health());
+        assertThat(current.health().ejectedUntil()).isNull();
+        assertThat(current.health().consecutiveFailures()).isZero();
+        h.record(old, AttemptOutcome.FAILURE);
+        assertThat(current.health().ejectedUntil()).isNull();
+    }
+
+    @Test
+    void versionChangesResetOnlyTheChangedInstancesRetainedScore() {
+        List<UpstreamInstance> v1 = List.of(versioned("A", 5, "v1"), versioned("B", 1, "v1"));
+        List<UpstreamInstance> v2 = List.of(versioned("A", 5, "v2"), versioned("B", 1, "v1"));
+        Harness actual = new Harness(1, v1.toArray(UpstreamInstance[]::new));
+        assertThat(actual.pick().instance().instanceId()).isEqualTo("A");
+        actual.directory.replace(SERVICE, v2);
+
+        SmoothWeightedRoundRobin control = new SmoothWeightedRoundRobin();
+        control.update(v1);
+        assertThat(control.select().orElseThrow().instanceId()).isEqualTo("A");
+        control.reset("A");
+        control.update(v2);
+
+        for (int i = 0; i < 12; i++) {
+            assertThat(actual.pick().instance().instanceId())
+                    .isEqualTo(control.select().orElseThrow().instanceId());
+        }
+    }
+
+    @Test
+    void oneInstanceIdCannotEnterThePoolTwiceWithDifferentVersions() {
+        Harness h = new Harness(1, versioned("A", 1, "v2"), versioned("A", 1, "v1"));
+
+        assertThat(h.directory.instances(SERVICE)).hasSize(1);
+        assertThat(h.directory.instances(SERVICE).get(0).serviceVersion()).isEqualTo("v1");
+    }
+
     private static UpstreamInstance instance(String id, double weight) {
         return new UpstreamInstance(SERVICE, id, "127.0.0.1", 8082, weight, true, true, "http");
+    }
+
+    private static UpstreamInstance versioned(String id, double weight, String version) {
+        return new UpstreamInstance(SERVICE, id, "127.0.0.1", 8082, weight, true, true, "http",
+                ServiceVersionStatus.VALID, version);
     }
 
     private static final class Harness {

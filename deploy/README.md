@@ -2,7 +2,7 @@
 
 本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发与故障演练环境，不是生产部署方案。
 
-任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成 011.1 评审修复及代码与本地集成测试（见 [验收记录](../docs/tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11)），但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移或配置中心已经真实部署验证。
+任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成 011.1 评审修复及代码与本地集成测试（见 [验收记录](../docs/tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11)），但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 012 的灰度路由代码与本地自动化测试已完成，真实 Compose/Nacos 灰度演练同样未执行。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移、配置中心或灰度路由已经真实部署验证。
 
 > 部署文件已通过静态校验，并于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
 
@@ -127,6 +127,17 @@ Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gatewa
 两个现有 demo 容器均设置 `ARGUSGATE_NACOS_ENABLED=true`、`DEMO_DUBBO_ENABLED=true`、`DEMO_DUBBO_PORT=20880`、`DEMO_DUBBO_SERVICE_NAME=demo-dubbo-provider`。demo 通过 `@ArgusGateService` 声明端点，由 `gateway-sdk` 共享一个 Nacos 客户端注册：HTTP 服务 `demo-provider` 使用容器内实际 HTTP 端口 `8082` 和 `scheme=http`；RPC 服务 `demo-dubbo-provider` 使用配置的实际导出端口 `20880` 和 `scheme=dubbo`。RPC 实例地址分别为 `172.28.0.21:20880`、`172.28.0.22:20880`，复用 HTTP 的 group 与权重（默认 `DEFAULT_GROUP`，5:1）。两类实例还固定包含 `argusgate.sdk.version=1`。在控制台确认两个服务各有两个健康实例，再发业务请求。
 
 环境变量名保持兼容：`ARGUSGATE_NACOS_ENABLED` 映射 `argusgate.sdk.enabled`，`NACOS_*` 映射 `argusgate.sdk.nacos.*`，`DEMO_NACOS_GROUP/IP/WEIGHT` 映射 SDK 注册参数；`DEMO_NACOS_SERVICE_NAME/PORT` 映射 `argusgate.demo.http.service-name/port`，`DEMO_DUBBO_*` 仍映射 `argusgate.demo.dubbo.*`。SDK 默认禁用，Compose 显式开启；注册 IP 由 Compose 的 `DEMO_NACOS_IP` 提供，SDK 自身不猜测 IP。完整映射和校验见 [配置参考](../docs/config-reference.md#demo-配置与旧环境变量映射)。SDK 只注册实例，网关路由仍需按第 2 节独立发布。
+
+两个 demo 分别设置 `DEMO_SERVICE_VERSION=v1`（A）和 `v2`（B），SDK 因此把版本写入 Nacos 元数据 `argusgate.service.version`。示例 `deploy/nacos/argusgate-gateway.json` 的 `demo-http` 路由带 `gray`：基线 `v1`、候选 `v2`、`API_KEY_ID` 分流、1000 基点（10%）、候选不可用回退基线。灰度演练步骤（真实执行前先取得明确批准）：
+
+1. 确认 Nacos 中 `demo-provider` 的两个实例分别带 `argusgate.service.version=v1` 和 `v2`；
+2. 重复发送带同一 API Key 的 `/api/demo/echo` 请求，观察访问日志 `grayCohort`、`grayVersion`、`grayFallback`；
+3. 查看 `/actuator/configsnapshot` 的 `routes[].gray` 摘要，确认热更新后的基线/候选/基点与 Nacos 一致；快照不返回请求头值、Key ID、owner 或分桶结果；
+4. 通过配置中心创建草稿并逐步提高或降低 `candidate-basis-points`，发布后确认旧 API Key 的归属不会在比例不变时来回跳变；回滚后确认新请求恢复旧比例；
+5. 先确认同一测试请求出现 `grayCohort=candidate grayVersion=v2 grayFallback=false`。示例只有一个 Key，默认 10% 下它命中基线。可在隔离演练环境临时发布 `10000` 基点，确认候选命中后再停 B，等待目录移除该实例。
+6. 用同一请求验证 `BASELINE` 返回 `v1`，日志显示 `grayCohort=candidate grayVersion=v1 grayFallback=true`。保持比例并改为 `FAIL`，确认返回 `503 SERVICE_UNAVAILABLE`。恢复 B 并回滚到演练前的配置，核对实例、快照和新请求归属。
+
+以上命令和检查项是操作说明；任务 012 的真实 Compose/Nacos 灰度演练未执行，不能把本文件当作通过证据。
 
 RPC 端口仅在 Compose 网络内使用，不向宿主机发布。若另行需要宿主机直连，新增映射也只绑定 `127.0.0.1`，两个容器须使用不同宿主机端口；普通网关调用不需要该映射。Dubbo 固定使用 `${dubbo.version}=3.3.7`、`dubbo` 协议与程序化 `ServiceConfig`，不启用 Dubbo 注册中心或 starter；实例注册由 ArgusGate SDK 负责。网关继续由自己的目录选择实例，并使用直连泛化 Reference、failfast 与零 Dubbo 重试。Dubbo 必须先导出，主应用 Ready 后 SDK 才注册；开启 Dubbo 却禁用 SDK 会启动失败，Dubbo 端口仅允许 `1..65535`，不支持随机端口回填。
 

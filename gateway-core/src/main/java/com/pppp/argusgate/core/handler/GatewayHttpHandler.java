@@ -59,8 +59,9 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             request.content().getBytes(request.content().readerIndex(), body);
             String remote = ctx.channel().remoteAddress() instanceof InetSocketAddress address
                     ? address.getAddress().getHostAddress() : "unknown";
+            // The HTTP/1 decoder maps each header octet to the corresponding Latin-1 character.
             GatewayRequest adapted = new GatewayRequest(request.method().name(), URI.create(request.uri()),
-                    headers, body, remote, traceId);
+                    headers, body, remote, traceId, java.nio.charset.StandardCharsets.ISO_8859_1);
             enqueue(ctx, new Pending(adapted, null, request.protocolVersion(), HttpUtil.isKeepAlive(request), head));
         } catch (IllegalArgumentException exception) {
             reject(ctx, new RejectedRequest(GatewayErrorCode.BAD_REQUEST,

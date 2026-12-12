@@ -78,9 +78,11 @@
 
 ### 3.1 标签与基数
 
-允许的标签名：`route`、`method`、`status`、`error_code`、`outcome`、`dimension`、`service`、`state`、`from_state`、`to_state`、`reason`、`source`、`result`、`dependency`、`event`。
+允许的标签名：`route`、`method`、`status`、`error_code`、`outcome`、`dimension`、`service`、`state`、`from_state`、`to_state`、`reason`、`source`、`result`、`dependency`、`event`、`cohort`、`fallback`、`initial`、`http_5xx`。
 
-禁止把原始路径、查询参数、traceId、API Key、owner、客户端 IP、实例 ID、完整上游 URL、配置修订摘要、请求头或响应体写入标签。
+`cohort` 固定为 `none`、`baseline`、`candidate`；`fallback` 固定为 `true`、`false`。二者只表达请求归属和是否回退，不携带版本名、实例 ID 或分桶结果，因此不会随灰度比例产生高基数。
+
+禁止把原始路径、查询参数、traceId、API Key、owner、客户端 IP、实例 ID、完整上游 URL、配置修订摘要、请求头、分流键值、完整哈希或响应体写入标签。
 
 归一化规则：
 
@@ -95,12 +97,14 @@
 
 | Micrometer 名称 | Prometheus 名称 | 类型 | 标签 | 语义 |
 |---|---|---|---|---|
-| `argusgate.http.requests` | `argusgate_http_requests_total` | Counter | `route`, `method`, `status`, `error_code`, `outcome` | 逻辑请求最终结果，重试多次只记一次 |
-| `argusgate.http.request.duration` | `argusgate_http_request_duration_seconds` | Timer / Histogram | `route`, `method`, `status`, `outcome` | 逻辑请求总耗时，包含重试和退避 |
-| `argusgate.http.upstream.attempts` | `argusgate_http_upstream_attempts_total` | Counter | `route`, `result` | 实际发起的上游尝试次数 |
-| `argusgate.http.upstream.duration` | `argusgate_http_upstream_duration_seconds` | Timer / Histogram | `route`, `result` | 单次上游尝试耗时 |
+| `argusgate.http.requests` | `argusgate_http_requests_total` | Counter | `route`, `method`, `status`, `error_code`, `outcome`, `cohort`, `fallback` | 逻辑请求最终结果，重试多次只记一次；`cohort` 是原始归属，`fallback=true` 表示候选意图回退到基线 |
+| `argusgate.http.request.duration` | `argusgate_http_request_duration_seconds` | Timer / Histogram | `route`, `method`, `status`, `outcome`, `cohort`, `fallback` | 逻辑请求总耗时，包含重试和退避 |
+| `argusgate.http.upstream.attempts` | `argusgate_http_upstream_attempts_total` | Counter | `route`, `cohort`, `result`, `initial`, `http_5xx` | 实际发起的上游尝试次数。`initial=true` 表示该逻辑请求的第一次派发，`http_5xx=true` 表示收到 500～599 响应。回退后的尝试记 `cohort="baseline"` |
+| `argusgate.http.upstream.duration` | `argusgate_http_upstream_duration_seconds` | Timer / Histogram | `route`, `cohort`, `result` | 单次上游尝试耗时 |
 | `argusgate.http.retries` | `argusgate_http_retries_total` | Counter | `route`, `reason` | 实际发生的重试次数，不含首次尝试 |
 | `argusgate.rate.limit.decisions` | `argusgate_rate_limit_decisions_total` | Counter | `route`, `dimension`, `outcome` | `allowed`、`rejected`、`degraded` 限流判断 |
+| `argusgate.gray.decisions` | `argusgate_gray_decisions_total` | Counter | `route`, `cohort`, `reason` | 每个逻辑请求一次灰度归属决定；`reason` 固定为 `bucket`、`key_missing`、`key_invalid`、`header_multiple`、`header_too_long`、`identity_missing` |
+| `argusgate.gray.outcomes` | `argusgate_gray_outcomes_total` | Counter | `route`, `outcome`, `reason` | 灰度回退和无可用实例的处理结果。`outcome` 为 `fallback` 或 `failed`，`reason` 为 `candidate_unavailable`、`candidate_exhausted`、`baseline_unavailable` |
 | `argusgate.circuit.state` | `argusgate_circuit_state` | Gauge | `route`, `state` | 当前熔断状态为 1，其余状态为 0 |
 | `argusgate.circuit.transitions` | `argusgate_circuit_transitions_total` | Counter | `route`, `from_state`, `to_state`, `reason` | 熔断状态转换 |
 | `argusgate.circuit.rejections` | `argusgate_circuit_rejections_total` | Counter | `route`, `state` | 熔断打开或半开许可耗尽导致的拒绝 |
@@ -128,6 +132,8 @@ Prometheus 输出还包含 Micrometer / Actuator 提供的 JVM、进程、GC 和
 - `result`：收到 `< 500` 的状态码为 `success`；5xx、连接失败、连接超时、响应超时或内部失败为 `failure`；尝试被取消为 `cancelled`。
 
 重试原因固定为 `status_502`、`status_503`、`status_504`、`connect_failure`、`connect_timeout`、`response_timeout`，不写入异常类名或原始错误文本。
+
+灰度相关标签固定为：`cohort=none|baseline|candidate`、`fallback=true|false`、灰度决定原因 `bucket|key_missing|key_invalid|header_multiple|header_too_long|identity_missing`、候选处理结果 `fallback|failed` 及 `candidate_unavailable|candidate_exhausted|baseline_unavailable`。指标中不出现基线/候选版本名、API Key ID、owner、请求头值、实例 ID、路由分桶号或完整哈希。
 
 限流维度使用大写 `ROUTE`、`API_KEY`、`OWNER`、`CLIENT_IP`，指标中归一为小写；未配置限流的路由不产生限流判断指标。未启用熔断的路由不产生熔断状态序列。
 
@@ -175,6 +181,22 @@ argusgate_dependency_state{state=~"down|degraded"} == 1
 
 # 重试原因分布
 sum by (route, reason) (rate(argusgate_http_retries_total[5m]))
+
+# 已完成灰度决策的请求中，候选归属的比例（鉴权或限流被拒的请求不进入分母）
+sum by (route) (rate(argusgate_gray_decisions_total{cohort="candidate"}[5m]))
+  / clamp_min(sum by (route) (rate(argusgate_gray_decisions_total[5m])), 1e-9)
+
+# 近 5 分钟实际派发给候选的逻辑请求数，每个请求只算首次派发
+sum by (route) (increase(argusgate_http_upstream_attempts_total{cohort="candidate",initial="true"}[5m]))
+
+# 各版本池的实际尝试速率，按成功、失败、取消和是否收到 5xx 区分
+sum by (route, cohort, result, http_5xx) (rate(argusgate_http_upstream_attempts_total{cohort!="none"}[5m]))
+
+# 各版本池的实际尝试 p95 耗时，单位为秒
+histogram_quantile(0.95, sum by (route, cohort, le) (rate(argusgate_http_upstream_duration_seconds_bucket{cohort!="none"}[5m])))
+
+# 灰度回退或无可用实例的速率
+sum by (route, outcome, reason) (rate(argusgate_gray_outcomes_total[5m]))
 ```
 
 Timer 使用 Prometheus histogram bucket，因此 p95/p99 可按 `le` 跨实例聚合；不要用不可聚合的本地 percentile 冒充全局分位数。
@@ -187,7 +209,7 @@ Timer 使用 Prometheus histogram bucket，因此 p95/p99 可按 `le` 跨实例�
 access traceId={} configVersion={} method={} path={} routeId={} upstreamService={}
 upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={}
 durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={}
-rateLimitDimension={} rateLimitRemaining={}
+rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={}
 ```
 
 | 字段 | 类型 / 取值 | 缺失值 | 说明 |
@@ -212,8 +234,11 @@ rateLimitDimension={} rateLimitRemaining={}
 | `rateLimitOutcome` | `not_applicable`、`allowed`、`rejected`、`degraded` | - | 未配置限流为 `not_applicable` |
 | `rateLimitDimension` | `ROUTE`、`API_KEY`、`OWNER`、`CLIENT_IP` | `-` | 大写枚举；未知为 `-` |
 | `rateLimitRemaining` | 非负整数 | `-` | 向下取整的剩余令牌；降级或未知为 `-` |
+| `grayCohort` | `none`、`baseline`、`candidate` | `none` | 非灰度路由为 `none`；回退请求仍保留原始 `candidate` 归属 |
+| `grayVersion` | 版本字符串 | `-` | 最后一次实际派发的版本。未派发或非灰度路由为 `-` |
+| `grayFallback` | `true` / `false` | `false` | 候选不可用且已实际向基线派发时为 `true` |
 
-`traceId`、`method`、`path`、`routeId`、`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner` 在输出前把空白和控制字符替换为 `_`，最长 512 字符，保证单行可解析。日志不记录查询参数、请求头、请求体、响应体、API Key 明文、Authorization、完整哈希、Redis Key、完整上游 URL 或凭据。
+`traceId`、`method`、`path`、`routeId`、`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner`、`grayVersion` 在输出前把空白和控制字符替换为 `_`，最长 512 字符，保证单行可解析。日志不记录查询参数、请求头值、请求体、响应体、API Key 明文、Authorization、完整哈希、Redis Key、完整上游 URL、分流键值或分桶结果。灰度为 `API_KEY_ID`/`OWNER` 时，`apiKeyId`、`owner` 沿用既有认证成功后的日志字段，不新增原始 Key、完整哈希或请求头值。
 
 控制台日志在输出前对 `accessToken`、`refreshToken`、独立字段 `token`、`password`、`secret`/`secretKey`、`clientSecret`、API Key 字段值和 `Bearer` 凭据做 `<redacted>` 替换，覆盖日志消息和异常文本。字段名边界避免把 `Client-RequestToken` 等关联标识误判为凭据。该规则定义在两个可部署模块的 `logging.pattern.console` 中，`LogRedactionTest` 读取真实配置验证；替换只作用于字段值，不改变访问日志字段顺序。
 
@@ -242,7 +267,14 @@ rateLimitDimension={} rateLimitRemaining={}
       "targetKind": "SERVICE",
       "serviceName": "demo-provider",
       "rateLimitEnabled": true,
-      "resilienceEnabled": true
+      "resilienceEnabled": true,
+      "gray": {
+        "baselineVersion": "v1",
+        "candidateVersion": "v2",
+        "candidateBasisPoints": 500,
+        "key": "API_KEY_ID",
+        "fallback": "BASELINE"
+      }
     }
   ]
 }
@@ -260,6 +292,7 @@ rateLimitDimension={} rateLimitRemaining={}
 | `routes[].serviceName` | `SERVICE` 或 `DUBBO` 目标出现 |
 | `routes[].interfaceName` / `method` | 仅 `DUBBO` 目标出现，来源于已校验配置的安全摘要 |
 | `routes[].rateLimitEnabled` / `resilienceEnabled` | 是否配置对应策略 |
+| `routes[].gray` | 灰度摘要：`baselineVersion`、`candidateVersion`、`candidateBasisPoints`、`key`、`fallback`；不返回请求头名/值、API Key ID、owner、分流键值或分桶结果 |
 
 静态目标只报告 `targetKind="STATIC"`，不返回完整上游 URL；任何目标都不返回凭据、API Key、哈希或 owner 明细。热更新成功后端点反映新快照；非法更新被拒绝时仍返回旧快照。并发读取只会看到完整的旧快照或完整的新快照。
 
@@ -287,6 +320,7 @@ rateLimitDimension={} rateLimitRemaining={}
 | 现象 | 首先查看 | 判读 |
 |---|---|---|
 | 下游 502 | `argusgate_http_upstream_attempts_total{result="failure"}`、`argusgate_http_retries_total`、访问日志 `upstreamService` / `upstreamInstance` / `upstreamAttempts` | 区分连接失败/超时与实际 5xx；实例被摘除时看 `argusgate_instance_health_events_total` |
+| 灰度流量异常 | `argusgate_gray_decisions_total`、`argusgate_gray_outcomes_total`、请求/尝试指标的 `cohort` 与 `fallback`、访问日志 `grayCohort` / `grayVersion` / `grayFallback` | 先看分桶原因是否大量 `key_missing`/`identity_missing`；`fallback=true` 表示候选不可用，检查候选版本的实例元数据和健康状态 |
 | 限流 429 | `argusgate_rate_limit_decisions_total{outcome="rejected"}`、访问日志 `rateLimitDimension` / `rateLimitRemaining` | 确认维度是否符合预期；`degraded` 是 Redis 故障，不是超限 |
 | 熔断 503 | `argusgate_circuit_state{state="open"}`、`argusgate_circuit_transitions_total`、`argusgate_circuit_rejections_total`、访问日志 `circuitState` / `circuitOutcome` | 先看打开原因和是否已到半开探测时间；拒绝不代表重试过 |
 | Nacos 断连 | `argusgate_dependency_state{dependency=~"nacos_.*"}`、`argusgate_dependency_events_total`、readiness 组件详情 `lastSuccess` | readiness 仍可能为 `UP`；使用旧配置和旧实例目录，`configVersion` 不再前进 |

@@ -29,13 +29,14 @@ public final class MicrometerGatewayMetrics implements GatewayMetrics, AutoClose
 
     @Override
     public void request(String route, String method, String status, String errorCode,
-                        String outcome, long durationNanos) {
-        requestMetrics.request(route, method, status, errorCode, outcome, durationNanos);
+                        String outcome, String cohort, boolean fallback, long durationNanos) {
+        requestMetrics.request(route, method, status, errorCode, outcome, cohort, fallback, durationNanos);
     }
 
     @Override
-    public void upstreamAttempt(String route, String result, long durationNanos) {
-        requestMetrics.upstreamAttempt(route, result, durationNanos);
+    public void upstreamAttempt(String route, String cohort, String result,
+            boolean initial, boolean http5xx, long durationNanos) {
+        requestMetrics.upstreamAttempt(route, cohort, result, initial, http5xx, durationNanos);
     }
 
     @Override
@@ -46,6 +47,16 @@ public final class MicrometerGatewayMetrics implements GatewayMetrics, AutoClose
     @Override
     public void rateLimit(String route, String dimension, String outcome) {
         requestMetrics.rateLimit(route, dimension, outcome);
+    }
+
+    @Override
+    public void grayDecision(String route, String cohort, String reason) {
+        requestMetrics.grayDecision(route, cohort, reason);
+    }
+
+    @Override
+    public void grayOutcome(String route, String outcome, String reason) {
+        requestMetrics.grayOutcome(route, outcome, reason);
     }
 
     @Override

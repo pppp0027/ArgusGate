@@ -35,7 +35,7 @@ public final class AccessLogFilter implements GatewayFilter {
 
     private static void write(RequestContext context, GatewayResponse response, boolean cancelled) {
         LOG.info(
-                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={}",
+                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={}",
                 safe(context.traceId()), context.snapshot().version(), safe(context.request().method()),
                 safe(context.request().path()),
                 safe(context.routeMatch() == null ? null : context.routeMatch().route().routeId()),
@@ -49,7 +49,10 @@ public final class AccessLogFilter implements GatewayFilter {
                 context.authFailure() == null ? "-" : context.authFailure().name().toLowerCase(Locale.ROOT),
                 context.rateLimitOutcome().name().toLowerCase(Locale.ROOT),
                 context.rateLimitDimension() == null ? "-" : context.rateLimitDimension().name(),
-                context.rateLimitRemaining() == null ? "-" : context.rateLimitRemaining());
+                context.rateLimitRemaining() == null ? "-" : context.rateLimitRemaining(),
+                context.grayCohort().logValue(),
+                context.grayVersion() == null ? "-" : safe(context.grayVersion()),
+                context.grayFallback());
     }
 
     private static String identityField(RequestContext context, boolean keyId) {

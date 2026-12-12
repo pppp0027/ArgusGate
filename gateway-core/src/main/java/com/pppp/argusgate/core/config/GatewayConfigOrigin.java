@@ -88,6 +88,16 @@ public record GatewayConfigOrigin(String source, String revision) {
                     field(digest, Integer.toString(circuit.permittedCallsInHalfOpen()));
                 }
             }
+            var gray = route.grayPolicy();
+            if (gray != null) {
+                field(digest, "gray:present");
+                field(digest, gray.baselineVersion());
+                field(digest, gray.candidateVersion());
+                field(digest, Integer.toString(gray.candidateBasisPoints()));
+                field(digest, gray.key().name());
+                field(digest, gray.headerName() == null ? "" : gray.headerName());
+                field(digest, gray.fallback().name());
+            }
         }
         field(digest, Integer.toString(candidate.apiKeys().size()));
         for (var key : candidate.apiKeys()) {

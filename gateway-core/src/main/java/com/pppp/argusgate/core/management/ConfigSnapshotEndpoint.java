@@ -59,6 +59,16 @@ public final class ConfigSnapshotEndpoint {
             }
             summary.put("rateLimitEnabled", route.rateLimitPolicy() != null);
             summary.put("resilienceEnabled", route.resiliencePolicy() != null);
+            if (route.grayPolicy() != null) {
+                var gray = route.grayPolicy();
+                Map<String, Object> graySummary = new LinkedHashMap<>();
+                graySummary.put("baselineVersion", gray.baselineVersion());
+                graySummary.put("candidateVersion", gray.candidateVersion());
+                graySummary.put("candidateBasisPoints", gray.candidateBasisPoints());
+                graySummary.put("key", gray.key().name());
+                graySummary.put("fallback", gray.fallback().name());
+                summary.put("gray", graySummary);
+            }
             routes.add(summary);
         }
         body.put("routes", routes);

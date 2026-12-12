@@ -7,6 +7,8 @@ import java.util.Set;
 
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
@@ -50,6 +52,23 @@ class GatewayConfigValidatorTest {
         assertFailure(new GatewayConfigCandidate(List.of(limited), List.of()),
                 new GatewayConfigCapabilities(false, false), "$.routes[0].rate-limit",
                 "requires Redis rate limiting");
+    }
+
+    @Test
+    void grayPoliciesRequireDiscoveryTargetsAndTheDiscoveryCapability() {
+        GrayPolicy policy = new GrayPolicy("v1", "v2", 500, GrayKey.HEADER, "X-User-Id");
+        Route staticTarget = new Route("demo", "/api/**", Set.of("GET"),
+                com.pppp.argusgate.model.route.UpstreamTarget.parse(URI.create("http://localhost:12345")),
+                0, AuthPolicy.NONE, null, null, policy);
+        assertFailure(new GatewayConfigCandidate(List.of(staticTarget), List.of()), enabled(),
+                "$.routes[0].gray", "requires a service discovery target");
+
+        Route serviceTarget = new Route("demo", "/api/**", Set.of("GET"),
+                new com.pppp.argusgate.model.route.UpstreamTarget.Service("demo-provider", ""),
+                0, AuthPolicy.NONE, null, null, policy);
+        assertFailure(new GatewayConfigCandidate(List.of(serviceTarget), List.of()),
+                new GatewayConfigCapabilities(false, true, false), "$.routes[0].gray",
+                "requires service discovery");
     }
 
     @Test

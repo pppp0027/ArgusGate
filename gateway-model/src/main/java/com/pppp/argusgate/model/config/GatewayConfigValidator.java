@@ -35,6 +35,17 @@ public final class GatewayConfigValidator {
             Route route = candidate.routes().get(index);
             String path = "$.routes[" + index + "]";
             String field = "argusgate.routes[" + index + "]";
+            if (route.grayPolicy() != null) {
+                if (route.target() instanceof UpstreamTarget.Static) {
+                    throw new GatewayConfigValidationException(path + ".gray",
+                            field + ".gray requires a service discovery target routeId="
+                                    + safe(route.routeId()));
+                }
+                if (!capabilities.serviceDiscovery()) {
+                    throw new GatewayConfigValidationException(path + ".gray",
+                            field + ".gray requires service discovery routeId=" + safe(route.routeId()));
+                }
+            }
             if (route.target() instanceof UpstreamTarget.Service service) {
                 if (!capabilities.serviceDiscovery()) {
                     throw new GatewayConfigValidationException(path + ".upstream-uri",

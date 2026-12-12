@@ -7,34 +7,43 @@ import java.util.Set;
 
 public record Route(String routeId, String pathPattern, Set<String> methods,
                     UpstreamTarget target, int stripPrefix, AuthPolicy authPolicy,
-                    RateLimitPolicy rateLimitPolicy, ResiliencePolicy resiliencePolicy) {
+                    RateLimitPolicy rateLimitPolicy, ResiliencePolicy resiliencePolicy,
+                    GrayPolicy grayPolicy) {
 
     public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
                  int stripPrefix, AuthPolicy authPolicy) {
-        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, null, null);
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, null, null, null);
     }
 
     public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
                  int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy) {
-        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, rateLimitPolicy, null);
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, rateLimitPolicy, null, null);
+    }
+
+    public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
+                 int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy,
+                 ResiliencePolicy resiliencePolicy) {
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, rateLimitPolicy,
+                resiliencePolicy, null);
     }
 
     public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
                  int stripPrefix, AuthPolicy authPolicy) {
-        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy, null, null);
+        this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy,
+                null, null, null);
     }
 
     public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
                  int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy) {
         this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy,
-                rateLimitPolicy, null);
+                rateLimitPolicy, null, null);
     }
 
     public Route(String routeId, String pathPattern, Set<String> methods, URI upstreamUri,
                  int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy,
                  ResiliencePolicy resiliencePolicy) {
         this(routeId, pathPattern, methods, UpstreamTarget.parse(upstreamUri), stripPrefix, authPolicy,
-                rateLimitPolicy, resiliencePolicy);
+                rateLimitPolicy, resiliencePolicy, null);
     }
 
     public URI upstreamUri() {
@@ -95,6 +104,11 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
                 || rateLimitPolicy.dimension() == RateLimitDimension.OWNER)
                 && authPolicy != AuthPolicy.API_KEY) {
             throw new IllegalArgumentException("rate-limit.dimension requires auth-policy API_KEY");
+        }
+        if (grayPolicy != null
+                && (grayPolicy.key() == GrayKey.API_KEY_ID || grayPolicy.key() == GrayKey.OWNER)
+                && authPolicy != AuthPolicy.API_KEY) {
+            throw new IllegalArgumentException("gray.key requires auth-policy API_KEY");
         }
     }
 }

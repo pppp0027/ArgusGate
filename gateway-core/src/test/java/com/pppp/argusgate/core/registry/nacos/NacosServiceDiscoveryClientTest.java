@@ -12,6 +12,7 @@ import com.alibaba.nacos.api.naming.NamingService;
 import com.alibaba.nacos.api.naming.listener.EventListener;
 import com.alibaba.nacos.api.naming.listener.NamingEvent;
 import com.alibaba.nacos.api.naming.pojo.Instance;
+import com.pppp.argusgate.core.registry.ServiceVersionStatus;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -60,6 +61,47 @@ class NacosServiceDiscoveryClientTest {
                 assertThat(instance.instanceId()).isEqualTo("127.0.0.1#8082#DEFAULT#DEFAULT_GROUP@@demo-provider");
                 assertThat(instance.selectable()).isTrue();
             });
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    void readsOnlyTheServiceVersionMetadataAndKeepsInvalidValuesOutOfGraySelection() throws Exception {
+        Instance valid = sdk("10.0.0.1", 8082, 1, true, true,
+                Map.of("scheme", "http", "argusgate.service.version", "v2", "password", "secret"));
+        valid.setInstanceId("valid");
+        Instance invalid = sdk("10.0.0.2", 8083, 1, true, true,
+                Map.of("argusgate.service.version", "v 2"));
+        invalid.setInstanceId("invalid");
+        Instance absent = sdk("10.0.0.3", 8084, 1, true, true, Map.of());
+        absent.setInstanceId("absent");
+        when(naming.getAllInstances("demo", "DEFAULT_GROUP", false))
+                .thenReturn(List.of(valid, invalid, absent));
+        NacosServiceDiscoveryClient client = new NacosServiceDiscoveryClient(naming, "DEFAULT_GROUP");
+        try {
+            List<UpstreamInstance> instances = client.instances("demo");
+            assertThat(instances).hasSize(3);
+            assertThat(instances).filteredOn(instance -> instance.instanceId().equals("valid"))
+                    .singleElement().satisfies(instance -> {
+                        assertThat(instance.versionStatus()).isEqualTo(ServiceVersionStatus.VALID);
+                        assertThat(instance.serviceVersion()).isEqualTo("v2");
+                        assertThat(instance.grayEligible()).isTrue();
+                        assertThat(instance.hasServiceVersion("v2")).isTrue();
+                    });
+            assertThat(instances).filteredOn(instance -> instance.instanceId().equals("invalid"))
+                    .singleElement().satisfies(instance -> {
+                        assertThat(instance.versionStatus()).isEqualTo(ServiceVersionStatus.INVALID);
+                        assertThat(instance.serviceVersion()).isNull();
+                        assertThat(instance.selectable()).isTrue();
+                        assertThat(instance.grayEligible()).isFalse();
+                    });
+            assertThat(instances).filteredOn(instance -> instance.instanceId().equals("absent"))
+                    .singleElement().satisfies(instance -> {
+                        assertThat(instance.versionStatus()).isEqualTo(ServiceVersionStatus.ABSENT);
+                        assertThat(instance.serviceVersion()).isNull();
+                        assertThat(instance.grayEligible()).isFalse();
+                    });
         } finally {
             client.close();
         }

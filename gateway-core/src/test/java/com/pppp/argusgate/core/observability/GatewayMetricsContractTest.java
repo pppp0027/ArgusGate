@@ -12,13 +12,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 class GatewayMetricsContractTest {
 
     @Test
-    void exposesOnlyTheFourHotPathRecordingGroups() {
+    void exposesOnlyTheHotPathRecordingGroups() {
         Set<String> declared = Arrays.stream(GatewayMetrics.class.getDeclaredMethods())
                 .filter(method -> !method.isSynthetic())
                 .map(Method::getName)
                 .collect(Collectors.toSet());
 
-        assertThat(declared).containsExactlyInAnyOrder("request", "upstreamAttempt", "retry", "rateLimit");
+        assertThat(declared).containsExactlyInAnyOrder(
+                "request", "upstreamAttempt", "retry", "rateLimit", "grayDecision", "grayOutcome");
     }
 
     @Test
@@ -29,6 +30,7 @@ class GatewayMetricsContractTest {
                 .map(Method::getName)
                 .collect(Collectors.toSet());
 
-        assertThat(exposed).containsExactlyInAnyOrder("request", "upstreamAttempt", "retry", "rateLimit");
+        assertThat(exposed).containsExactlyInAnyOrder(
+                "request", "upstreamAttempt", "retry", "rateLimit", "grayDecision", "grayOutcome");
     }
 }

@@ -50,8 +50,8 @@ class ManagementConfigurationTest {
             assertThat(metrics).isSameAs(GatewayMetrics.NOOP);
 
             assertThatCode(() -> {
-                metrics.request("route", "GET", "200", "none", "success", 1);
-                metrics.upstreamAttempt("route", "success", 1);
+                metrics.request("route", "GET", "200", "none", "success", "none", false, 1);
+                metrics.upstreamAttempt("route", "none", "success", true, false, 1);
                 metrics.retry("route", "status_503");
                 metrics.rateLimit("route", "ROUTE", "allowed");
             }).doesNotThrowAnyException();

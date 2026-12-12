@@ -10,15 +10,22 @@ public interface GatewayMetrics {
     };
 
     default void request(String route, String method, String status, String errorCode,
-                         String outcome, long durationNanos) {
+                         String outcome, String cohort, boolean fallback, long durationNanos) {
     }
 
-    default void upstreamAttempt(String route, String result, long durationNanos) {
+    default void upstreamAttempt(String route, String cohort, String result,
+            boolean initial, boolean http5xx, long durationNanos) {
     }
 
     default void retry(String route, String reason) {
     }
 
     default void rateLimit(String route, String dimension, String outcome) {
+    }
+
+    default void grayDecision(String route, String cohort, String reason) {
+    }
+
+    default void grayOutcome(String route, String outcome, String reason) {
     }
 }

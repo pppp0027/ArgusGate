@@ -13,8 +13,16 @@ import java.util.function.Predicate;
 public final class SmoothWeightedRoundRobin {
 
     private final Map<String, BigDecimal> currentWeights = new HashMap<>();
+    // Each instance belongs to just one version. Only all-version traffic overlaps these pools.
+    private final Map<String, BigDecimal> versionWeights = new HashMap<>();
     private List<UpstreamInstance> instances = List.of();
     private List<BigDecimal> weights = List.of();
+
+    /** Drops the retained score for one instance, for example after its service version changes. */
+    public void reset(String instanceId) {
+        currentWeights.remove(instanceId);
+        versionWeights.remove(instanceId);
+    }
 
     public void update(List<UpstreamInstance> latest) {
         instances = latest.stream().sorted(Comparator.comparing(UpstreamInstance::instanceId)).toList();
@@ -29,6 +37,7 @@ public final class SmoothWeightedRoundRobin {
             nextWeights.add(weight);
             retained.put(instance.instanceId(), currentWeights.getOrDefault(instance.instanceId(), BigDecimal.ZERO));
         }
+        versionWeights.keySet().retainAll(retained.keySet());
         currentWeights.clear();
         currentWeights.putAll(retained);
         weights = List.copyOf(nextWeights);
@@ -39,6 +48,15 @@ public final class SmoothWeightedRoundRobin {
      * current weight nor have it reduced, so they rejoin the distribution at their retained state.
      */
     public Optional<UpstreamInstance> select(Predicate<UpstreamInstance> eligible) {
+        return select(eligible, currentWeights);
+    }
+
+    Optional<UpstreamInstance> selectVersioned(Predicate<UpstreamInstance> eligible) {
+        return select(eligible, versionWeights);
+    }
+
+    private Optional<UpstreamInstance> select(Predicate<UpstreamInstance> eligible,
+                                               Map<String, BigDecimal> scores) {
         UpstreamInstance selected = null;
         BigDecimal greatest = null;
         BigDecimal eligibleTotal = BigDecimal.ZERO;
@@ -48,8 +66,8 @@ public final class SmoothWeightedRoundRobin {
                 continue;
             }
             BigDecimal weight = weights.get(i);
-            BigDecimal current = currentWeights.get(instance.instanceId()).add(weight);
-            currentWeights.put(instance.instanceId(), current);
+            BigDecimal current = scores.getOrDefault(instance.instanceId(), BigDecimal.ZERO).add(weight);
+            scores.put(instance.instanceId(), current);
             eligibleTotal = eligibleTotal.add(weight);
             if (greatest == null || current.compareTo(greatest) > 0) {
                 greatest = current;
@@ -57,7 +75,7 @@ public final class SmoothWeightedRoundRobin {
             }
         }
         if (selected != null) {
-            currentWeights.put(selected.instanceId(), greatest.subtract(eligibleTotal));
+            scores.put(selected.instanceId(), greatest.subtract(eligibleTotal));
         }
         return Optional.ofNullable(selected);
     }

@@ -21,21 +21,23 @@ import java.util.concurrent.TimeUnit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
-import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.gray.GrayRoutingFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
-import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.observability.micrometer.MicrometerGatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitDecision;
 import com.pppp.argusgate.core.ratelimit.RateLimitFailureMode;
 import com.pppp.argusgate.core.ratelimit.RateLimitFilter;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
+import com.pppp.argusgate.core.registry.ServiceVersionStatus;
+import com.pppp.argusgate.core.registry.UpstreamInstance;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
@@ -45,12 +47,16 @@ import com.pppp.argusgate.core.resilience.DelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
 import com.pppp.argusgate.model.route.RetryPolicy;
 import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
@@ -92,6 +98,40 @@ class RequestMetricsIntegrationTest {
             assertThat(counter(fixture, "argusgate.http.retries", "route", "demo", "reason", "status_503"))
                     .isEqualTo(1.0);
         }
+    }
+
+    @Test
+    void grayMetricsSeparateIntentFirstDispatchRetryAndFallbackAfterAuth() throws Exception {
+        Route route = new Route("demo", "/api/**", Set.of("GET"), new UpstreamTarget.Service("demo", ""),
+                1, AuthPolicy.API_KEY, null, retryingRoute().resiliencePolicy(),
+                new GrayPolicy("v1", "v2", 10000, GrayKey.API_KEY_ID));
+        try (Fixture fixture = new Fixture(route, Duration.ofSeconds(2))) {
+            fixture.directory.replace("demo", List.of(versioned("a", "v2", 8081),
+                    versioned("b", "v2", 8082), versioned("c", "v1", 8083)));
+            assertThat(fixture.processor.process(request(null)).join().status()).isEqualTo(401);
+            assertThat(fixture.registry.find("argusgate.gray.decisions").counters()).isEmpty();
+            fixture.exchanges.add(response(503, "unavailable"));
+            fixture.exchanges.add(CompletableFuture.failedFuture(new HttpConnectTimeoutException("connect timeout")));
+            fixture.exchanges.add(response(200, "ok"));
+            assertThat(fixture.processor.process(request(TEST_KEY)).join().status()).isEqualTo(200);
+            assertThat(counter(fixture, "argusgate.gray.decisions", "cohort", "candidate")).isEqualTo(1);
+            assertThat(counter(fixture, "argusgate.gray.outcomes", "outcome", "fallback",
+                    "reason", "candidate_exhausted")).isEqualTo(1);
+            assertThat(counter(fixture, "argusgate.http.requests", "cohort", "candidate",
+                    "fallback", "true", "status", "200")).isEqualTo(1);
+            String attempts = "argusgate.http.upstream.attempts";
+            assertThat(counter(fixture, attempts, "cohort", "candidate", "initial", "true",
+                    "http_5xx", "true", "result", "failure")).isEqualTo(1);
+            assertThat(counter(fixture, attempts, "cohort", "candidate", "initial", "false",
+                    "http_5xx", "false", "result", "failure")).isEqualTo(1);
+            assertThat(counter(fixture, attempts, "cohort", "baseline", "initial", "false",
+                    "http_5xx", "false", "result", "success")).isEqualTo(1);
+        }
+    }
+
+    private static UpstreamInstance versioned(String id, String version, int port) {
+        return new UpstreamInstance("demo", id, "127.0.0.1", port, 1, true, true, "http",
+                ServiceVersionStatus.VALID, version);
     }
 
     @Test
@@ -237,6 +277,7 @@ class RequestMetricsIntegrationTest {
         final SimpleMeterRegistry registry = new SimpleMeterRegistry();
         final Deque<CompletableFuture<HttpResponse<byte[]>>> exchanges = new ArrayDeque<>();
         final GatewayRequestProcessor processor;
+        final ServiceDirectory directory = new ServiceDirectory();
         boolean allow = true;
         boolean rateLimitFailure;
 
@@ -247,10 +288,9 @@ class RequestMetricsIntegrationTest {
             ApiKey key = new ApiKey("test-id", "test-owner", hash, ApiKey.Status.ACTIVE, null, Set.of("demo"));
             GatewayConfigStore store = new GatewayConfigStore(
                     new GatewayConfigCandidate(List.of(route), List.of(key)), clock,
-                    new GatewayConfigCapabilities(false, true), null);
+                    new GatewayConfigCapabilities(true, true), null);
             CircuitBreakerRegistry circuits = new CircuitBreakerRegistry();
             store.onReconcile(circuits::reconcile);
-            ServiceDirectory directory = new ServiceDirectory();
             MicrometerGatewayMetrics metrics = new MicrometerGatewayMetrics(registry, store, directory,
                     circuits, new DependencyStateRegistry());
             HttpClient client = mock(HttpClient.class);
@@ -280,7 +320,7 @@ class RequestMetricsIntegrationTest {
                                 }
                                 return CompletableFuture.completedFuture(new RateLimitDecision(
                                         allow, allow ? 2 : 0, allow ? 0 : 1000, 1234));
-                            }, true, RateLimitFailureMode.FAIL_OPEN, metrics)),
+                            }, true, RateLimitFailureMode.FAIL_OPEN, metrics), new GrayRoutingFilter(metrics)),
                     executor, new GatewayErrors(MAPPER), new com.pppp.argusgate.core.lifecycle.InFlightRequests(),
                     metrics);
         }

@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.handler;
 
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
 import java.util.Set;
@@ -11,21 +12,26 @@ import java.util.concurrent.atomic.AtomicReference;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import com.pppp.argusgate.core.error.GatewayErrorCode;
-import com.pppp.argusgate.core.request.RequestContext;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
-import com.pppp.argusgate.core.route.RouteFilter;
+import com.pppp.argusgate.core.gray.GrayRoutingFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
-import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.core.support.GatewayTestProcessors;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
+import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.DecoderResult;
 import io.netty.handler.codec.http.DefaultFullHttpRequest;
@@ -33,6 +39,8 @@ import io.netty.handler.codec.http.FullHttpRequest;
 import io.netty.handler.codec.http.FullHttpResponse;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpMethod;
+import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http.HttpRequestDecoder;
 import io.netty.handler.codec.http.HttpUtil;
 import io.netty.handler.codec.http.HttpVersion;
 import org.junit.jupiter.api.Test;
@@ -77,6 +85,48 @@ class GatewayHttpHandlerTest {
         assertThat(response.status().code()).isEqualTo(400);
         assertThat(response.content().toString(java.nio.charset.StandardCharsets.UTF_8)).contains("BAD_REQUEST");
         channel.finish();
+    }
+
+    @Test
+    void grayHeadersUseOriginalUtf8OctetsAndNeverAppearInErrorsOrAccessLogs() {
+        var gray = new GrayPolicy("v1", "v2", 10000, GrayKey.HEADER, "X-User-Id");
+        var route = new Route("demo", "/demo", Set.of("GET"), new UpstreamTarget.Service("demo-provider", ""),
+                0, AuthPolicy.NONE, null, null, gray);
+        var store = new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()),
+                Clock.systemUTC(), new GatewayConfigCapabilities(true, false), null);
+        var processor = GatewayTestProcessors.create(store,
+                List.of(new AccessLogFilter(), new RouteFilter(), new GrayRoutingFilter(null)),
+                new HttpUpstreamInvoker(HttpClient.newHttpClient(), java.time.Duration.ofSeconds(1),
+                        new HttpHeaderPolicy()), java.time.Duration.ofSeconds(1), new GatewayErrors(new ObjectMapper()));
+        var log = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        log.addAppender(appender);
+        var channel = new EmbeddedChannel(new HttpRequestDecoder(), new HttpObjectAggregator(8192),
+                new GatewayHttpHandler(processor));
+        try {
+            String key = "private-" + "é".repeat(508);
+            for (String value : List.of(key, key + "x")) {
+                String raw = "GET /demo HTTP/1.1\r\nHost: localhost\r\nx-user-id: " + value + "\r\n\r\n";
+                channel.writeInbound(Unpooled.copiedBuffer(raw, StandardCharsets.UTF_8));
+                channel.runPendingTasks();
+                FullHttpResponse response = channel.readOutbound();
+                try {
+                    assertThat(response.status().code()).isEqualTo(503);
+                    assertThat(response.content().toString(StandardCharsets.UTF_8)).doesNotContain("private-");
+                    assertThat(response.headers().toString()).doesNotContain("private-");
+                } finally {
+                    response.release();
+                }
+                String message = appender.list.get(appender.list.size() - 1).getFormattedMessage();
+                assertThat(message).contains(value.equals(key) ? "grayCohort=candidate" : "grayCohort=baseline")
+                        .contains("grayVersion=- grayFallback=false").doesNotContain("private-");
+            }
+        } finally {
+            channel.finishAndReleaseAll();
+            log.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

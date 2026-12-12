@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core.config;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -41,6 +42,7 @@ final class RouteYamlNodeValidator {
                     case "resilience" -> validateResilience(entry.getValue(), field, environment);
                     case "rate-limit" -> validatePolicy(entry.getValue(), field,
                             RouteYamlSchema.RATE_LIMIT_FIELDS, environment);
+                    case "gray" -> validateGray(entry.getValue(), field, environment);
                     case "methods" -> validateMethods(entry.getValue(), field);
                     case "strip-prefix" -> requireInteger(entry.getValue(), field, environment);
                     default -> requireScalar(entry.getValue(), field, Tag.STR);
@@ -80,6 +82,25 @@ final class RouteYamlNodeValidator {
                 case "circuit-breaker" -> validatePolicy(entry.getValue(), field,
                         RouteYamlSchema.CIRCUIT_BREAKER_FIELDS, environment);
                 case "timeout" -> requireDuration(entry.getValue(), field, environment);
+                default -> throw RouteYamlSchema.invalid(field, "is unsupported");
+            }
+        }
+    }
+
+    private static void validateGray(Node value, String path, ConfigurableEnvironment environment) {
+        Map<String, Node> gray = requireObject(value, path, RouteYamlSchema.GRAY_FIELDS, false);
+        for (String required : List.of("baseline-version", "candidate-version",
+                "candidate-basis-points", "key")) {
+            if (!gray.containsKey(required)) {
+                throw RouteYamlSchema.invalid(path + "." + required, "must be set");
+            }
+        }
+        for (var entry : gray.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "candidate-basis-points" -> requireInteger(entry.getValue(), field, environment);
+                case "baseline-version", "candidate-version", "key", "header-name", "fallback" ->
+                        requireScalar(entry.getValue(), field, Tag.STR);
                 default -> throw RouteYamlSchema.invalid(field, "is unsupported");
             }
         }

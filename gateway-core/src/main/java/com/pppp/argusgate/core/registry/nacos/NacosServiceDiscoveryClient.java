@@ -13,6 +13,7 @@ import com.alibaba.nacos.api.naming.listener.EventListener;
 import com.alibaba.nacos.api.naming.listener.NamingEvent;
 import com.alibaba.nacos.api.naming.pojo.Instance;
 import com.pppp.argusgate.core.registry.ServiceDiscoveryClient;
+import com.pppp.argusgate.core.registry.ServiceVersionStatus;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -147,6 +148,7 @@ public final class NacosServiceDiscoveryClient implements ServiceDiscoveryClient
     private List<UpstreamInstance> convert(String service, List<Instance> instances) {
         List<UpstreamInstance> result = new ArrayList<>();
         int rejected = 0;
+        int invalidVersion = 0;
         for (Instance instance : instances) {
             try {
                 if (instance == null) {
@@ -155,12 +157,20 @@ public final class NacosServiceDiscoveryClient implements ServiceDiscoveryClient
                 }
                 Map<String, String> metadata = instance.getMetadata();
                 String scheme = metadata == null ? "http" : metadata.getOrDefault("scheme", "http");
+                ServiceVersionStatus versionStatus = ServiceVersionStatus.classify(
+                        metadata == null ? null : metadata.get(ServiceVersionStatus.METADATA_KEY));
+                String serviceVersion = versionStatus == ServiceVersionStatus.VALID
+                        ? metadata.get(ServiceVersionStatus.METADATA_KEY) : null;
+                if (versionStatus == ServiceVersionStatus.INVALID) {
+                    invalidVersion++;
+                }
                 String id = instance.getInstanceId();
                 if (id == null || id.isBlank()) {
                     id = service + ":" + instance.getClusterName() + ":" + instance.getIp() + ":" + instance.getPort();
                 }
                 UpstreamInstance converted = new UpstreamInstance(service, id, instance.getIp(), instance.getPort(),
-                        instance.getWeight(), instance.isHealthy(), instance.isEnabled(), scheme);
+                        instance.getWeight(), instance.isHealthy(), instance.isEnabled(), scheme,
+                        versionStatus, serviceVersion);
                 if (converted.selectable()) {
                     result.add(converted);
                 } else {
@@ -172,6 +182,9 @@ public final class NacosServiceDiscoveryClient implements ServiceDiscoveryClient
         }
         if (rejected > 0) {
             LOG.warn("discovery SDK instances filtered rejectedCount={}", rejected);
+        }
+        if (invalidVersion > 0) {
+            LOG.warn("discovery instances with invalid service version excludedFromGrayCount={}", invalidVersion);
         }
         return result.stream().sorted(java.util.Comparator.comparing(UpstreamInstance::instanceId)).toList();
     }

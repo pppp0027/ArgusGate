@@ -11,7 +11,8 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.Map;
 
 @ArgusGateService(service = "${argusgate.demo.http.service-name:demo-provider}",
-        port = "${argusgate.demo.http.port:}")
+        port = "${argusgate.demo.http.port:}",
+        version = "${DEMO_SERVICE_VERSION:v1}")
 @RestController
 public class EchoController {
 

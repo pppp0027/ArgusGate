@@ -74,6 +74,30 @@ class ConfigSnapshotEndpointTest {
     }
 
     @Test
+    void graySummaryContainsOnlyTheDeclaredVersionsRatioKeyTypeAndFallback() {
+        Route grayRoute = new Route("gray-demo", "/api/gray/**", Set.of("GET"),
+                new UpstreamTarget.Service("demo-provider", ""), 0, AuthPolicy.NONE, null, null,
+                new com.pppp.argusgate.model.route.GrayPolicy("v1", "v2", 500,
+                        com.pppp.argusgate.model.route.GrayKey.HEADER, "X-User-Id",
+                        com.pppp.argusgate.model.route.GrayFallback.FAIL));
+        ConfigSnapshotEndpoint endpoint = new ConfigSnapshotEndpoint(store(candidate(grayRoute)));
+
+        Map<String, Object> snapshot = endpoint.snapshot();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> routes = (List<Map<String, Object>>) snapshot.get("routes");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> gray = (Map<String, Object>) route(routes, "gray-demo").get("gray");
+
+        assertThat(gray).containsEntry("baselineVersion", "v1")
+                .containsEntry("candidateVersion", "v2")
+                .containsEntry("candidateBasisPoints", 500)
+                .containsEntry("key", "HEADER")
+                .containsEntry("fallback", "FAIL")
+                .doesNotContainKeys("headerName", "headerValue", "apiKeyId", "owner", "bucket");
+        assertThat(snapshot.toString()).doesNotContain("X-User-Id");
+    }
+
+    @Test
     void dubboSummaryIncludesOnlyTheAllowlistedTargetIdentity() {
         var rpc = new Route("rpc", "/rpc", Set.of("POST"), new UpstreamTarget.Dubbo("rpc-provider",
                 "com.example.EchoService", "echo", List.of("com.example.PrivatePayload"),

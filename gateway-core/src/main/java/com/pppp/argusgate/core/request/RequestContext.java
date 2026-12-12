@@ -6,6 +6,7 @@ import java.util.Objects;
 import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.gray.GrayCohort;
 import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
 import com.pppp.argusgate.core.resilience.CircuitOutcome;
 import com.pppp.argusgate.core.resilience.CircuitState;
@@ -43,6 +44,9 @@ public final class RequestContext {
     private volatile int upstreamAttempts;
     private volatile CircuitState circuitState = CircuitState.DISABLED;
     private volatile CircuitOutcome circuitOutcome = CircuitOutcome.NOT_APPLICABLE;
+    private volatile GrayCohort grayCohort = GrayCohort.NONE;
+    private volatile String grayVersion;
+    private volatile boolean grayFallback;
 
     private final GatewayConfigSnapshot snapshot;
 
@@ -113,5 +117,21 @@ public final class RequestContext {
     public CircuitOutcome circuitOutcome() { return circuitOutcome; }
     public void circuitOutcome(CircuitOutcome outcome) {
         circuitOutcome = outcome == null ? CircuitOutcome.NOT_APPLICABLE : outcome;
+    }
+    public GrayCohort grayCohort() { return grayCohort; }
+    public void grayCohort(GrayCohort cohort) {
+        grayCohort = cohort == null ? GrayCohort.NONE : cohort;
+    }
+    public String grayVersion() { return grayVersion; }
+    public void grayVersion(String version) { grayVersion = version; }
+    public boolean grayFallback() { return grayFallback; }
+    public void grayFallback(boolean fallback) { grayFallback = fallback; }
+
+    /** Cohort of an actual upstream attempt, after any fallback has been applied. */
+    public String grayAttemptCohort() {
+        if (grayCohort == GrayCohort.NONE) {
+            return "none";
+        }
+        return grayCohort == GrayCohort.BASELINE || grayFallback ? "baseline" : "candidate";
     }
 }

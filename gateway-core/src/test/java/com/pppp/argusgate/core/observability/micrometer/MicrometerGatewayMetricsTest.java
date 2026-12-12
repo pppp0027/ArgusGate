@@ -46,6 +46,8 @@ class MicrometerGatewayMetricsTest {
             "argusgate.http.upstream.duration",
             "argusgate.http.retries",
             "argusgate.rate.limit.decisions",
+            "argusgate.gray.decisions",
+            "argusgate.gray.outcomes",
             "argusgate.circuit.state",
             "argusgate.circuit.transitions",
             "argusgate.circuit.rejections",
@@ -84,11 +86,14 @@ class MicrometerGatewayMetricsTest {
         MicrometerGatewayMetrics metrics = new MicrometerGatewayMetrics(
                 registry, store, liveDirectory, circuits, dependencies);
 
-        metrics.request("bad route/with spaces", "brew", "429", "RATE_LIMITED", "failure", 2_000_000);
-        metrics.request(null, "get", "200", "none", "success", 1_000_000);
-        metrics.upstreamAttempt("bad route/with spaces", "failure", 3_000_000);
+        metrics.request("bad route/with spaces", "brew", "429", "RATE_LIMITED", "failure",
+                "candidate", true, 2_000_000);
+        metrics.request(null, "get", "200", "none", "success", null, false, 1_000_000);
+        metrics.upstreamAttempt("bad route/with spaces", "candidate", "failure", true, true, 3_000_000);
         metrics.retry("bad route/with spaces", "status_503");
         metrics.rateLimit("rate route", "API_KEY", "degraded");
+        metrics.grayDecision("bad route/with spaces", "candidate", "bucket");
+        metrics.grayOutcome("bad route/with spaces", "fallback", "candidate_unavailable");
 
         String routeId = CIRCUIT_ROUTE.routeId();
         CircuitDecision.Allowed admission =
@@ -108,10 +113,12 @@ class MicrometerGatewayMetricsTest {
 
         Counter requests = registry.get("argusgate.http.requests")
                 .tag("route", "bad_route_with_spaces").tag("method", "OTHER").tag("status", "429")
-                .tag("error_code", "RATE_LIMITED").tag("outcome", "failure").counter();
+                .tag("error_code", "RATE_LIMITED").tag("outcome", "failure")
+                .tag("cohort", "candidate").tag("fallback", "true").counter();
         assertThat(requests.count()).isEqualTo(1.0);
         assertThat(requests.getId().getTags()).extracting(Tag::getKey)
-                .containsExactlyInAnyOrder("route", "method", "status", "error_code", "outcome");
+                .containsExactlyInAnyOrder(
+                        "route", "method", "status", "error_code", "outcome", "cohort", "fallback");
         assertThat(registry.get("argusgate.http.requests").tag("route", "unmatched")
                 .tag("method", "GET").tag("outcome", "success").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("argusgate.http.request.duration").tag("route", "bad_route_with_spaces")
@@ -119,12 +126,18 @@ class MicrometerGatewayMetricsTest {
         assertThat(registry.get("argusgate.http.request.duration").tag("route", "bad_route_with_spaces")
                 .timer().totalTime(java.util.concurrent.TimeUnit.MILLISECONDS)).isEqualTo(2.0);
         assertThat(registry.get("argusgate.http.upstream.attempts").tag("route", "bad_route_with_spaces")
-                .tag("result", "failure").counter().count()).isEqualTo(1.0);
+                .tag("cohort", "candidate").tag("result", "failure")
+                .tag("initial", "true").tag("http_5xx", "true").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("argusgate.http.upstream.duration").timer().count()).isEqualTo(1);
         assertThat(registry.get("argusgate.http.retries").tag("reason", "status_503").counter().count())
                 .isEqualTo(1.0);
         assertThat(registry.get("argusgate.rate.limit.decisions").tag("route", "rate_route")
                 .tag("dimension", "api_key").tag("outcome", "degraded").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("argusgate.gray.decisions").tag("route", "bad_route_with_spaces")
+                .tag("cohort", "candidate").tag("reason", "bucket").counter().count()).isEqualTo(1.0);
+        assertThat(registry.get("argusgate.gray.outcomes").tag("route", "bad_route_with_spaces")
+                .tag("outcome", "fallback").tag("reason", "candidate_unavailable").counter().count())
+                .isEqualTo(1.0);
         assertThat(registry.get("argusgate.circuit.transitions").tag("route", "cb_route_with_spaces")
                 .tag("from_state", "closed").tag("to_state", "open").counter().count()).isEqualTo(1.0);
         assertThat(registry.get("argusgate.circuit.rejections").tag("state", "open").counter().count())
@@ -287,8 +300,8 @@ class MicrometerGatewayMetricsTest {
                 failing, store, directory, circuits, dependencies);
 
         assertThatCode(() -> {
-            metrics.request("route", "GET", "200", "none", "success", 1);
-            metrics.upstreamAttempt("route", "success", 1);
+            metrics.request("route", "GET", "200", "none", "success", "none", false, 1);
+            metrics.upstreamAttempt("route", "none", "success", true, false, 1);
             metrics.retry("route", "status_503");
             metrics.rateLimit("route", "ROUTE", "allowed");
             String routeId = CIRCUIT_ROUTE.routeId();

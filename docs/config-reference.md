@@ -31,7 +31,7 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 
 每个请求在进入处理器时固定快照，更新后进入的新请求使用新版本；在途请求沿用原版本，包括路由匹配、鉴权和上游目标。Netty 的 400、413 拒绝请求也记录所固定的版本。配置版本只用于日志追踪，不加入客户端错误响应。
 
-除 Nacos 外，当前不提供配置发布、回滚或文件监听入口；直接修改 YAML 文件不会刷新运行中的配置。`/actuator/configsnapshot` 是只读诊断端点，不能修改配置。历史版本、持久化、审计和回滚留待后续任务。
+配置中心通过 Nacos 发布和回滚完整配置，网关直接订阅 Nacos。直接修改 YAML 文件不会刷新运行中的配置。`/actuator/configsnapshot` 是只读诊断端点，不能修改配置。
 
 ## argusgate.server
 
@@ -205,7 +205,7 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 | 配置项 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
-| `gateway-capabilities.service-discovery` | `ARGUSGATE_CENTER_SERVICE_DISCOVERY` | `true` | 关闭时拒绝 `upstream-uri` 服务目标与 Dubbo 目标 |
+| `gateway-capabilities.service-discovery` | `ARGUSGATE_CENTER_SERVICE_DISCOVERY` | `true` | 关闭时拒绝 `upstream-uri` 服务目标、Dubbo 目标与灰度策略 |
 | `gateway-capabilities.dubbo` | `ARGUSGATE_CENTER_DUBBO` | `true` | 关闭时拒绝 Dubbo 目标 |
 | `gateway-capabilities.rate-limit` | `ARGUSGATE_CENTER_RATE_LIMIT` | `true` | 关闭时拒绝路由限流策略 |
 
@@ -352,6 +352,7 @@ SDK 使用高于 Web Server 与 demo Dubbo 导出的停止阶段，先注销、�
 | `argusgate.demo.dubbo.enabled` | `DEMO_DUBBO_ENABLED` | `false`；true 时要求 SDK enabled |
 | `argusgate.demo.dubbo.port` | `DEMO_DUBBO_PORT` | `20880`；仅 `1..65535`，必须是实际导出端口 |
 | `argusgate.demo.dubbo.service-name` | `DEMO_DUBBO_SERVICE_NAME` | `demo-dubbo-provider`，不得等于 HTTP 服务名 |
+| SDK 注解 `version` | `DEMO_SERVICE_VERSION` | `v1`；Compose 中 A 为 `v1`、B 为 `v2`，用于示例灰度 |
 
 Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不同名服务使用一个客户端的两组批量注册。demo 保留 main 启动前禁用 Nacos 默认文件日志以及控制台敏感字段替换；凭据不得进入仓库或日志。任务 010 代码与本地集成测试完成，真实 Compose/Nacos/Redis/Dubbo 演练未执行。
 
@@ -370,6 +371,7 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
 | `resilience` | object | 否 | 路由容错策略；至少包含 `timeout`、`retry`、`circuit-breaker` 之一，不接受空对象 |
+| `gray` | object | 否 | 灰度路由策略；仅服务发现目标（`lb://` 或 Dubbo）允许，字段见下文 |
 
 同一路径模式的方法集合不得重叠，方法按大写归一化后比较。例如两条 `/api/demo/**` 路由分别允许 GET 和 POST 可以共存；都允许 GET 则拒绝配置。精确路径与前缀模式、不同长度前缀可按优先级共存。`strip-prefix` 上限示例：`/api/demo/**` 为 `2`，`/**` 和 `/` 为 `0`。
 
@@ -586,6 +588,71 @@ YAML 的定向严格绑定只覆盖 `argusgate.routes` 列表及其嵌套对象�
 真实启动在 Spring ConfigData 加载之后、配置属性绑定之前检查生效路由列表，遵循 Spring 的 profile 激活、文档优先级与列表整体替换规则；未激活或被高优先级路由列表覆盖的文档不会解析其路由占位符。所有 YAML 文档仍须满足 Spring 加载器的语法与重复键要求，即使文档未激活。YAML 加载阶段的错误仅保留安全原因与行列位置，不输出 SnakeYAML 原文片段或底层异常；路由整数类型错误和溢出在绑定前安全拒绝，不回显配置原值。
 
 策略随完整候选原子发布，静态来源修订摘要包含容错字段，Nacos 摘要仍覆盖完整内容；`schemaVersion` 保持 `1`。请求超时与重试使用进入处理器时固定的快照。默认 `application.yml` 的 demo HTTP 路由不加入 `resilience`；`deploy/nacos/argusgate-gateway.json` 主示例仅给 `demo-dubbo-delay` 加入 100ms 超时用于展示 Dubbo 超时映射，不配置重试或熔断。
+
+### 路由 gray 策略
+
+`gray` 是可选路由字段。当前静态 YAML 模式未启用服务发现，以下 YAML 仅说明绑定格式。实际使用服务路由时启用 Nacos 并发布完整 JSON。灰度只适用于 `lb://` 服务目标或 Dubbo 目标：静态 `http`/`https` 目标携带 `gray` 时整份候选拒绝；未启用服务发现时同样拒绝。Nacos JSON 的 `schemaVersion` 保持 `1`，旧配置无需迁移。
+
+| YAML / JSON 字段 | 类型 | 必填 | 规则 |
+|---|---|---|---|
+| `baseline-version` | string | 是 | 基线版本，长度 `1..128`，不得含空白或控制字符 |
+| `candidate-version` | string | 是 | 候选版本，规则同上且必须与基线不同 |
+| `candidate-basis-points` | int | 是 | `0..10000`；`500` 表示 5% |
+| `key` | string | 是 | 严格使用 `API_KEY_ID`、`OWNER` 或 `HEADER` |
+| `header-name` | string | 仅 `HEADER` | 长度 `1..64` 的 HTTP token。禁止使用 `X-Trace-Id`（忽略大小写），因为追踪标识会写入访问日志和错误响应。其他键携带此字段时拒绝 |
+| `fallback` | string | 否（默认 `BASELINE`） | `BASELINE` 或 `FAIL` |
+
+版本名不裁剪、不截断、不做大小写折叠，比较区分大小写。`API_KEY_ID` 和 `OWNER` 要求路由 `auth-policy=API_KEY`；`HEADER` 可用于 `NONE` 或 `API_KEY` 路由，但请求头仅用于分桶，不能作为授权、计费或安全隔离依据。一条路由最多一个基线版本和一个候选版本。
+
+YAML 示例：
+
+```yaml
+argusgate:
+  routes:
+    - route-id: demo-http
+      path-pattern: /api/demo/**
+      methods: [GET, POST]
+      upstream-uri: lb://demo-provider
+      strip-prefix: 2
+      auth-policy: API_KEY
+      gray:
+        baseline-version: v1
+        candidate-version: v2
+        candidate-basis-points: 500
+        key: HEADER
+        header-name: X-User-Id
+        fallback: BASELINE
+```
+
+Nacos JSON 示例：
+
+```json
+{
+  "route-id": "demo-http",
+  "path-pattern": "/api/demo/**",
+  "methods": ["GET", "POST"],
+  "upstream-uri": "lb://demo-provider",
+  "strip-prefix": 2,
+  "auth-policy": "API_KEY",
+  "gray": {
+    "baseline-version": "v1",
+    "candidate-version": "v2",
+    "candidate-basis-points": 500,
+    "key": "API_KEY_ID",
+    "fallback": "BASELINE"
+  }
+}
+```
+
+运行语义：
+
+- 灰度归属在鉴权与限流成功之后、第一次上游尝试之前决定一次，并固定在该逻辑请求内；鉴权或限流拒绝的请求不消耗候选流量。
+- 分桶输入是算法标识、路由 ID、分流键类型和分流键值，使用长度前缀后计算 SHA-256，取前 4 字节无符号大端整数对 `10000` 取模。比例和版本名不参与哈希，因此调整比例或改名不会让已有键整体换桶；修改路由 ID 会改变分桶。
+- `HEADER` 按 HTTP 原始字节严格解码 UTF-8，普通请求头的透传规则保持不变。缺失、为空、同名多值、超过 `1024` 字节、编码非法或含控制字符时归入基线。API Key ID 或 owner 缺失也归入基线。
+- 命中候选后，重试只在该候选版本内选择实例，不会因单次失败跳到基线。候选实例全部不可用（不存在、未声明版本、版本非法、协议不匹配或不健康）时按 `fallback` 处理：`BASELINE` 仅在基线仍有可用实例时回退并记录回退；`FAIL` 返回 `503 SERVICE_UNAVAILABLE`。基线归属没有基线实例时也不会溢出到候选。
+- 回退仍是同一轮容错执行中的一次普通尝试，受原总时限、`max-attempts`、方法和幂等限制约束，不额外增加重试次数。回退后后续重试继续留在基线。只有实际向基线派发才记录回退。基线已有真实调用但重试没有新实例时保留最后一次响应或错误。
+- 下游通过既有 SDK 注解 `version` 注册为 Nacos 元数据 `argusgate.service.version`。元数据缺失或非法只影响灰度选择，不会把该实例从非灰度路由中移除；版本变化会退休该实例旧版本的被动健康状态和轮询权重。
+- 灰度策略随完整候选原子发布。热更新只影响新请求；在途请求继续使用进入处理器时的快照和灰度归属。配置中心创建草稿、发布和回滚使用同一共享校验，不新增灰度专用发布通道。
 
 ### 超时、重试与熔断的运行语义
 

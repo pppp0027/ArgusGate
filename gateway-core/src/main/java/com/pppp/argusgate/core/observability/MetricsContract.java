@@ -16,6 +16,8 @@ public final class MetricsContract {
     public static final String HTTP_UPSTREAM_DURATION = "argusgate.http.upstream.duration";
     public static final String HTTP_RETRIES = "argusgate.http.retries";
     public static final String RATE_LIMIT_DECISIONS = "argusgate.rate.limit.decisions";
+    public static final String GRAY_DECISIONS = "argusgate.gray.decisions";
+    public static final String GRAY_OUTCOMES = "argusgate.gray.outcomes";
     public static final String CIRCUIT_STATE = "argusgate.circuit.state";
     public static final String CIRCUIT_TRANSITIONS = "argusgate.circuit.transitions";
     public static final String CIRCUIT_REJECTIONS = "argusgate.circuit.rejections";
@@ -46,6 +48,10 @@ public final class MetricsContract {
         public static final String SOURCE = "source";
         public static final String DEPENDENCY = "dependency";
         public static final String EVENT = "event";
+        public static final String COHORT = "cohort";
+        public static final String FALLBACK = "fallback";
+        public static final String INITIAL = "initial";
+        public static final String HTTP_5XX = "http_5xx";
 
         private Label() {
         }
