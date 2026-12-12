@@ -4,7 +4,7 @@ ArgusGate 是独立重写的 Java API / LLM 网关，目标是实现可讲清、
 
 当前状态：已实现 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限、配置快照原子更新、可选 Nacos 配置与 `lb://` 服务发现、可选 Redis Lua 令牌桶限流，以及路由单次超时、有限重试、三态熔断和实例被动健康。任务 008 增加了独立管理面、liveness/readiness、冻结的 Prometheus 指标契约、只读配置快照端点、有界优雅关闭，以及 Docker / Compose / Prometheus 部署文件。请求经访问日志、路由、鉴权、限流后进入终端容错编排，原始 Key 不传给下游。默认从 `application.yml` 加载静态配置；启用 Nacos 后只读取完整 JSON，原子热更新路由、Key、限流与容错策略。非法候选保留旧配置且不消耗版本号；在途请求固定旧快照的超时和重试策略，熔断器共享状态使用当前已发布策略。
 
-只有 `GET`、`HEAD`、`OPTIONS` 会在明确的瞬时失败后有限重试；总尝试次数和从终端开始的总时限都有上界。`lb://` 重试排除已尝试实例，实例按每次真实调用结果摘除，并在到期后以单个真实请求探测恢复。熔断按路由、按逻辑请求记录一次最终结果，打开时返回 `503 CIRCUIT_OPEN`；没有可选实例返回 `503 SERVICE_UNAVAILABLE`。默认 demo 路由不配置 `resilience`，继续使用全局响应超时、不重试、不启用熔断；服务目标仍执行被动健康。限流默认关闭，启用后多实例共享 Redis 桶，超限返回 429，Redis 故障按 `FAIL_OPEN`/`FAIL_CLOSED` 降级。网关同时支持 HTTP 与 Dubbo 泛化调用；Dubbo 路由还要求显式声明 `idempotent=true` 才能参与上述安全方法重试。任务 011 增加了独立部署的配置中心：PostgreSQL 保存不可变版本、发布状态、Outbox、审计与幂等记录，工作器以单目标执行位置和租约凭证通过 Nacos CAS 发布并回读确认；网关仍直接读取 Nacos，不依赖中心或数据库。主动探活与 LLM 转发留待后续任务。
+只有 `GET`、`HEAD`、`OPTIONS` 会在明确的瞬时失败后有限重试；总尝试次数和从终端开始的总时限都有上界。`lb://` 重试排除已尝试实例，实例按每次真实调用结果摘除，并在到期后以单个真实请求探测恢复。熔断按路由、按逻辑请求记录一次最终结果，打开时返回 `503 CIRCUIT_OPEN`；没有可选实例返回 `503 SERVICE_UNAVAILABLE`。默认 demo 路由不配置 `resilience`，继续使用全局响应超时、不重试、不启用熔断；服务目标仍执行被动健康。限流默认关闭，启用后多实例共享 Redis 桶，超限返回 429，Redis 故障按 `FAIL_OPEN`/`FAIL_CLOSED` 降级。网关同时支持 HTTP 与 Dubbo 泛化调用；Dubbo 路由还要求显式声明 `idempotent=true` 才能参与上述安全方法重试。任务 011 增加了独立部署的配置中心：PostgreSQL 保存不可变版本、发布状态、Outbox、审计与幂等记录，工作器以单目标执行位置和租约凭证通过 Nacos CAS 发布并回读确认；网关仍直接读取 Nacos，不依赖中心或数据库。任务 012 增加灰度路由：下游通过 SDK 元数据声明 `argusgate.service.version`，路由可选配置基线与候选版本、候选基点、稳定分流键和回退策略；每请求固定一次归属，HTTP 与 Dubbo 都按协议和版本选择实例，候选不可用时在原有重试预算内回退基线，并通过访问日志、低基数指标和配置快照暴露灰度状态，不记录原始分流键。主动探活与 LLM 转发留待后续任务。
 
 ## 技术基线
 
@@ -15,7 +15,7 @@ Java 17、Spring Boot 3.5.16、Dubbo 3.3.7、Maven，根包为 `com.pppp.argusga
 | 部分 | 职责 | 项目内依赖 |
 |---|---|---|
 | `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约 | 无 |
-| `gateway-core` | 流量治理；Netty 入口、配置快照、Nacos 配置与发现、平滑加权轮询、路由、鉴权、Redis 限流、超时重试、路由熔断、实例被动健康、访问日志、HTTP 转发与 Dubbo 泛化调用、独立管理面与观测 | `gateway-model` |
+| `gateway-core` | 流量治理；Netty 入口、配置快照、Nacos 配置与发现、平滑加权轮询、路由、鉴权、Redis 限流、灰度分流、超时重试、路由熔断、实例被动健康、访问日志、HTTP 转发与 Dubbo 泛化调用、独立管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理、版本、发布、回滚、审计与 Nacos CAS 发布工作器 | `gateway-model` |
 | `gateway-sdk` | 下游端点注解扫描、校验、Nacos 批量注册与客户端生命周期 | 无 |
 | `demo-provider` | 示例下游应用，提供 `/echo/**` 与可选 Dubbo echo/add/fail/delay 服务 | `gateway-sdk` |
@@ -130,6 +130,10 @@ curl -fsS -X POST http://127.0.0.1:8081/api/v1/config-versions \
 
 创建接口的请求体外层是 `{"changeReason": "...", "configuration": { ...完整配置... }}`，不是裸配置对象。发布使用 `POST /api/v1/config-versions/{id}/publish`，回滚使用 `POST /api/v1/config-versions/{id}/rollback`，两者都带 `expectedRevision`。外部语义漂移进入 `CONFLICT` 后不提供强制覆盖或重新导入，需先人工把 Nacos 恢复到最近已确认版本，再重新发布或回滚。字段、状态机、摘要与 CAS 语义见 [配置参考](docs/config-reference.md#argusgatecenter配置中心) 和 [架构](docs/architecture.md#任务-011-的配置中心发布边界)。
 
+### 灰度路由
+
+任务 012 的代码与本地自动化测试已完成，真实 Compose/Nacos 灰度演练尚未执行。路由通过可选 `gray` 配置基线/候选版本、候选基点（`0..10000`）、`API_KEY_ID`/`OWNER`/`HEADER` 分流键和 `BASELINE`/`FAIL` 回退；分桶使用带长度前缀的 SHA-256，比例或版本改名不会让已有分流键整体换桶。灰度只在鉴权与限流成功后决定一次，重试不跨版本，候选不可用时只在原重试预算内回退基线，基线请求不会溢出到候选。下游通过既有 SDK 注解 `version` 注册 `argusgate.service.version`；demo 使用 `DEMO_SERVICE_VERSION`，Compose 中 A/B 分别为 `v1`/`v2`。配置、日志、指标、快照与演练步骤见 [配置参考](docs/config-reference.md#路由-gray-策略)、[可观测性](docs/observability.md) 和 [本地 Compose 环境](deploy/README.md)。
+
 ### 超时、重试、熔断与实例健康
 
 路由通过可选 `resilience` 配置单次完整响应超时、最多 3 次尝试和按路由隔离的计数窗口熔断；实例健康启动参数默认是连续失败 3 次、首次摘除 30 秒、最长摘除 5 分钟。配置格式、范围、缺省行为、错误码与日志字段见 [配置参考](docs/config-reference.md)，状态机、并发边界与取舍见 [架构](docs/architecture.md)。
@@ -235,6 +239,7 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 - [任务 010：SDK 自动注册](docs/tasks/010-sdk-auto-registration.md)
 - [任务 011：配置中心发布、审计与回滚](docs/tasks/011-config-center-publish-audit-rollback.md)
 - [任务 011.1：配置中心评审修复与验收记录](docs/tasks/011.1-config-center-review-fixes.md)
+- [任务 012：灰度路由](docs/tasks/012-gray-routing.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)
