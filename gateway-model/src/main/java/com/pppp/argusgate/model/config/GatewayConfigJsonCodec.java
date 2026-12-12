@@ -22,6 +22,9 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.CircuitBreakerPolicy;
+import com.pppp.argusgate.model.route.GrayFallback;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.ResiliencePolicy;
@@ -165,6 +168,22 @@ public final class GatewayConfigJsonCodec {
         if (route.resiliencePolicy() != null) {
             writeResilience(generator, route.resiliencePolicy());
         }
+        if (route.grayPolicy() != null) {
+            writeGray(generator, route.grayPolicy());
+        }
+        generator.writeEndObject();
+    }
+
+    private static void writeGray(JsonGenerator generator, GrayPolicy policy) throws IOException {
+        generator.writeObjectFieldStart("gray");
+        generator.writeStringField("baseline-version", policy.baselineVersion());
+        generator.writeStringField("candidate-version", policy.candidateVersion());
+        generator.writeNumberField("candidate-basis-points", policy.candidateBasisPoints());
+        generator.writeStringField("key", policy.key().name());
+        if (policy.key() == GrayKey.HEADER) {
+            generator.writeStringField("header-name", policy.headerName());
+        }
+        generator.writeStringField("fallback", policy.fallback().name());
         generator.writeEndObject();
     }
 
@@ -306,6 +325,7 @@ public final class GatewayConfigJsonCodec {
         String policy = null;
         RateLimitPolicy rateLimit = null;
         ResiliencePolicy resilience = null;
+        GrayPolicy gray = null;
         Set<String> fields = new HashSet<>();
         while (true) {
             JsonToken next = token(parser, path);
@@ -349,6 +369,10 @@ public final class GatewayConfigJsonCodec {
                     duplicate(fields, name, field, parser);
                     resilience = parseResilience(parser, field);
                 }
+                case "gray" -> {
+                    duplicate(fields, name, field, parser);
+                    gray = parseGray(parser, field);
+                }
                 default -> throw invalid(path, parser);
             }
         }
@@ -378,7 +402,7 @@ public final class GatewayConfigJsonCodec {
         }
         try {
             return new Route(routeId, pattern, new LinkedHashSet<>(methods), target,
-                    strip == null ? 0 : strip, authPolicy, rateLimit, resilience);
+                    strip == null ? 0 : strip, authPolicy, rateLimit, resilience, gray);
         } catch (IllegalArgumentException exception) {
             throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
                     + routeField(exception.getMessage()) + location(parser.currentLocation()));
@@ -561,6 +585,114 @@ public final class GatewayConfigJsonCodec {
         }
     }
 
+    private static GrayPolicy parseGray(JsonParser parser, String path) throws IOException {
+        if (token(parser, path) != JsonToken.START_OBJECT) {
+            throw invalid(path, parser);
+        }
+        String baseline = null;
+        String candidate = null;
+        Integer basisPoints = null;
+        String key = null;
+        String headerName = null;
+        boolean headerPresent = false;
+        String fallback = null;
+        Set<String> fields = new HashSet<>();
+        while (true) {
+            JsonToken next = token(parser, path);
+            if (next == JsonToken.END_OBJECT) {
+                break;
+            }
+            if (next != JsonToken.FIELD_NAME) {
+                throw invalid(path, parser);
+            }
+            String name = parser.currentName();
+            String field = path + "." + name;
+            switch (name) {
+                case "baseline-version" -> {
+                    duplicate(fields, name, field, parser);
+                    baseline = readString(parser, field);
+                }
+                case "candidate-version" -> {
+                    duplicate(fields, name, field, parser);
+                    candidate = readString(parser, field);
+                }
+                case "candidate-basis-points" -> {
+                    duplicate(fields, name, field, parser);
+                    basisPoints = readInt(parser, field);
+                }
+                case "key" -> {
+                    duplicate(fields, name, field, parser);
+                    key = readString(parser, field);
+                }
+                case "header-name" -> {
+                    duplicate(fields, name, field, parser);
+                    headerPresent = true;
+                    headerName = readString(parser, field);
+                }
+                case "fallback" -> {
+                    duplicate(fields, name, field, parser);
+                    fallback = readString(parser, field);
+                }
+                default -> throw invalid(path, parser);
+            }
+        }
+        if (baseline == null) { throw missing(path + ".baseline-version", parser); }
+        if (candidate == null) { throw missing(path + ".candidate-version", parser); }
+        if (basisPoints == null) { throw missing(path + ".candidate-basis-points", parser); }
+        if (key == null) { throw missing(path + ".key", parser); }
+        GrayKey parsedKey;
+        try {
+            parsedKey = GrayKey.valueOf(key);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException("invalid key at " + path + ".key"
+                    + location(parser.currentLocation()));
+        }
+        if (parsedKey == GrayKey.HEADER) {
+            if (!headerPresent) { throw missing(path + ".header-name", parser); }
+        } else if (headerPresent) {
+            throw new IllegalArgumentException("gray.header-name is only allowed when key is HEADER at "
+                    + path + ".header-name" + location(parser.currentLocation()));
+        }
+        GrayFallback parsedFallback = GrayFallback.BASELINE;
+        if (fallback != null) {
+            try {
+                parsedFallback = GrayFallback.valueOf(fallback);
+            } catch (IllegalArgumentException exception) {
+                throw new IllegalArgumentException("invalid fallback at " + path + ".fallback"
+                        + location(parser.currentLocation()));
+            }
+        }
+        try {
+            return new GrayPolicy(baseline, candidate, basisPoints, parsedKey, headerName, parsedFallback);
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
+                    + grayField(exception.getMessage()) + location(parser.currentLocation()));
+        }
+    }
+
+    private static String grayField(String message) {
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("candidate-basis-points")) {
+            return "candidate-basis-points";
+        }
+        if (lower.contains("candidate-version")) {
+            return "candidate-version";
+        }
+        if (lower.contains("baseline-version")) {
+            return "baseline-version";
+        }
+        if (lower.contains("header-name")) {
+            return "header-name";
+        }
+        if (lower.contains("fallback")) {
+            return "fallback";
+        }
+        if (lower.contains("key")) {
+            return "key";
+        }
+        return "baseline-version";
+    }
+
     private static RetryPolicy parseRetry(JsonParser parser, String path) throws IOException {
         if (token(parser, path) != JsonToken.START_OBJECT) {
             throw invalid(path, parser);
@@ -730,6 +862,15 @@ public final class GatewayConfigJsonCodec {
         }
         if (lower.contains("rate-limit") || lower.contains("dimension")) {
             return "rate-limit.dimension";
+        }
+        if (lower.contains("gray")) {
+            if (lower.contains("header-name")) {
+                return "gray.header-name";
+            }
+            if (lower.contains("key")) {
+                return "gray.key";
+            }
+            return "gray";
         }
         if (lower.contains("auth-policy")) {
             return "auth-policy";

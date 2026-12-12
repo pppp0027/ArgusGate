@@ -9,6 +9,9 @@ import java.util.stream.Stream;
 
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.GrayFallback;
+import com.pppp.argusgate.model.route.GrayKey;
+import com.pppp.argusgate.model.route.GrayPolicy;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.RateLimitPolicy;
 import com.pppp.argusgate.model.route.Route;
@@ -40,6 +43,9 @@ class GatewayConfigJsonCodecTest {
             """.formatted(HASH);
     private static final String RATE_LIMIT = """
             {"capacity": 20, "refill-tokens": 10, "refill-period-ms": 1000, "dimension": "OWNER"}""";
+    private static final String GRAY = """
+            {"baseline-version": "v1", "candidate-version": "v2",
+             "candidate-basis-points": 500, "key": "OWNER"}""";
 
     private final GatewayConfigJsonCodec codec = new GatewayConfigJsonCodec();
 
@@ -75,6 +81,42 @@ class GatewayConfigJsonCodecTest {
             assertThat(policy.dimension()).isEqualTo(RateLimitDimension.OWNER);
         });
         assertThat(codec.parse(JSON).routes().get(0).rateLimitPolicy()).isNull();
+    }
+
+    @Test
+    void parsesOptionalGrayPolicyWithBaselineFallbackByDefault() {
+        String json = withGray(JSON.replace("http://localhost:8082/base", "lb://demo-provider/base"), GRAY);
+        GatewayConfigCandidate candidate = codec.parse(json);
+
+        assertThat(candidate.routes().get(0).grayPolicy()).satisfies(policy -> {
+            assertThat(policy.baselineVersion()).isEqualTo("v1");
+            assertThat(policy.candidateVersion()).isEqualTo("v2");
+            assertThat(policy.candidateBasisPoints()).isEqualTo(500);
+            assertThat(policy.key()).isEqualTo(GrayKey.OWNER);
+            assertThat(policy.headerName()).isNull();
+            assertThat(policy.fallback()).isEqualTo(GrayFallback.BASELINE);
+        });
+        assertThat(codec.parse(JSON).routes().get(0).grayPolicy()).isNull();
+    }
+
+    @Test
+    void writesAndRoundTripsExplicitGrayFallbackAndHeaderName() {
+        Route grayRoute = new Route("gray", "/api/**", Set.of("GET"),
+                new UpstreamTarget.Service("demo-provider", ""), 0, AuthPolicy.NONE, null, null,
+                new GrayPolicy("v1", "v2", 1000, GrayKey.HEADER, "X-User-Id", GrayFallback.FAIL));
+        GatewayConfigCandidate candidate = new GatewayConfigCandidate(List.of(grayRoute), List.of());
+
+        String canonical = codec.write(candidate);
+
+        assertThat(canonical).contains("\"gray\":{")
+                .contains("\"baseline-version\":\"v1\"")
+                .contains("\"candidate-version\":\"v2\"")
+                .contains("\"candidate-basis-points\":1000")
+                .contains("\"key\":\"HEADER\"")
+                .contains("\"header-name\":\"X-User-Id\"")
+                .contains("\"fallback\":\"FAIL\"");
+        GatewayConfigCandidate parsed = codec.parse(canonical);
+        assertThat(parsed.routes().get(0).grayPolicy()).isEqualTo(grayRoute.grayPolicy());
     }
 
     @Test
@@ -286,7 +328,45 @@ class GatewayConfigJsonCodecTest {
                         "$.routes[0].rate-limit.dimension"),
                 invalid("api key dimension on public route", withRateLimit(JSON.replace(
                                 "\"auth-policy\": \"API_KEY\"", "\"auth-policy\": \"NONE\""),
-                        RATE_LIMIT.replace("\"OWNER\"", "\"API_KEY\"")), "$.routes[0].rate-limit.dimension")
+                        RATE_LIMIT.replace("\"OWNER\"", "\"API_KEY\"")), "$.routes[0].rate-limit.dimension"),
+                invalid("scalar gray", withGray(JSON, "1"), "$.routes[0].gray"),
+                invalid("null gray", withGray(JSON, "null"), "$.routes[0].gray"),
+                invalid("array gray", withGray(JSON, "[]"), "$.routes[0].gray"),
+                invalid("unknown gray field", withGray(JSON, GRAY.replace("\"key\": \"OWNER\"",
+                        "\"key\": \"OWNER\", \"private-unknown\": 1")), "$.routes[0].gray"),
+                invalid("duplicate gray field", withGray(JSON, GRAY.replace("\"baseline-version\": \"v1\",",
+                        "\"baseline-version\": \"v1\", \"baseline-version\": \"v1\",")),
+                        "$.routes[0].gray.baseline-version"),
+                invalid("missing baseline version", withGray(JSON,
+                        GRAY.replace("\"baseline-version\": \"v1\", ", "")),
+                        "$.routes[0].gray.baseline-version"),
+                invalid("missing candidate version", withGray(JSON,
+                        GRAY.replace("\"candidate-version\": \"v2\",", "")),
+                        "$.routes[0].gray.candidate-version"),
+                invalid("missing basis points", withGray(JSON,
+                        GRAY.replace("\"candidate-basis-points\": 500, ", "")),
+                        "$.routes[0].gray.candidate-basis-points"),
+                invalid("missing gray key", withGray(JSON, GRAY.replace(", \"key\": \"OWNER\"", "")),
+                        "$.routes[0].gray.key"),
+                invalid("same gray versions", withGray(JSON,
+                        GRAY.replace("\"candidate-version\": \"v2\"", "\"candidate-version\": \"v1\"")),
+                        "$.routes[0].gray.candidate-version"),
+                invalid("basis points above range", withGray(JSON,
+                        GRAY.replace("\"candidate-basis-points\": 500", "\"candidate-basis-points\": 10001")),
+                        "$.routes[0].gray.candidate-basis-points"),
+                invalid("header key without header name", withGray(JSON,
+                        GRAY.replace("\"OWNER\"", "\"HEADER\"")), "$.routes[0].gray.header-name"),
+                invalid("non-header key with header name", withGray(JSON,
+                        GRAY.replace("\"key\": \"OWNER\"", "\"key\": \"OWNER\", \"header-name\": \"X-User-Id\"")),
+                        "$.routes[0].gray.header-name"),
+                invalid("lowercase gray key", withGray(JSON, GRAY.replace("\"OWNER\"", "\"owner\"")),
+                        "$.routes[0].gray.key"),
+                invalid("invalid gray fallback", withGray(JSON,
+                        GRAY.replace("\"key\": \"OWNER\"", "\"key\": \"OWNER\", \"fallback\": \"BASELINE_V2\"")),
+                        "$.routes[0].gray.fallback"),
+                invalid("numeric baseline version", withGray(JSON,
+                        GRAY.replace("\"baseline-version\": \"v1\"", "\"baseline-version\": 1")),
+                        "$.routes[0].gray.baseline-version")
         );
     }
 
@@ -358,10 +438,18 @@ class GatewayConfigJsonCodecTest {
     }
 
     private static String withRateLimit(String json, String body) {
+        return withRouteField(json, "rate-limit", body);
+    }
+
+    private static String withGray(String json, String body) {
+        return withRouteField(json, "gray", body);
+    }
+
+    private static String withRouteField(String json, String name, String body) {
         String marker = "\"auth-policy\": \"";
         int start = json.indexOf(marker);
         int valueEnd = json.indexOf('"', start + marker.length());
-        return json.substring(0, valueEnd + 1) + ", \"rate-limit\": " + body
+        return json.substring(0, valueEnd + 1) + ", \"" + name + "\": " + body
                 + json.substring(valueEnd + 1);
     }
 

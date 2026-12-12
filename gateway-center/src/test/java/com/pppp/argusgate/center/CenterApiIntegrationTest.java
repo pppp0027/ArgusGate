@@ -251,6 +251,56 @@ class CenterApiIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM publish_outbox", Long.class)).isEqualTo(2);
     }
 
+    private static String grayConfig(int points) {
+        return """
+                {"schemaVersion":1,"routes":[{"route-id":"demo","path-pattern":"/demo/**",
+                 "methods":["GET"],"auth-policy":"NONE","upstream-uri":"lb://demo-provider",
+                 "gray":{"baseline-version":"v1","candidate-version":"v2","key":"HEADER",
+                         "header-name":"X-User-Id","candidate-basis-points":%d}}],"api-keys":[]}
+                """.formatted(points);
+    }
+
+    @Test
+    void publishesCanonicalGrayPolicyAndRestoresThePreviousRatioViaOutbox() throws Exception {
+        String first = createDraft("canary", grayConfig(1000), null);
+        publish(first, 0, null, status().isAccepted());
+        worker.runOnce();
+        String original = remote.content();
+        var gray = mapper.readTree(original).at("/routes/0/gray");
+        assertThat(gray.path("fallback").asText()).isEqualTo("BASELINE");
+        assertThat(gray.path("candidate-basis-points").asInt()).isEqualTo(1000);
+        String second = createDraft("expand", grayConfig(5000), null);
+        publish(second, 1, null, status().isAccepted());
+        worker.runOnce();
+        assertThat(mapper.readTree(remote.content()).at("/routes/0/gray/candidate-basis-points").asInt())
+                .isEqualTo(5000);
+        command("/config-versions/" + first + "/rollback",
+                "{\"expectedRevision\":2,\"changeReason\":\"restore\"}", "gray-rollback")
+                .andExpect(status().isAccepted());
+        worker.runOnce();
+        assertThat(remote.content()).isEqualTo(original);
+        assertThat(remote.writes()).isEqualTo(3);
+        assertThat(publications.countUnfinished()).isZero();
+    }
+
+    @Test
+    void revalidatesInvalidGrayPolicyAtDraftPublishAndRollback() throws Exception {
+        String invalid = grayConfig(10001);
+        String path = "$.routes[0].gray.candidate-basis-points";
+        command("/config-versions", createBody("invalid gray", invalid), "gray-invalid")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value(path));
+        String versionId = createDraft("valid gray", grayConfig(1000), null);
+        // Simulate a stored version no longer accepted by the current shared validator.
+        jdbc.update("UPDATE config_version SET content = ? WHERE id = ?", invalid, versionId);
+        publish(versionId, 0, null, status().isBadRequest()).andExpect(jsonPath("$.field").value(path));
+        command("/config-versions/" + versionId + "/rollback",
+                "{\"expectedRevision\":0,\"changeReason\":\"restore\"}", "gray-invalid-rollback")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value(path));
+        assertThat(versions.count()).isEqualTo(1);
+        assertThat(rowCount("publish_outbox")).isZero();
+        assertThat(remote.writes()).isZero();
+    }
+
     @Test
     void rollbackCreatesNewVersionAndNeverBypassesPublication() throws Exception {
         String versionId = createDraft("add", VALID_CONFIG, null);
