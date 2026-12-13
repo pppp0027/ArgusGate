@@ -7,6 +7,7 @@ public enum GatewayErrorCode {
     ROUTE_NOT_FOUND(404, "route not found"),
     METHOD_NOT_ALLOWED(405, "method not allowed"),
     PAYLOAD_TOO_LARGE(413, "payload too large"),
+    LLM_QUOTA_EXCEEDED(429, "token quota exceeded"),
     RATE_LIMITED(429, "rate limited"),
     BAD_GATEWAY(502, "bad gateway"),
     GATEWAY_TIMEOUT(504, "gateway timeout"),

@@ -155,6 +155,8 @@ public final class GatewayConfigJsonCodec {
         generator.writeEndArray();
         if (route.target() instanceof UpstreamTarget.Dubbo dubbo) {
             writeDubbo(generator, dubbo);
+        } else if (route.target() instanceof UpstreamTarget.Llm llm) {
+            LlmRouteJsonCodec.write(generator, llm);
         } else {
             generator.writeStringField("upstream-uri", route.upstreamUri().toString());
         }
@@ -274,7 +276,7 @@ public final class GatewayConfigJsonCodec {
         }
     }
 
-    private static void duplicate(Set<String> fields, String name, String path, JsonParser parser) {
+    static void duplicate(Set<String> fields, String name, String path, JsonParser parser) {
         if (!fields.add(name)) {
             throw new IllegalArgumentException("duplicate configuration field " + path + location(parser.currentLocation()));
         }
@@ -321,6 +323,7 @@ public final class GatewayConfigJsonCodec {
         List<String> methods = null;
         String upstream = null;
         UpstreamTarget.Dubbo dubbo = null;
+        UpstreamTarget.Llm llm = null;
         Integer strip = null;
         String policy = null;
         RateLimitPolicy rateLimit = null;
@@ -353,6 +356,10 @@ public final class GatewayConfigJsonCodec {
                     duplicate(fields, name, field, parser);
                     dubbo = parseDubbo(parser, field);
                 }
+                case "llm" -> {
+                    duplicate(fields, name, field, parser);
+                    llm = LlmRouteJsonCodec.parse(parser, path);
+                }
                 case "methods" -> {
                     duplicate(fields, name, field, parser);
                     methods = readStringArray(parser, field, false);
@@ -379,8 +386,8 @@ public final class GatewayConfigJsonCodec {
         if (routeId == null) { throw missing(path + ".route-id", parser); }
         if (pattern == null) { throw missing(path + ".path-pattern", parser); }
         if (methods == null) { throw missing(path + ".methods", parser); }
-        if (fields.contains("upstream-uri") == fields.contains("dubbo")) {
-            throw new IllegalArgumentException("exactly one of upstream-uri or dubbo must be set at " + path
+        if ((upstream == null ? 0 : 1) + (dubbo == null ? 0 : 1) + (llm == null ? 0 : 1) != 1) {
+            throw new IllegalArgumentException("exactly one of upstream-uri, dubbo or llm must be set at " + path
                     + location(parser.currentLocation()));
         }
         if (policy == null) { throw missing(path + ".auth-policy", parser); }
@@ -391,7 +398,7 @@ public final class GatewayConfigJsonCodec {
             throw new IllegalArgumentException("invalid auth-policy at " + path + ".auth-policy"
                     + location(parser.currentLocation()));
         }
-        UpstreamTarget target = dubbo;
+        UpstreamTarget target = llm != null ? llm : dubbo;
         if (upstream != null) {
             try {
                 target = UpstreamTarget.parse(URI.create(upstream));
@@ -845,7 +852,7 @@ public final class GatewayConfigJsonCodec {
 
     private static String routeField(String message) {
         String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
-        if (lower.contains("wildcard") || lower.contains("absolute path") || lower.contains("uri path")) {
+        if (lower.contains("path-pattern") || lower.contains("wildcard") || lower.contains("absolute path") || lower.contains("uri path")) {
             return "path-pattern";
         }
         if (lower.contains("method")) {
@@ -1000,14 +1007,14 @@ public final class GatewayConfigJsonCodec {
         return values;
     }
 
-    private static String readString(JsonParser parser, String path) throws IOException {
+    static String readString(JsonParser parser, String path) throws IOException {
         if (token(parser, path) != JsonToken.VALUE_STRING) {
             throw invalid(path, parser);
         }
         return parser.getText();
     }
 
-    private static Integer readInt(JsonParser parser, String path) throws IOException {
+    static Integer readInt(JsonParser parser, String path) throws IOException {
         if (token(parser, path) != JsonToken.VALUE_NUMBER_INT) {
             throw invalid(path, parser);
         }
@@ -1022,7 +1029,7 @@ public final class GatewayConfigJsonCodec {
         }
     }
 
-    private static JsonToken token(JsonParser parser, String path) throws IOException {
+    static JsonToken token(JsonParser parser, String path) throws IOException {
         try {
             return parser.nextToken();
         } catch (com.fasterxml.jackson.core.JsonParseException exception) {
@@ -1035,7 +1042,7 @@ public final class GatewayConfigJsonCodec {
         }
     }
 
-    private static IllegalArgumentException invalid(String path, JsonParser parser) {
+    static IllegalArgumentException invalid(String path, JsonParser parser) {
         return invalid(path, parser.currentLocation());
     }
 

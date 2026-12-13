@@ -30,6 +30,12 @@ public class RedisRateLimitConfiguration {
         return new RedisRateLimitRuntime(executor, limiter);
     }
 
+    @Bean(destroyMethod = "")
+    @ConditionalOnProperty(prefix = "argusgate.redis", name = "enabled", havingValue = "true")
+    RedisScriptExecutor redisScriptExecutor(RedisRateLimitRuntime runtime) {
+        return runtime.executor();
+    }
+
     @Bean
     @ConditionalOnProperty(prefix = "argusgate.redis", name = "enabled", havingValue = "true")
     RateLimitChecker rateLimitChecker(RedisRateLimitRuntime runtime) {

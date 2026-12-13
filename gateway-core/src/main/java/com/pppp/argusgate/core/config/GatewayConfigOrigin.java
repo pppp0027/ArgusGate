@@ -7,6 +7,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigJsonCodec;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 
 /** A content identity, independent of the process-local publication version. */
 public record GatewayConfigOrigin(String source, String revision) {
@@ -27,6 +29,9 @@ public record GatewayConfigOrigin(String source, String revision) {
     }
 
     public static GatewayConfigOrigin staticConfig(GatewayConfigCandidate candidate) {
+        if (candidate.routes().stream().anyMatch(route -> route.target() instanceof UpstreamTarget.Llm)) {
+            return new GatewayConfigOrigin("STATIC", digest(new GatewayConfigJsonCodec().write(candidate)));
+        }
         MessageDigest digest = sha256();
         field(digest, "argusgate-static-v1");
         field(digest, Integer.toString(candidate.routes().size()));

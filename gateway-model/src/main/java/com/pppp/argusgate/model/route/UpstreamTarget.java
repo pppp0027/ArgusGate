@@ -1,15 +1,17 @@
 package com.pppp.argusgate.model.route;
 
 import java.net.URI;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 import javax.lang.model.SourceVersion;
 
-/** A route selects an HTTP endpoint, an HTTP service, or an allowlisted Dubbo method. */
-public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTarget.Service, UpstreamTarget.Dubbo {
+/** A route selects a single HTTP endpoint, service, Dubbo method or logical model catalog. */
+public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTarget.Service,
+        UpstreamTarget.Dubbo, UpstreamTarget.Llm {
     default URI uri() {
-        throw new IllegalStateException("Dubbo target has no HTTP URI");
+        throw new IllegalStateException((this instanceof Llm ? "LLM" : "Dubbo") + " target has no HTTP URI");
     }
 
     static UpstreamTarget parse(URI uri) {
@@ -24,6 +26,22 @@ public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTa
             return new Service(uri.getRawAuthority(), uri.getRawPath());
         }
         return new Static(uri);
+    }
+
+    record Llm(List<LlmModel> models) implements UpstreamTarget {
+        public Llm {
+            if (models == null || models.isEmpty()) {
+                throw new LlmModel.InvalidField("llm.models");
+            }
+            Set<String> names = new HashSet<>();
+            for (int i = 0; i < models.size(); i++) {
+                LlmModel model = models.get(i);
+                if (model == null || !names.add(model.name())) {
+                    throw new LlmModel.InvalidField("llm.models[" + i + "].name");
+                }
+            }
+            models = List.copyOf(models);
+        }
     }
 
     /** Configuration allowlist only; no downstream class is loaded by the gateway. */

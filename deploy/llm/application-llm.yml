@@ -1,0 +1,50 @@
+argusgate:
+  redis:
+    enabled: true
+    host: ${LLM_REDIS_HOST}
+    password: ${LLM_REDIS_PASSWORD}
+  llm:
+    enabled: true
+    providers:
+      provider-a:
+        base-url: ${LLM_PROVIDER_A_BASE_URL:https://primary.example.invalid}
+        api-key: ${LLM_PROVIDER_A_API_KEY}
+        connect-timeout: 5s
+        first-byte-timeout: 30s
+        idle-timeout: 60s
+        max-duration: 10m
+        input-price-microunits-per-million: 150000
+        output-price-microunits-per-million: 600000
+      provider-b:
+        base-url: ${LLM_PROVIDER_B_BASE_URL:https://fallback.example.invalid}
+        api-key: ${LLM_PROVIDER_B_API_KEY}
+        connect-timeout: 5s
+        first-byte-timeout: 30s
+        idle-timeout: 60s
+        max-duration: 10m
+        input-price-microunits-per-million: 200000
+        output-price-microunits-per-million: 800000
+  routes:
+    - route-id: chat
+      path-pattern: /v1/chat/completions
+      methods: [POST]
+      auth-policy: API_KEY
+      llm:
+        models:
+          - name: chat-default
+            primary: {provider: provider-a, model: model-a}
+            fallback: {provider: provider-b, model: model-b}
+            quota:
+              dimension: OWNER
+              window: DAILY
+              token-limit: 1000000
+              max-output-tokens: 4096
+            failover:
+              enabled: true
+              statuses: [408, 429, 500, 502, 503, 504]
+  api-keys:
+    - key-id: chat-client
+      owner: chat-team
+      key-hash: ${LLM_CLIENT_KEY_SHA256}
+      status: ACTIVE
+      allowed-routes: [chat]

@@ -11,7 +11,7 @@ final class RouteYamlSchema {
     static final String ROOT = "argusgate.routes";
     static final Set<String> ROUTE_FIELDS = Set.of(
             "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy",
-            "rate-limit", "resilience", "dubbo", "gray");
+            "rate-limit", "resilience", "dubbo", "gray", "llm");
     static final Set<String> DUBBO_FIELDS = Set.of("service", "interface", "method", "parameter-types",
             "group", "version", "idempotent");
     static final Set<String> GRAY_FIELDS = Set.of("baseline-version", "candidate-version",
@@ -23,7 +23,11 @@ final class RouteYamlSchema {
     static final Set<String> CIRCUIT_BREAKER_FIELDS = Set.of("sliding-window-size", "minimum-calls",
             "failure-rate-threshold", "wait-duration-in-open-state", "permitted-calls-in-half-open");
     static final Set<String> OBJECT_PATHS = Set.of(
-            "dubbo", "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker", "gray");
+            "dubbo", "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker", "gray", "llm");
+
+    private static final Pattern LLM_PROPERTY = Pattern.compile("llm\\.models\\[(?:0|[1-9][0-9]*)]\\."
+            + "(?:name|(?:primary|fallback)\\.(?:model|provider)|quota\\.(?:dimension|window|token-limit|max-output-tokens)"
+            + "|failover\\.(?:enabled|statuses(?:\\[(?:0|[1-9][0-9]*)])?))");
 
     private static final Set<String> ALLOWED = allAllowed();
     private static final Pattern ROUTE_PROPERTY = Pattern.compile(
@@ -50,7 +54,11 @@ final class RouteYamlSchema {
             throw invalid(name, "must name a route field using a numeric list index");
         }
         String fieldPath = matcher.group(2);
+        if (fieldPath.startsWith("llm.") && !LLM_PROPERTY.matcher(fieldPath).matches()) {
+            throw invalid(ROOT + "[" + matcher.group(1) + "].llm", "has an unsupported model field");
+        }
         if (!ALLOWED.contains(fieldPath) && !METHOD_PROPERTY.matcher(fieldPath).matches()
+                && !LLM_PROPERTY.matcher(fieldPath).matches()
                 && !fieldPath.matches("dubbo\\.parameter-types\\[(0|[1-9][0-9]*)]")) {
             throw invalid(name, "is unsupported");
         }

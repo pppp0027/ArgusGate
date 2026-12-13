@@ -1,5 +1,6 @@
 package com.pppp.argusgate.core.auth;
 
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import com.pppp.argusgate.core.error.GatewayErrorCode;
@@ -17,7 +18,7 @@ public final class ApiKeyFilter implements GatewayFilter {
             return chain.next();
         }
         ApiKeyAuthenticator.Result result = context.snapshot().authenticator().authenticate(
-                context.request().headerValues("X-API-Key"), context.routeMatch().route().routeId());
+                credentials(context), context.routeMatch().route().routeId());
         context.identity(result.identity());
         context.authFailure(result.failure());
         if (result.failure() != null) {
@@ -25,5 +26,21 @@ public final class ApiKeyFilter implements GatewayFilter {
                     ? GatewayErrorCode.FORBIDDEN : GatewayErrorCode.UNAUTHORIZED);
         }
         return chain.next();
+    }
+
+    private List<String> credentials(RequestContext context) {
+        List<String> keys = context.request().headerValues("X-API-Key");
+        if (!context.llmRoute()) {
+            return keys;
+        }
+        List<String> authorization = context.request().headerValues("Authorization");
+        if (authorization.isEmpty()) {
+            return keys;
+        }
+        if (!keys.isEmpty() || authorization.size() != 1
+                || !authorization.get(0).regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return List.of(""); // Authenticator classifies conflicting or malformed credentials as INVALID.
+        }
+        return List.of(authorization.get(0).substring(7));
     }
 }

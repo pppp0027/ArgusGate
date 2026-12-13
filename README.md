@@ -4,7 +4,13 @@ ArgusGate 是独立重写的 Java API / LLM 网关，目标是实现可讲清、
 
 当前状态：已实现 HTTP 转发、异步过滤器链、API Key 鉴权与路由权限、配置快照原子更新、可选 Nacos 配置与 `lb://` 服务发现、可选 Redis Lua 令牌桶限流，以及路由单次超时、有限重试、三态熔断和实例被动健康。任务 008 增加了独立管理面、liveness/readiness、冻结的 Prometheus 指标契约、只读配置快照端点、有界优雅关闭，以及 Docker / Compose / Prometheus 部署文件。请求经访问日志、路由、鉴权、限流后进入终端容错编排，原始 Key 不传给下游。默认从 `application.yml` 加载静态配置；启用 Nacos 后只读取完整 JSON，原子热更新路由、Key、限流与容错策略。非法候选保留旧配置且不消耗版本号；在途请求固定旧快照的超时和重试策略，熔断器共享状态使用当前已发布策略。
 
-只有 `GET`、`HEAD`、`OPTIONS` 会在明确的瞬时失败后有限重试；总尝试次数和从终端开始的总时限都有上界。`lb://` 重试排除已尝试实例，实例按每次真实调用结果摘除，并在到期后以单个真实请求探测恢复。熔断按路由、按逻辑请求记录一次最终结果，打开时返回 `503 CIRCUIT_OPEN`；没有可选实例返回 `503 SERVICE_UNAVAILABLE`。默认 demo 路由不配置 `resilience`，继续使用全局响应超时、不重试、不启用熔断；服务目标仍执行被动健康。限流默认关闭，启用后多实例共享 Redis 桶，超限返回 429，Redis 故障按 `FAIL_OPEN`/`FAIL_CLOSED` 降级。网关同时支持 HTTP 与 Dubbo 泛化调用；Dubbo 路由还要求显式声明 `idempotent=true` 才能参与上述安全方法重试。任务 011 增加了独立部署的配置中心：PostgreSQL 保存不可变版本、发布状态、Outbox、审计与幂等记录，工作器以单目标执行位置和租约凭证通过 Nacos CAS 发布并回读确认；网关仍直接读取 Nacos，不依赖中心或数据库。任务 012 增加灰度路由：下游通过 SDK 元数据声明 `argusgate.service.version`，路由可选配置基线与候选版本、候选基点、稳定分流键和回退策略；每请求固定一次归属，HTTP 与 Dubbo 都按协议和版本选择实例，候选不可用时在原有重试预算内回退基线，并通过访问日志、低基数指标和配置快照暴露灰度状态，不记录原始分流键。主动探活与 LLM 转发留待后续任务。
+普通 HTTP 与 Dubbo 仅对 `GET`、`HEAD`、`OPTIONS` 的瞬时失败做有限重试，Dubbo 还要求 `idempotent=true`。路由熔断按逻辑请求记录一次最终结果。服务发现支持被动健康探测、重试排除已尝试实例，以及按版本稳定分桶与灰度回退。任务 011 的独立配置中心使用 PostgreSQL 保存不可变版本、发布状态、Outbox、审计和幂等记录，工作器通过 Nacos CAS 发布并回读确认。网关仍直接读取 Nacos。
+
+## LLM 网关
+
+任务 013 支持 OpenAI 兼容的 `POST /v1/chat/completions`。客户端用 Bearer 或 `X-API-Key` 访问获授权的逻辑模型。网关在 Redis 按 UTC 日预扣 Token，结束时按用量校正并计算成本。主部署在首个完整事件前失败时可切换一次。流式响应逐事件透传，客户端断开会取消上游。
+
+默认关闭。启用前请阅读[配置契约](docs/config-reference.md#argusgatellm)、[部署示例](deploy/llm/README.md)与[观测说明](docs/observability.md#8-llm-观测)。本地测试使用随机端口假模型和假配额适配器，另有离线 Lua 脚本契约测试。任务 013 未执行真实收费模型、Redis、Compose 或 Nacos 发布演练。
 
 ## 技术基线
 
@@ -222,9 +228,17 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 
 本地 Nacos 3.3.0 的启动、鉴权初始化、完整 JSON 发布、双实例负载分布、实例上下线、配置热更新、非法与重复配置以及断连恢复演练，见 [deploy/nacos/README.md](deploy/nacos/README.md)。Nacos 默认关闭，静态 YAML 模式不接受 `lb://` 目标；启用后网关只从 Nacos 读取路由与 Key，启动读取失败不会回退到 YAML 或 SDK 磁盘缓存。凭据与本地演示 Key 只通过环境变量传入，不写入仓库或日志。
 
+## Codex CLI
+
+在仓库根目录运行 `codex`，首次使用时确认信任此项目。项目规则统一维护在 `AGENTS.md`。修改规则或工具配置后重新启动会话。
+
+`.codex/config.toml` 使用 Node.js 从本机 `.mcp.json` 读取 `mcpServers.server-manager`，无需安装 Claude Code。该文件已被 Git 忽略，换机器时需自行配置 `command` 为 `node`、`args` 为只包含服务入口绝对路径的数组，`env` 包含 `SSH_HOST`、`SSH_PORT`、`SSH_USER` 和 `SSH_KEY_PATH`。仅使用可信的本地入口。
+
+使用 `codex mcp list` 查看注册状态，在会话中用 `/mcp` 查看工具。没有本地服务时，可在 `.codex/config.toml` 的服务表下设置 `enabled = false`。
+
 ## 项目文档
 
-- [项目规则](CLAUDE.md)
+- [项目规则](AGENTS.md)
 - [Git 提交说明规范](docs/commit-convention.md)
 - [项目路线图](docs/roadmap.md)
 - [任务 001：初始化骨架](docs/tasks/001-init-skeleton.md)
@@ -240,6 +254,7 @@ curl -i http://127.0.0.1:8080/api/dubbo/add \
 - [任务 011：配置中心发布、审计与回滚](docs/tasks/011-config-center-publish-audit-rollback.md)
 - [任务 011.1：配置中心评审修复与验收记录](docs/tasks/011.1-config-center-review-fixes.md)
 - [任务 012：灰度路由](docs/tasks/012-gray-routing.md)
+- [任务 013：LLM 网关扩展](docs/tasks/013-llm-gateway-extension.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)

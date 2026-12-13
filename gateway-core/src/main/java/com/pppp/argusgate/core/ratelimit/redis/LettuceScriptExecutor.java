@@ -143,6 +143,21 @@ public final class LettuceScriptExecutor implements RedisScriptExecutor {
         }
     }
 
+    @Override
+    public CompletableFuture<Object> eval(String script, List<String> keys, List<String> arguments) {
+        RedisAsyncCommands<String, String> active = commands;
+        if (closed || active == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("Redis client is not running"));
+        }
+        try {
+            return observe(active.<Object>eval(script, ScriptOutputType.MULTI,
+                    keys.toArray(String[]::new), arguments.toArray(String[]::new)));
+        } catch (RuntimeException exception) {
+            markFailure();
+            return CompletableFuture.failedFuture(exception);
+        }
+    }
+
     private <T> CompletableFuture<T> observe(RedisFuture<T> future) {
         CompletableFuture<T> result = new CompletableFuture<>();
         future.whenComplete((value, error) -> {

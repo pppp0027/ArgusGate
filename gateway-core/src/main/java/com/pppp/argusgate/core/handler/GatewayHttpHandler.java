@@ -15,6 +15,7 @@ import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.stream.StreamResult;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.ChannelHandlerContext;
@@ -33,6 +34,7 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
     private final GatewayRequestProcessor service;
     private final Deque<Pending> pending = new ArrayDeque<>();
     private CompletableFuture<GatewayResponse> active;
+    private StreamWriter writer;
     private boolean closing;
 
     public GatewayHttpHandler(GatewayRequestProcessor service) {
@@ -111,14 +113,19 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
         active = next.rejection() == null ? service.process(next.request())
                 : service.reject(next.rejection().code(), next.rejection().method(),
                         next.rejection().target(), next.rejection().traceId());
+        if (next.request() != null && "/v1/chat/completions".equals(next.request().path())) {
+            ctx.channel().config().setAutoRead(true);
+        }
         active.whenComplete((response, failure) -> {
             if (!ctx.channel().isActive()) {
+                cancelStream(response);
                 return;
             }
             try {
                 ctx.executor().execute(() -> {
                     active = null;
                     if (!ctx.channel().isActive()) {
+                        cancelStream(response);
                         return;
                     }
                     GatewayResponse result = failure == null ? response
@@ -126,12 +133,34 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
                     write(ctx, next, result);
                 });
             } catch (RejectedExecutionException ignored) {
-                // The channel's EventLoop has already stopped; no ByteBuf has been allocated here.
+                cancelStream(response);
             }
         });
     }
 
+    private static void cancelStream(GatewayResponse response) {
+        if (response != null && response.stream() != null) {
+            response.stream().finish(StreamResult.CANCELLED);
+        }
+    }
+
+    @Override
+    public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+        if (writer != null) {
+            writer.requestIfWritable();
+        }
+        super.channelWritabilityChanged(ctx);
+    }
+
     private void write(ChannelHandlerContext ctx, Pending request, GatewayResponse response) {
+        if (response.stream() != null) {
+            closing = true;
+            pending.clear();
+            ctx.channel().config().setAutoRead(true);
+            writer = new StreamWriter(ctx, response.stream());
+            writer.start(request.version(), response);
+            return;
+        }
         boolean bodyAllowed = !request.head() && response.status() != 204 && response.status() != 304;
         DefaultFullHttpResponse outbound = new DefaultFullHttpResponse(request.version(),
                 HttpResponseStatus.valueOf(response.status()),
@@ -162,6 +191,10 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
+        if (writer != null) {
+            writer.cancel();
+            return;
+        }
         GatewayErrorCode code = cause instanceof TooLongFrameException
                 ? GatewayErrorCode.PAYLOAD_TOO_LARGE : GatewayErrorCode.BAD_REQUEST;
         reject(ctx, new RejectedRequest(code, "-", null, GatewayRequestProcessor.traceId(null)));
@@ -175,6 +208,9 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         closing = true;
         pending.clear();
+        if (writer != null) {
+            writer.cancel();
+        }
         if (active != null) {
             active.cancel(true);
             active = null;

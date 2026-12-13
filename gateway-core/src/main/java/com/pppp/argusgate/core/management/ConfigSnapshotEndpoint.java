@@ -53,6 +53,9 @@ public final class ConfigSnapshotEndpoint {
                 summary.put("serviceName", dubbo.serviceName());
                 summary.put("interfaceName", dubbo.interfaceName());
                 summary.put("method", dubbo.method());
+            } else if (route.target() instanceof UpstreamTarget.Llm llm) {
+                summary.put("targetKind", "LLM");
+                summary.put("models", llm.models());
             } else {
                 // Static URLs are intentionally absent: the target may contain private addressing.
                 summary.put("targetKind", "STATIC");

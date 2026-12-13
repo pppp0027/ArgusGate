@@ -10,6 +10,7 @@ import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.stream.StreamResult;
 
 public final class FilterChain {
 
@@ -82,6 +83,9 @@ public final class FilterChain {
                 }
                 stage.whenComplete((response, failure) -> {
                     if (output.isDone()) {
+                        if (response != null && response.stream() != null) {
+                            response.stream().finish(StreamResult.CANCELLED);
+                        }
                         return;
                     }
                     if (failure != null && GatewayErrors.unwrap(failure) instanceof CancellationException) {
@@ -91,7 +95,10 @@ public final class FilterChain {
                     GatewayResponse resolved = duplicate.get() || (response == null && failure == null)
                             ? errors.response(context, GatewayErrorCode.INTERNAL_ERROR)
                             : failure == null ? response : errors.failure(context, failure, index == filters.size());
-                    output.complete(index == 0 ? errors.withTraceId(context, resolved) : resolved);
+                    if (!output.complete(index == 0 ? errors.withTraceId(context, resolved) : resolved)
+                            && resolved.stream() != null) {
+                        resolved.stream().finish(StreamResult.CANCELLED);
+                    }
                 });
             } catch (RuntimeException exception) {
                 output.complete(errors.failure(context, exception, false));

@@ -1,5 +1,7 @@
 # 本地 Compose 环境
 
+任务 013 的 [LLM 独立部署示例](llm/README.md) 默认不参与 Compose 启动。示例只使用环境变量引用凭据。真实模型、Redis 配额、Compose 和 Nacos 发布演练尚未执行。
+
 本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发与故障演练环境，不是生产部署方案。
 
 任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成 011.1 评审修复及代码与本地集成测试（见 [验收记录](../docs/tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11)），但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 012 的灰度路由代码与本地自动化测试已完成，真实 Compose/Nacos 灰度演练同样未执行。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移、配置中心或灰度路由已经真实部署验证。

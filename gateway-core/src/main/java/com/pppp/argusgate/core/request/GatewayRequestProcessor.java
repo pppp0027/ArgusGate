@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
 
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
@@ -19,6 +20,8 @@ import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitHeaders;
+import com.pppp.argusgate.core.stream.ResponseStream;
+import com.pppp.argusgate.core.stream.StreamResult;
 
 public final class GatewayRequestProcessor {
 
@@ -31,11 +34,17 @@ public final class GatewayRequestProcessor {
     public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
                                    ResilientUpstreamExecutor executor, GatewayErrors errors,
                                    InFlightRequests inFlight, GatewayMetrics metrics) {
+        this(configStore, filters, executor::execute, errors, inFlight, metrics);
+    }
+
+    public GatewayRequestProcessor(GatewayConfigStore configStore, List<GatewayFilter> filters,
+                                   Function<RequestContext, CompletableFuture<GatewayResponse>> terminal,
+                                   GatewayErrors errors, InFlightRequests inFlight, GatewayMetrics metrics) {
         this.configStore = configStore;
         this.errors = errors;
         this.inFlight = inFlight;
         this.metrics = metrics;
-        this.chain = new FilterChain(filters, executor::execute, errors);
+        this.chain = new FilterChain(filters, terminal, errors);
     }
 
     public CompletableFuture<GatewayResponse> process(GatewayRequest request) {
@@ -73,14 +82,32 @@ public final class GatewayRequestProcessor {
             // Shutdown must not let a new request enter filters, executors or clients. The
             // terminal response still keeps the frozen access-log and request-metric contract.
             GatewayResponse response = errors.response(context, GatewayErrorCode.SERVICE_UNAVAILABLE);
-            recordRequest(context, response, null, false);
+            recordRequest(context, response, null);
             AccessLogFilter.logTerminal(context, response);
             return CompletableFuture.completedFuture(response);
         }
         try {
             CompletableFuture<GatewayResponse> output = executeTracked(context);
             registration.attach(output);
-            output.whenComplete((response, failure) -> registration.close());
+            output.whenComplete((response, failure) -> {
+                if (response == null || response.stream() == null) {
+                    registration.close();
+                } else {
+                    ResponseStream stream = response.stream();
+                    registration.onCancel(() -> stream.finish(StreamResult.CANCELLED));
+                    stream.completion().thenAccept(result -> {
+                        synchronized (context) {
+                            if (result == StreamResult.CANCELLED) {
+                                context.claimCancel();
+                            } else {
+                                context.claimSettlement();
+                            }
+                        }
+                        recordRequest(context, response, result);
+                        registration.close();
+                    });
+                }
+            });
             return output;
         } catch (RuntimeException exception) {
             registration.close();
@@ -91,12 +118,13 @@ public final class GatewayRequestProcessor {
     private CompletableFuture<GatewayResponse> executeTracked(RequestContext context) {
         CompletableFuture<GatewayResponse> stage = chain.execute(context);
         final class RequestFuture extends CompletableFuture<GatewayResponse> {
+            // Guarded by context. Cancellation after this point belongs to the stream, not the future.
+            private boolean streamHandoff;
+
             @Override
             public boolean cancel(boolean mayInterruptIfRunning) {
                 synchronized (context) {
-                    // Only the caller that moves the context ACTIVE -> CANCELLED owns the
-                    // cancellation; repeats, settled requests and completed outputs report false.
-                    if (isDone() || context.cancelled() || !context.claimCancel()) {
+                    if (streamHandoff || isDone() || context.cancelled() || !context.claimCancel()) {
                         return false;
                     }
                 }
@@ -119,11 +147,21 @@ public final class GatewayRequestProcessor {
                     context.claimCancel();
                     cancelOutcome = true;
                 } else {
-                    context.claimSettlement();
+                    output.streamHandoff = response != null && response.stream() != null;
+                    if (!output.streamHandoff) {
+                        context.claimSettlement();
+                    }
                     cancelOutcome = false;
                 }
             }
-            recordRequest(context, response, failure, cancelOutcome);
+            if (cancelOutcome) {
+                if (response != null && response.stream() != null) {
+                    response.stream().finish(StreamResult.CANCELLED);
+                }
+                recordRequest(context, null, StreamResult.CANCELLED);
+            } else if (!output.streamHandoff) {
+                recordRequest(context, response, null);
+            }
             if (cancelOutcome) {
                 output.finishCancel();
             } else if (failure != null) {
@@ -135,17 +173,28 @@ public final class GatewayRequestProcessor {
         return output;
     }
 
-    private void recordRequest(RequestContext context, GatewayResponse response, Throwable failure,
-                               boolean cancelled) {
+    private void recordRequest(RequestContext context, GatewayResponse response, StreamResult result) {
         try {
             String route = context.routeMatch() == null ? "unmatched"
                     : context.routeMatch().route().routeId();
             String method = context.request().method();
             String cohort = context.grayCohort().logValue();
             boolean fallback = context.grayFallback();
-            if (cancelled) {
-                metrics.request(route, method, "-", "CANCELLED", "cancelled", cohort, fallback,
-                        context.elapsedNanos());
+            if (result != null) {
+                String status = response != null && response.stream().committed()
+                        ? Integer.toString(response.status()) : "-";
+                String error = switch (result) {
+                    case COMPLETED -> "none";
+                    case CANCELLED -> "CANCELLED";
+                    case ABORTED -> "STREAM_ABORTED";
+                    case IDLE_TIMEOUT, MAX_DURATION -> "GATEWAY_TIMEOUT";
+                };
+                String outcome = switch (result) {
+                    case COMPLETED -> "success";
+                    case CANCELLED -> "cancelled";
+                    default -> "failure";
+                };
+                metrics.request(route, method, status, error, outcome, cohort, fallback, context.elapsedNanos());
                 return;
             }
             if (response == null) {
@@ -170,7 +219,7 @@ public final class GatewayRequestProcessor {
         }
         Map<String, List<String>> headers = new LinkedHashMap<>(response.headers());
         RateLimitHeaders.replaceIn(headers, rateLimitHeaders);
-        return new GatewayResponse(response.status(), headers, response.body());
+        return response.withHeaders(headers);
     }
 
     public static String traceId(String candidate) {

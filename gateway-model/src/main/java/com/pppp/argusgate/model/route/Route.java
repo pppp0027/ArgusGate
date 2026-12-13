@@ -81,6 +81,23 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
         if (target == null) {
             throw new IllegalArgumentException("upstream-uri target must not be null");
         }
+        if (target instanceof UpstreamTarget.Llm) {
+            if (!"/v1/chat/completions".equals(pathPattern)) {
+                throw new IllegalArgumentException("path-pattern must be /v1/chat/completions for an LLM target");
+            }
+            if (!methods.equals(Set.of("POST"))) {
+                throw new IllegalArgumentException("methods must contain only POST for an LLM target");
+            }
+            if (authPolicy != AuthPolicy.API_KEY) {
+                throw new IllegalArgumentException("auth-policy must be API_KEY for an LLM target");
+            }
+            if (stripPrefix != 0) {
+                throw new IllegalArgumentException("strip-prefix must be zero for an LLM target");
+            }
+            if (grayPolicy != null) {
+                throw new IllegalArgumentException("gray is not allowed for an LLM target");
+            }
+        }
         if (target instanceof UpstreamTarget.Dubbo && stripPrefix != 0) {
             throw new IllegalArgumentException("strip-prefix must be zero for a Dubbo target");
         }

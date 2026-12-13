@@ -72,26 +72,27 @@ routes:
     methods: [POST]
     auth-policy: API_KEY
     llm:
-      model: chat-default
-      primary:
-        provider: provider-a
-        model: model-a
-      fallback:
-        provider: provider-b
-        model: model-b
-      quota:
-        dimension: OWNER
-        window: DAILY
-        token-limit: 1000000
-        max-output-tokens: 4096
-      failover:
-        enabled: true
-        statuses: [408, 429, 500, 502, 503, 504]
+      models:
+        - name: chat-default
+          primary:
+            provider: provider-a
+            model: model-a
+          fallback:
+            provider: provider-b
+            model: model-b
+          quota:
+            dimension: OWNER
+            window: DAILY
+            token-limit: 1000000
+            max-output-tokens: 4096
+          failover:
+            enabled: true
+            statuses: [408, 429, 500, 502, 503, 504]
 ```
 
 字段规则：
 
-- `model` 是对外逻辑模型名，必填，长度 1～128，不含空白和控制字符，大小写敏感。
+- `llm.models` 是非空列表，各项 `name` 在 Route 内唯一。`name` 是对外逻辑模型名，必填，长度 1～128，不含空白和控制字符，大小写敏感。
 - `primary.provider`、`primary.model` 必填；provider ID 只允许安全标识字符，模型名按上述版本名规则校验。
 - `fallback` 可选；存在时 provider/model 必填，且不能与 primary 的 provider+model 完全相同。
 - `quota.dimension` 只允许 `API_KEY_ID`、`OWNER`；LLM 路由必须使用 `auth-policy: API_KEY`。
@@ -157,7 +158,7 @@ argusgate:
 - `stream` 缺省为 `false`；存在时必须是布尔值。
 - `max_tokens` 与 `max_completion_tokens` 至多出现一个；存在时必须是正整数且不超过路由 `max-output-tokens`。两者都缺失时，网关注入 `max_completion_tokens=quota.max-output-tokens`，避免无界输出和无界预扣。
 - 其他 OpenAI 兼容字段原则上原样透传，包括 tools、temperature、response_format 等；但必须拒绝会改变目标、凭据或计费边界的字段注入。至少禁止客户端设置 provider、base URL、API Key 等非标准控制字段。
-- 客户端 `Authorization` 是 ArgusGate API Key，绝不能转发给 provider。provider 请求只使用注册表凭据。
+- LLM 客户端使用 `Authorization: Bearer` 或 `X-API-Key`，重复或并用拒绝，复用 Route 授权，凭据绝不能转发给 provider。provider 请求只使用注册表凭据。
 - 客户端请求头只转发安全白名单；不得转发 Cookie、内部身份头、任意 `X-` 控制头或 provider 专用凭据头。
 - 查询参数不参与 LLM 调用；存在查询参数时拒绝，避免把控制参数透传到 provider。
 
@@ -229,7 +230,7 @@ reservedTokens = estimatedInputTokens + effectiveMaxOutputTokens
 配额键只包含不可逆摘要，不包含原始 owner、API Key ID 或逻辑模型明文组合：
 
 ```text
-argusgate:llm-quota:{sha256(routeId|dimension|identity|windowStart)}
+argusgate:llm-quota:{sha256(routeId|logicalModel|dimension|identity|windowStart)}
 ```
 
 Redis Hash 或等价结构至少保存：
@@ -263,11 +264,11 @@ Lua 原子执行：
 - 成功且 usage 完整：按 `prompt_tokens + completion_tokens` 结算，释放预扣与实际用量的差额。
 - 实际用量超过预扣：仍按实际用量结算，允许 `used` 超过 limit；后续请求被拒绝。不能因为估算偏低而少记真实用量。
 - provider 在生成前明确拒绝且 usage 为零或不存在：释放全部预扣。
-- 连接失败、首字节超时且未切换成功：释放全部预扣。
+- 确定请求未发送且未切换成功时释放。已发送后首事件超时、是否计费不明且未切换成功时保守结算。
 - fallback 成功：只按最终成功部署 usage 结算一次。
 - primary 失败但 provider 可能已经计费、usage 不可得：按预扣量保守结算，并记录 `usage_unknown=true`。不能默认释放造成配额绕过。
 - SSE 正常结束但最终 usage 缺失：按已观察输出事件估算或按预扣量保守结算；实施时二选一并写清。推荐按预扣量结算，避免低估。
-- 客户端中途取消：立即取消上游；若已收到 usage 则按 usage 结算，否则按预扣量保守结算。不能因为取消就释放全部配额。
+- 客户端中途取消：若尚未发送则释放已确认的预扣，否则立即取消上游；若已收到 usage 则按 usage 结算，否则按预扣量保守结算。不能因为取消就释放全部配额。
 - 网关进程在预扣后崩溃：reservation 到期后由后续 Lua 调用回收；文档说明这段时间内配额会被保守占用。
 - Redis 在预扣时不可用：返回 503，不调用 provider。配额是准入条件，不能 fail-open。
 - Redis 在结算时短暂不可用：响应已经产生，不能改写客户端结果；必须有有界重试和告警指标，reservation 过期回收作为最后兜底。不得无限重试或阻塞 SSE 写出。
@@ -319,7 +320,7 @@ GatewayResponse
 具体类型由实施决定，但必须满足：
 
 - 普通 HTTP、Dubbo 和非流式 LLM 继续走完整响应；
-- 流式响应在响应头确定后即可开始写出，不等待完整正文；
+- 流式响应预取首个有界完整事件后才提交响应头和首事件，不等待完整正文，透传心跳也算提交；
 - 请求处理器、访问日志和指标在流真正结束、失败或取消后才结算；
 - 流的完成状态只能结算一次；
 - 取消信号能从 Netty channel 传到上游 HTTP 请求；
@@ -418,14 +419,15 @@ streamResult=completed|aborted|cancelled|idle_timeout|max_duration|none
 - 不引入通用规则引擎、表达式语言、反射扫描或事件总线来隐藏边界。
 - 若流式抽象需要修改普通响应类型，必须先用现有普通 HTTP/Dubbo 回归测试锁定行为，再接入 LLM。
 
-建议提交拆分：
+### 11.1 实施决策与分阶段验收
 
-1. `feat(model): 增加 LLM 路由策略与共享校验`
-2. `feat(core): 增加流式响应与取消背压边界`
-3. `feat(core): 实现 LLM 配额、计量与主备切换`
-4. `docs(llm): 同步 LLM 配置、观测与部署说明`
-
-每个提交应能独立编译并通过相关测试。不要把模型、流式基础设施、Redis 配额、provider 调用和文档压成一个大提交。
+- 013-A 共享契约。LLM 仅允许精确路径和 POST，按 `llm.models[].name` 匹配，共享 Route 授权。中心声明 llm 和 provider ID 白名单，部署方保证和网关同步，网关独立复核。验证 YAML、JSON、快照、热更新与中心校验。
+- 013-B 请求生命周期。先回归完整响应。每个流独占终态和取消入口，单订阅，有界 demand。流完成前保持在途，停机超时取消。终态只发布一次，回调失败隔离，不新增全局事件总线。验证断连、背压、最后写出和停机。
+- 013-C 协议。限文本消息及工具结构，拒绝多模态和 `n` 非整数 1。非流式模型名改回逻辑名，SSE 原样转发。LLM 路由内错误补充 OpenAI `error` 对象，沿用网关错误码。验证无损改写、估算、usage 与成本。
+- 013-D 配额。独立 Redis Lua 适配，有限批回收，跨日按原窗口结算，TTL 覆盖最大流时长和宽限。验证并发、幂等、故障、过期和降额。
+- 013-E 非流式。LLM 执行器独占请求级主备决策，一次预扣。路由 timeout 收紧主部署 max-duration 总预算，备部署不能重置预算，普通 retry 不参与，路由熔断只计最终可用性。验证假 Provider 主备和未知计费。主部署可能计费且切换成功时，记录未知风险，只按备部署已知 usage 计量。
+- 013-F 流式。Provider 客户端管理 HTTP 订阅和超时，Netty 写出器管理可写性，终态驱动保守结算，流结束关闭连接。验证分片、首事件、取消、慢客户端、超时与停机。
+- 013-G 观测和回归。指标适配器消费快照和终态，按配置退休序列。验证脱敏、指标、全仓测试、文档和部署示例。各阶段沿用现有模块职责和常规 HTTP/Dubbo 契约。
 
 ## 12. 测试要求
 
@@ -446,7 +448,7 @@ streamResult=completed|aborted|cancelled|idle_timeout|max_duration|none
 - 热更新降低上限、路由改名、UTC 窗口切换。
 - Redis 预扣失败不调用 provider；结算失败有界重试且不改写已产生响应。
 - 成本计算、向上取整、零价格、价格快照和乘法溢出。
-- 配额键、日志、指标和异常不泄露 owner、API Key、提示词或 provider 凭据。
+- 除第 10 节已有可信身份日志字段外，配额键、日志、指标和异常不泄露 owner、API Key、提示词或 provider 凭据。
 
 ### 12.3 非流式与故障切换
 
@@ -501,3 +503,37 @@ streamResult=completed|aborted|cancelled|idle_timeout|max_duration|none
 6. 并发请求争抢小配额，验证不超额预扣和 429。
 7. 通过配置中心发布、回滚逻辑模型或配额，验证新请求生效、在途流不受影响。
 8. 记录源码提交、环境、provider 类型、命令、结果、实际费用边界和未覆盖项；不记录凭据、提示词或模型输出全文。
+
+## 15. 验收结果（2026-12-13）
+
+任务 013 按代码与本地集成测试完成。使用 Java 17、Maven 3.9.12 运行 `mvn -o test`，构建成功。下表只统计 Maven 测试，独立 Lua 契约另计。
+
+| 模块 | 测试 | 失败 | 错误 | 跳过 |
+|---|---:|---:|---:|---:|
+| `gateway-model` | 264 | 0 | 0 | 0 |
+| `gateway-core` | 1040 | 0 | 0 | 0 |
+| `gateway-center` | 88 | 0 | 0 | 0 |
+| `gateway-sdk` | 98 | 0 | 0 | 0 |
+| `demo-provider` | 25 | 0 | 0 | 0 |
+| **合计** | **1515** | **0** | **0** | **0** |
+
+`git diff --check` 通过。另核对任务范围内未跟踪文件的行尾空白与末尾换行。`nvim --headless -u NONE -i NONE -l gateway-core/src/test/lua/token-quota-contract.lua` 通过，使用 LuaJIT 执行生产脚本和内存 Redis 命令桩。脚本审查覆盖同槽键、每次最多回收 64 条及当前结算目标、原窗口结算、精确累计、幂等消费与绝对过期时间。
+
+### 15.1 本地覆盖与演练边界
+
+- 随机回环端口的 Netty 网关和假模型验证鉴权隔离、请求改写、主备切换、错误用量、路由熔断、SSE 心跳和结束、取消、时限、停机、日志与 Prometheus 抓取。可控通道验证背压、最后一次写失败、迟到事件与缓冲释放。
+- 假配额适配器和并发屏障验证准入、过期、降额、重复结算、保守结算、Redis 故障与有限重试。中心测试使用本地测试库和假远端，验证同一校验规则应用于草稿、发布复核、回滚。
+- 未调用真实收费模型，未启动真实 Compose，未向真实 Redis 执行脚本，未发布 Nacos 配置或注册实例。真实环境并发、实际费用和端到端部署仍需按第 14 节单独批准和验证。
+
+### 15.2 任务文件清单
+
+以下包含接续实施前已有的任务改动，排除无关的开发工具配置。Java 文件按类名列出。
+
+- `gateway-model` 的 `GatewayConfigCapabilities`、`GatewayConfigJsonCodec`、`GatewayConfigValidator`、`LlmRouteJsonCodec`、`LlmModel`、`Route`、`UpstreamTarget`、`LlmConfigTest`。
+- `gateway-center` 的 `CenterProperties`、`CenterApiIntegrationTest`。
+- `gateway-core` 的配置与快照包括 `GatewayConfigOrigin`、`GatewayConfiguration`、`GatewayProperties`、`LlmConfiguration`、`LlmRouteProperties`、`RouteYamlNodeValidator`、`RouteYamlSchema`、`ConfigSnapshotEndpoint`。
+- 请求与流包括 `ApiKeyFilter`、`GatewayErrorCode`、`GatewayErrors`、`AccessLogFilter`、`FilterChain`、`GatewayHttpHandler`、`StreamWriter`、`InFlightRequests`、`RateLimitFilter`、`GatewayRequestProcessor`、`GatewayResponse`、`RequestContext`、`ResponseStream`、`StreamResult`。
+- 模型与观测包括 `ChatCompletions`、`LlmExecutor`、`LlmAccounting`、`LlmMetrics`、`LlmMetricsRecorder`、`ProviderRegistry`、`TokenUsage`。传输包括 `ProviderClient`、`ProviderEventStream`、`ProviderExchange`、`ProviderReply`、`SseEventDecoder`、`TransportFailure`。
+- 配额与适配包括 `QuotaExceededException`、`RedisTokenQuota`、`Reservation`、`TokenQuota`、`LettuceScriptExecutor`、`RedisRateLimitConfiguration`、`RedisRateLimitRuntime`、`RedisScriptExecutor`、`src/main/resources/llm/token-quota-v1.lua`。
+- 核心测试包括 `LlmConfigurationTest`、`LlmStreamWriterTest`、`LlmGatewayIntegrationTest`、`LlmProtocolTest`、`LlmRedisQuotaTest`、`LlmTransportTest`、`src/test/lua/token-quota-contract.lua`。
+- 文档与部署包括本任务文件、`README.md`、`docs/architecture.md`、`docs/config-reference.md`、`docs/observability.md`、`docs/roadmap.md`、`deploy/README.md`、`deploy/llm/README.md`、`deploy/llm/application-llm.yml`。

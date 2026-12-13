@@ -63,6 +63,9 @@ public final class GatewayConfigValidator {
                             field + ".dubbo requires Dubbo infrastructure routeId=" + safe(route.routeId()));
                 }
             }
+            if (route.target() instanceof UpstreamTarget.Llm llm) {
+                validateLlm(llm, capabilities, path + ".llm");
+            }
             if (route.rateLimitPolicy() != null && !capabilities.rateLimit()) {
                 throw new GatewayConfigValidationException(path + ".rate-limit",
                         field + ".rate-limit requires Redis rate limiting routeId=" + safe(route.routeId()));
@@ -101,6 +104,27 @@ public final class GatewayConfigValidator {
             if (!routeIds.containsAll(key.allowedRoutes())) {
                 throw new GatewayConfigValidationException(path + ".allowed-routes",
                         field + ".allowed-routes must reference existing route IDs");
+            }
+        }
+    }
+
+    private static void validateLlm(UpstreamTarget.Llm llm, GatewayConfigCapabilities capabilities, String path) {
+        if (!capabilities.llm()) {
+            throw new GatewayConfigValidationException(path, path + " requires LLM infrastructure");
+        }
+        if (!capabilities.rateLimit()) {
+            throw new GatewayConfigValidationException(path, path + " requires Redis token quota");
+        }
+        for (int i = 0; i < llm.models().size(); i++) {
+            var model = llm.models().get(i);
+            String field = path + ".models[" + i + "]";
+            if (!capabilities.llmProviderIds().contains(model.primary().provider())) {
+                throw new GatewayConfigValidationException(field + ".primary.provider",
+                        field + ".primary.provider is not registered");
+            }
+            if (model.fallback() != null && !capabilities.llmProviderIds().contains(model.fallback().provider())) {
+                throw new GatewayConfigValidationException(field + ".fallback.provider",
+                        field + ".fallback.provider is not registered");
             }
         }
     }

@@ -28,7 +28,7 @@ public final class GatewayErrors {
             GatewayResponse response = response(context, exception.code());
             Map<String, List<String>> headers = new LinkedHashMap<>(response.headers());
             exception.headers().forEach((name, value) -> headers.put(name, List.of(value)));
-            return new GatewayResponse(response.status(), headers, response.body());
+            return response.withHeaders(headers);
         }
         GatewayErrorCode code = GatewayErrorCode.INTERNAL_ERROR;
         if (upstream) {
@@ -46,13 +46,24 @@ public final class GatewayErrors {
     public GatewayResponse response(RequestContext context, GatewayErrorCode code) {
         context.errorCode(code);
         try {
-            byte[] body = mapper.writeValueAsBytes(Map.of("code", code.name(), "message", code.message(),
-                    "traceId", context.traceId()));
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("code", code.name());
+            payload.put("message", code.message());
+            payload.put("traceId", context.traceId());
+            if (context.llmRoute()) {
+                String type = switch (code.status()) {
+                    case 401, 403 -> "authentication_error";
+                    case 429 -> "rate_limit_error";
+                    default -> code.status() < 500 ? "invalid_request_error" : "server_error";
+                };
+                payload.put("error", Map.of("code", code.name(), "type", type, "message", code.message()));
+            }
+            byte[] body = mapper.writeValueAsBytes(payload);
             Map<String, List<String>> headers = new LinkedHashMap<>();
             headers.put("Content-Type", List.of("application/json; charset=UTF-8"));
             headers.put("X-Trace-Id", List.of(context.traceId()));
             if (code == GatewayErrorCode.UNAUTHORIZED) {
-                headers.put("WWW-Authenticate", List.of("ApiKey realm=\"ArgusGate\""));
+                headers.put("WWW-Authenticate", List.of(context.llmRoute() ? "Bearer" : "ApiKey realm=\"ArgusGate\""));
             }
             return new GatewayResponse(code.status(), headers, body);
         } catch (JsonProcessingException exception) {
@@ -64,7 +75,7 @@ public final class GatewayErrors {
         Map<String, List<String>> headers = new LinkedHashMap<>(response.headers());
         headers.keySet().removeIf(name -> name.equalsIgnoreCase("x-trace-id"));
         headers.put("X-Trace-Id", List.of(context.traceId()));
-        return new GatewayResponse(response.status(), headers, response.body());
+        return response.withHeaders(headers);
     }
 
     public static Throwable unwrap(Throwable failure) {

@@ -225,7 +225,7 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 | `upstreamAttempts` | 非负整数 | - | 实际发起的上游尝试数 |
 | `circuitState` | `disabled`、`closed`、`open`、`half_open` | - | 未参与熔断为 `disabled` |
 | `circuitOutcome` | `not_applicable`、`success`、`failure`、`rejected`、`cancelled` | - | 未参与或不应计数为 `not_applicable` |
-| `status` | 三位状态码 | - | 取消时写 `499`，仅日志标记，不生成 HTTP 499 响应 |
+| `status` | 三位状态码或 `-` | - | 普通请求取消沿用 `499` 日志标记。LLM 取消时记录已提交的状态，未提交写 `-` |
 | `durationMs` | 非负整数 | - | 单调时钟计算的请求处理耗时 |
 | `apiKeyId` | string | `-` | 仅认证成功且未鉴权失败时记录 |
 | `owner` | string | `-` | 仅认证成功且未鉴权失败时记录 |
@@ -242,7 +242,7 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 
 控制台日志在输出前对 `accessToken`、`refreshToken`、独立字段 `token`、`password`、`secret`/`secretKey`、`clientSecret`、API Key 字段值和 `Bearer` 凭据做 `<redacted>` 替换，覆盖日志消息和异常文本。字段名边界避免把 `Client-RequestToken` 等关联标识误判为凭据。该规则定义在两个可部署模块的 `logging.pattern.console` 中，`LogRedactionTest` 读取真实配置验证；替换只作用于字段值，不改变访问日志字段顺序。
 
-指标与访问日志的取消口径不同：访问日志使用 `status=499` 便于按日志统计，指标使用 `outcome="cancelled"`、`status="-"`，两者都不伪造真实 HTTP 响应。
+普通请求取消时，访问日志使用 `status=499`，指标使用 `outcome="cancelled"`、`status="-"`。已提交的 SSE 取消时保留 `status=200`，通过 `streamResult` 和 `outcome` 识别。
 
 关停期间被拒绝的新请求不会进入过滤器链、执行器或客户端，但仍输出一行访问日志并计入请求指标：`status=503`、`errorCode=SERVICE_UNAVAILABLE`、`routeId=-`，`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner` 等均为 `-`。
 
@@ -288,7 +288,8 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 | `loadedAt` | 带时区偏移的 ISO-8601 时间 |
 | `routeCount` / `apiKeyCount` | 当前快照数量 |
 | `routes[]` | 低敏路由摘要，按 `routeId` 定位 |
-| `routes[].targetKind` | `STATIC`、`SERVICE` 或 `DUBBO` |
+| `routes[].targetKind` | `STATIC`、`SERVICE`、`DUBBO` 或 `LLM` |
+| `routes[].models` | 仅 LLM，含逻辑名、主备 provider ID 与部署模型名、配额策略和切换策略。无 URL、注册表凭据、价格、用量或请求内容 |
 | `routes[].serviceName` | `SERVICE` 或 `DUBBO` 目标出现 |
 | `routes[].interfaceName` / `method` | 仅 `DUBBO` 目标出现，来源于已校验配置的安全摘要 |
 | `routes[].rateLimitEnabled` / `resilienceEnabled` | 是否配置对应策略 |
@@ -329,3 +330,24 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 | 关闭异常 | `/actuator/health/liveness`、`readiness` 与关闭日志 | readiness 应先在关闭时转非 `UP`；超时后由强制取消释放剩余请求 |
 
 counter 历史在进程重启后清零；gauge 在路由/服务删除后被清理，不接受陈旧状态冒充当前状态。
+
+## 8. LLM 观测
+
+模型匹配后才分配 `route`、`model` 序列。无法匹配的请求仍进入网关 HTTP 请求指标，客户端输入的任意模型名不会进入标签。`deployment` 取 `none`、`primary`、`fallback`，`stream` 取 `true`、`false`。模型移除时 `LlmMetricsRecorder` 通过现有 `onPublish` 退休对应序列。旧请求的句柄不能重建序列，重用同名模型会获得新句柄。指标异常不干预结算。
+
+| Prometheus 序列 | 含义和附加标签 |
+|---|---|
+| `argusgate_llm_duration_seconds_count` | 逻辑请求数，按 `deployment`、`stream`、`result=success/failure/cancelled` 区分。对应 `_sum` 和 `_bucket` 给出延迟 |
+| `argusgate_llm_first_byte_seconds_bucket` | 非流式首个上游正文片段，流式首个事件成功写出，按 `deployment`、`stream` 拆分 |
+| `argusgate_llm_stream_duration_seconds_bucket` | 从请求开始至流终态，附带 `deployment`、`stream`、`result`。对应 `_count` 统计各终态 |
+| `argusgate_llm_streams_active` | 已有首个完整事件、仍未终止的流数量 |
+| `argusgate_llm_tokens_total` | `kind=prompt/completion/total`，带 `deployment`、`stream` |
+| `argusgate_llm_cost_microunits_total` | 已知用量的成本微单位，带 `deployment`、`stream`。未知成本不累加 |
+| `argusgate_llm_quota_total` | 请求结束时的 `result=reserved/rejected/settled/released/unknown`。`reserved` 表示校正已提交、尚未确认 |
+| `argusgate_llm_quota_errors_total` | `reason=reserve/settle/release/exhausted`。关注 `exhausted` 增长及 Redis 依赖状态 |
+| `argusgate_llm_failover_total` | `reason=connect/before_body/first_byte_timeout/http_状态码`，仅实际切换时计数 |
+| `argusgate_llm_accounting_total` | `result=usage_missing/conservative/inconsistent/overflow`，带 `deployment`、`stream`。同请求可有多项异常 |
+
+所有流只在终态记一次访问日志。追加 `llmModel`、`llmDeployment`、`llmStream`、`promptTokens`、`completionTokens`、`totalTokens`、`costMicrounits`、`quotaResult`、`failover`、`streamResult`。`streamResult` 取 `none`、`completed`、`aborted`、`cancelled`、`idle_timeout`、`max_duration`。没有 `[DONE]` 的上游结束记为 `aborted`，网关 HTTP 指标使用 `STREAM_ABORTED`。不要单靠 200 判断流成功。
+
+`upstreamService` 为最终 provider ID，`providerStatus` 只记录状态类别。未知用量和成本显示 `-`。`usage_unknown=true` 也可能表示主部署是否计费未知而备用已成功，需结合 `failover` 和实际用量排查。`usageMismatch` 表示总数不一致，`costOverflow` 表示整数计量饱和。日志不含提示词、工具参数、输出、凭据或预扣 ID。既有可信身份只出现在访问日志，不作为指标标签。

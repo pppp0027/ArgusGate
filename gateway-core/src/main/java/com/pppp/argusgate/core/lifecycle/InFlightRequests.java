@@ -72,33 +72,38 @@ public final class InFlightRequests {
 
         private boolean released;
         private boolean cancelRequested;
-        private CompletableFuture<?> future;
+        private Runnable cancellation;
 
-        /** Attaches the output future so a forced shutdown can cancel its settlement. */
         public void attach(CompletableFuture<?> output) {
+            onCancel(() -> output.cancel(true));
+        }
+
+        /** Replaces the cancellation target at stream handoff, replaying a concurrent shutdown. */
+        public void onCancel(Runnable action) {
             boolean cancelNow;
             synchronized (monitor) {
-                if (!released) {
-                    future = output;
+                if (released) {
+                    return;
                 }
-                cancelNow = cancelRequested && !released;
+                cancellation = action;
+                cancelNow = cancelRequested;
             }
             if (cancelNow) {
-                output.cancel(true);
+                action.run();
             }
         }
 
         public void cancel() {
-            CompletableFuture<?> output;
+            Runnable action;
             synchronized (monitor) {
                 if (released) {
                     return;
                 }
                 cancelRequested = true;
-                output = future;
+                action = cancellation;
             }
-            if (output != null) {
-                output.cancel(true);
+            if (action != null) {
+                action.run();
             }
         }
 
@@ -109,7 +114,7 @@ public final class InFlightRequests {
                     return;
                 }
                 released = true;
-                future = null;
+                cancellation = null;
                 active.remove(this);
                 monitor.notifyAll();
             }

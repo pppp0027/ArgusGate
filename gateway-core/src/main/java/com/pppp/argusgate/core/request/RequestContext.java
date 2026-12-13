@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.request;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletionStage;
 
 import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
@@ -13,6 +14,7 @@ import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.route.RouteMatch;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
 import com.pppp.argusgate.model.route.RateLimitDimension;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 
 /**
  * Per-request data. Its monitor orders settlement/cancellation state transitions and terminal
@@ -47,6 +49,7 @@ public final class RequestContext {
     private volatile GrayCohort grayCohort = GrayCohort.NONE;
     private volatile String grayVersion;
     private volatile boolean grayFallback;
+    private volatile CompletionStage<String> llmLogFields;
 
     private final GatewayConfigSnapshot snapshot;
 
@@ -88,6 +91,12 @@ public final class RequestContext {
     public long elapsedNanos() { return System.nanoTime() - startedNanos; }
     public RouteMatch routeMatch() { return routeMatch; }
     public void routeMatch(RouteMatch routeMatch) { this.routeMatch = routeMatch; }
+    public boolean llmRoute() {
+        return routeMatch != null && routeMatch.route().target() instanceof UpstreamTarget.Llm;
+    }
+    public CompletionStage<String> llmLogFields() { return llmLogFields; }
+    public void llmLogFields(CompletionStage<String> fields) { this.llmLogFields = fields; }
+    public long elapsedAt(long nanos) { return nanos - startedNanos; }
     public ApiKeyIdentity identity() { return identity; }
     public void identity(ApiKeyIdentity identity) { this.identity = identity; }
     public GatewayErrorCode errorCode() { return errorCode; }

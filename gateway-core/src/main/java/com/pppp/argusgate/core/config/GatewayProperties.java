@@ -360,6 +360,7 @@ public class GatewayProperties {
         private boolean upstreamUriPresent;
         private DubboRouteProperties dubbo;
         private boolean dubboPresent;
+        private LlmRouteProperties llm;
         private int stripPrefix;
         private String authPolicy;
         private RateLimitProperties rateLimit;
@@ -367,6 +368,12 @@ public class GatewayProperties {
         private GrayProperties gray;
 
         private UpstreamTarget toTarget() {
+            if (llm != null) {
+                if (upstreamUriPresent || dubboPresent) {
+                    throw new IllegalArgumentException("llm conflicts with upstream-uri or dubbo");
+                }
+                return llm.toTarget();
+            }
             if (upstreamUriPresent == dubboPresent) {
                 throw new IllegalArgumentException("upstream-uri or dubbo must declare exactly one target");
             }
@@ -391,6 +398,8 @@ public class GatewayProperties {
             this.upstreamUri = upstreamUri;
         }
         public DubboRouteProperties getDubbo() { return dubbo; }
+        public LlmRouteProperties getLlm() { return llm; }
+        public void setLlm(LlmRouteProperties llm) { this.llm = llm; }
         public void setDubbo(DubboRouteProperties dubbo) {
             dubboPresent = true;
             this.dubbo = dubbo;

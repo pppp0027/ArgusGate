@@ -3,6 +3,7 @@ package com.pppp.argusgate.center.config;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Properties;
+import java.util.Set;
 
 import com.alibaba.nacos.api.PropertyKeyConst;
 import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
@@ -32,7 +33,8 @@ public class CenterProperties {
 
     public GatewayConfigCapabilities toCapabilities() {
         return new GatewayConfigCapabilities(gatewayCapabilities.serviceDiscovery,
-                gatewayCapabilities.rateLimit, gatewayCapabilities.dubbo);
+                gatewayCapabilities.rateLimit, gatewayCapabilities.dubbo,
+                gatewayCapabilities.llm, gatewayCapabilities.llmProviderIds);
     }
 
     public String getAdminTokenHash() { return adminTokenHash; }
@@ -135,6 +137,13 @@ public class CenterProperties {
         private boolean serviceDiscovery = true;
         private boolean dubbo = true;
         private boolean rateLimit = true;
+        private boolean llm;
+        private Set<String> llmProviderIds = Set.of();
+
+        public boolean isLlm() { return llm; }
+        public void setLlm(boolean value) { llm = value; }
+        public Set<String> getLlmProviderIds() { return llmProviderIds; }
+        public void setLlmProviderIds(Set<String> value) { llmProviderIds = value; }
 
         public boolean isServiceDiscovery() { return serviceDiscovery; }
         public void setServiceDiscovery(boolean value) { serviceDiscovery = value; }

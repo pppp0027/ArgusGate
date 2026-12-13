@@ -20,6 +20,8 @@ import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
 import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
 import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.llm.LlmExecutor;
+import com.pppp.argusgate.core.llm.ProviderRegistry;
 import com.pppp.argusgate.core.management.ManagementConfiguration;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
@@ -43,9 +45,9 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.env.ConfigurableEnvironment;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties({GatewayProperties.class, DubboProperties.class})
+@EnableConfigurationProperties({GatewayProperties.class, DubboProperties.class, ProviderRegistry.class})
 @Import({NacosGatewayConfiguration.class, RedisRateLimitConfiguration.class, ManagementConfiguration.class,
-        DubboConfiguration.class})
+        DubboConfiguration.class, LlmConfiguration.class})
 public class GatewayConfiguration {
 
     /**
@@ -128,16 +130,18 @@ public class GatewayConfiguration {
 
     @Bean
     GatewayConfigStore gatewayConfigStore(GatewayProperties properties, Clock authClock,
-                                          ObjectProvider<NacosConfigSource> nacosSource, DubboProperties dubbo) {
+                                          ObjectProvider<NacosConfigSource> nacosSource, DubboProperties dubbo,
+                                          ProviderRegistry providers) {
         properties.validateStartup();
         dubbo.validate();
         boolean rateLimitEnabled = properties.getRedis().isEnabled();
         NacosConfigSource source = nacosSource.getIfAvailable();
+        var capabilities = new GatewayConfigCapabilities(source != null, rateLimitEnabled, dubbo.isEnabled(),
+                providers.enabled(), providers.ids());
         if (source != null) {
-            return source.bootstrap(authClock, rateLimitEnabled, dubbo.isEnabled());
+            return source.bootstrap(authClock, capabilities);
         }
-        return new GatewayConfigStore(properties.toCandidate(), authClock,
-                new GatewayConfigCapabilities(false, rateLimitEnabled, dubbo.isEnabled()), null);
+        return new GatewayConfigStore(properties.toCandidate(), authClock, capabilities, null);
     }
 
     @Bean
@@ -167,13 +171,15 @@ public class GatewayConfiguration {
     @Bean
     GatewayRequestProcessor gatewayRequestProcessor(GatewayProperties properties, GatewayConfigStore configStore,
                                                     ResilientUpstreamExecutor executor,
+                                                    ObjectProvider<LlmExecutor> llm,
                                                     RateLimitChecker rateLimitChecker,
                                                     InFlightRequests inFlight,
                                                     GatewayMetrics metrics) {
         return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(), new RouteFilter(),
                 new ApiKeyFilter(), new RateLimitFilter(rateLimitChecker, properties.getRedis().isEnabled(),
                         properties.getRedis().resolveFailureMode(), metrics),
-                new GrayRoutingFilter(metrics)), executor,
+                new GrayRoutingFilter(metrics)), context -> context.llmRoute()
+                        ? llm.getObject().execute(context) : executor.execute(context),
                 new GatewayErrors(new ObjectMapper()), inFlight, metrics);
     }
 

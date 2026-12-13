@@ -39,6 +39,7 @@ final class RouteYamlNodeValidator {
                 String field = path + "." + entry.getKey();
                 switch (entry.getKey()) {
                     case "dubbo" -> validateDubbo(entry.getValue(), field);
+                    case "llm" -> validateLlm(entry.getValue(), field, environment);
                     case "resilience" -> validateResilience(entry.getValue(), field, environment);
                     case "rate-limit" -> validatePolicy(entry.getValue(), field,
                             RouteYamlSchema.RATE_LIMIT_FIELDS, environment);
@@ -47,6 +48,52 @@ final class RouteYamlNodeValidator {
                     case "strip-prefix" -> requireInteger(entry.getValue(), field, environment);
                     default -> requireScalar(entry.getValue(), field, Tag.STR);
                 }
+            }
+        }
+    }
+
+    private static void validateLlm(Node value, String path, ConfigurableEnvironment environment) {
+        Node models = requireObject(value, path, Set.of("models"), true).get("models");
+        if (!(models instanceof SequenceNode list) || list.getValue().isEmpty()) {
+            throw RouteYamlSchema.invalid(path + ".models", "must be a nonempty list");
+        }
+        for (int index = 0; index < list.getValue().size(); index++) {
+            String item = path + ".models[" + index + "]";
+            var model = requireObject(list.getValue().get(index), item,
+                    Set.of("name", "primary", "fallback", "quota", "failover"), false);
+            requireScalar(model.get("name"), item + ".name", Tag.STR);
+            for (String role : List.of("primary", "fallback")) {
+                if ("primary".equals(role) || model.containsKey(role)) {
+                    String deployment = item + "." + role;
+                    requireObject(model.get(role), deployment, Set.of("provider", "model"), true)
+                            .forEach((key, node) -> requireScalar(node, deployment + "." + key, Tag.STR));
+                }
+            }
+            String quota = item + ".quota";
+            var fields = requireObject(model.get("quota"), quota,
+                    Set.of("dimension", "window", "token-limit", "max-output-tokens"), true);
+            requireScalar(fields.get("dimension"), quota + ".dimension", Tag.STR);
+            requireScalar(fields.get("window"), quota + ".window", Tag.STR);
+            requireInteger(fields.get("max-output-tokens"), quota + ".max-output-tokens", environment);
+            requireInteger(fields.get("token-limit"), quota + ".token-limit", environment, Long.class);
+            if (model.containsKey("failover")) {
+                validateFailover(model.get("failover"), item + ".failover", environment);
+            }
+        }
+    }
+
+    private static void validateFailover(Node value, String path, ConfigurableEnvironment environment) {
+        var fields = requireObject(value, path, Set.of("enabled", "statuses"), false);
+        if (fields.containsKey("enabled") && (!(fields.get("enabled") instanceof ScalarNode scalar)
+                || !Tag.BOOL.equals(scalar.getTag()) || !Set.of("true", "false").contains(scalar.getValue()))) {
+            throw RouteYamlSchema.invalid(path + ".enabled", "must be a boolean");
+        }
+        if (fields.containsKey("statuses")) {
+            if (!(fields.get("statuses") instanceof SequenceNode statuses)) {
+                throw RouteYamlSchema.invalid(path + ".statuses", "must be a list");
+            }
+            for (int index = 0; index < statuses.getValue().size(); index++) {
+                requireInteger(statuses.getValue().get(index), path + ".statuses[" + index + "]", environment);
             }
         }
     }
@@ -159,6 +206,10 @@ final class RouteYamlNodeValidator {
     }
 
     private static void requireInteger(Node value, String path, ConfigurableEnvironment environment) {
+        requireInteger(value, path, environment, Integer.class);
+    }
+
+    private static void requireInteger(Node value, String path, ConfigurableEnvironment environment, Class<?> type) {
         if (!(value instanceof ScalarNode scalar)
                 || !(Tag.INT.equals(scalar.getTag()) || Tag.STR.equals(scalar.getTag())
                 && scalar.getValue().contains("${"))) {
@@ -166,7 +217,7 @@ final class RouteYamlNodeValidator {
         }
         try {
             ApplicationConversionService.getSharedInstance().convert(
-                    environment.resolveRequiredPlaceholders(scalar.getValue()), Integer.class);
+                    environment.resolveRequiredPlaceholders(scalar.getValue()), type);
         } catch (IllegalArgumentException | ConversionException exception) {
             throw RouteYamlSchema.invalid(path, "must be an integer in the supported range");
         }

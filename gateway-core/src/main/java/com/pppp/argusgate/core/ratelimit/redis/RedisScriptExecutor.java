@@ -16,6 +16,11 @@ public interface RedisScriptExecutor extends AutoCloseable {
 
     CompletableFuture<Object> evalSha(String digest, String key, List<String> arguments);
 
+    /** Executes an atomic operation with all its keys explicitly declared to Redis. */
+    default CompletableFuture<Object> eval(String script, List<String> keys, List<String> arguments) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("Redis EVAL unavailable"));
+    }
+
     boolean isClosed();
 
     @Override

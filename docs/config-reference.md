@@ -143,6 +143,22 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 `FAIL_OPEN` 在 Redis 不可用、命令超时、脚本返回非法或并发上限已满时放行请求，并记录 `rateLimitOutcome=degraded`；它优先保证可用性，但故障期间不能保证限流强度。`FAIL_CLOSED` 对同类故障返回 `503 RATE_LIMIT_UNAVAILABLE`，不调用上游；它优先保护下游，但会把 Redis 故障放大为限流路由不可用。未配置限流的路由不受 Redis 故障影响。Redis 恢复后后续请求自动恢复判断，不需要重启网关。
 
+## argusgate.llm
+
+默认 `enabled=false`，关闭时不创建模型客户端与 Token 配额组件。开启要求 `argusgate.redis.enabled=true` 且 `providers` 非空。下表字段均相对于 `argusgate.llm.providers.<provider-id>`，全部必填。provider ID 区分大小写，限 1～128 个 ASCII 字母、数字、点、下划线或连字符。示例见 [application-llm.yml](../deploy/llm/application-llm.yml)。
+
+| 字段 | 规则 |
+|---|---|
+| `base-url` | HTTP 或 HTTPS origin，可带固定基础路径。禁止用户信息、查询、片段和非规范路径。生产使用 HTTPS。网关固定追加 `/v1/chat/completions` |
+| `api-key` | 由环境变量或安全配置注入。缺失、空白、不可用于请求头或未解析占位符导致启动失败 |
+| `connect-timeout` | 连接超时，1 ms～1 h |
+| `first-byte-timeout` | 等待首个非流式正文片段或完整 SSE 事件，1 ms～1 h |
+| `idle-timeout` | 正文开始后的空闲上限，1 ms～1 h |
+| `max-duration` | 总时长上限，1 ms～1 h |
+| `input-price-microunits-per-million`、`output-price-microunits-per-million` | 每百万 Token 的输入、输出单价，取非负 `long`，单位为部署约定币种的百万分之一 |
+
+注册表只在进程启动时加载。新增 provider、轮换凭据、修改价格或超时需滚动重启。所有实例和中心应先同步能力与 provider ID，再发布路由。网关启动及热更新都会复核，热更新失败保留旧快照。动态文档禁止放注册表、URL、价格和凭据。
+
 ## argusgate.nacos
 
 本节是 `gateway-core` 的配置与服务发现参数；下游注册使用后文独立的 `argusgate.sdk`。Nacos 客户端封装在 `gateway-core` 与 `gateway-sdk`，固定 3.3.0，不引入 Spring Cloud Alibaba，demo 不直接依赖或引用 Nacos SDK 类型。网关 Nacos 默认关闭；关闭时不创建网关的 Nacos 客户端，静态 YAML 配置中的 `lb://` 和 Dubbo 目标会被拒绝。
@@ -208,6 +224,8 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 | `gateway-capabilities.service-discovery` | `ARGUSGATE_CENTER_SERVICE_DISCOVERY` | `true` | 关闭时拒绝 `upstream-uri` 服务目标、Dubbo 目标与灰度策略 |
 | `gateway-capabilities.dubbo` | `ARGUSGATE_CENTER_DUBBO` | `true` | 关闭时拒绝 Dubbo 目标 |
 | `gateway-capabilities.rate-limit` | `ARGUSGATE_CENTER_RATE_LIMIT` | `true` | 关闭时拒绝路由限流策略 |
+| `gateway-capabilities.llm` | 中心启动配置 | `false` | 开启要求 `rate-limit=true`，与目标网关同步 |
+| `gateway-capabilities.llm-provider-ids` | 中心启动配置 | `[]` | 允许引用的 provider ID 集合，草稿、发布与回滚都复核 |
 
 门禁在创建草稿、发布、回滚和导入时按当前中心配置重新执行；修改门禁后旧版本可能校验失败，但不会被自动删除。
 
@@ -365,8 +383,9 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 | `route-id` | string | 是 | 路由唯一标识，不可为空或重复 |
 | `path-pattern` | string | 是 | 精确路径或以 `/**` 结尾的前缀模式 |
 | `methods` | string[] | 是 | 允许的 HTTP 方法，统一转为大写 |
-| `upstream-uri` | URI | 与 `dubbo` 二选一 | 静态目标为 `http`、`https` 的 origin 或基础路径；服务目标为 `lb://服务名[/基础路径]`，仅在启用服务发现时允许 |
-| `dubbo` | object | 与 `upstream-uri` 二选一 | 配置允许调用的 Dubbo 服务、接口、方法和参数类型；不能是空对象 |
+| `upstream-uri` | URI | 三选一 | 静态目标为 HTTP(S) origin 或基础路径，服务目标为 `lb://服务名[/基础路径]`，仅在启用服务发现时允许 |
+| `dubbo` | object | 三选一 | 配置允许调用的 Dubbo 服务、接口、方法和参数类型 |
+| `llm` | object | 三选一 | 非空的逻辑模型列表，只用于 Chat Completions |
 | `strip-prefix` | int | 否（默认 `0`） | 转发前移除的路径段数，必须非负且不超过路径模式字面部分的段数 |
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
@@ -388,9 +407,35 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 
 从任务 002 升级时，每条已有路由必须补充 `auth-policy`；配置不再兼容省略该字段的旧格式。
 
+### 路由 llm 目标
+
+每条路由只声明 `upstream-uri`、`dubbo`、`llm` 中的一种。禁止缺失、空对象或显式 `null`。Nacos JSON `schemaVersion` 保持 `1`。LLM 路由固定 `path-pattern=/v1/chat/completions`、`methods=[POST]`、`auth-policy=API_KEY`、`strip-prefix=0`，不得配置 `gray`。YAML 与 JSON 的 `llm.models` 均为非空数组，各元素字段如下。
+
+| 字段 | 规则 |
+|---|---|
+| `name` | 路由内唯一的逻辑模型名，大小写敏感，1～128 个字符，禁止空白与控制字符 |
+| `primary.provider`、`primary.model` | 已注册的 provider ID 和部署模型名，模型名沿用 `name` 字符规则 |
+| `fallback` | 可选，结构同 `primary`，两者不能指向相同的 provider 和模型组合 |
+| `quota.dimension` | `OWNER` 或 `API_KEY_ID`，来自鉴权后的身份 |
+| `quota.window` | `DAILY`，按 UTC 自然日 |
+| `quota.token-limit` | 每日上限，整数 `1..1000000000000` |
+| `quota.max-output-tokens` | 单次输出上限，整数 `1..2147483647` |
+| `failover.enabled` | 默认 `false`，开启时必须配置备用部署 |
+| `failover.statuses` | 默认 `[]`，只允许 `408,429,500,502,503,504` 的子集，拒绝重复，规范输出升序 |
+
+`failover` 可省略。未声明状态时仍可按开关处理连接失败、首事件前断连及首字节超时。路由 `resilience.timeout` 只会收紧主部署总预算，`retry.max-attempts` 不触发重复生成。路由熔断只处理最终可用性。改名、降额、跨日与故障结算细节见[架构说明](architecture.md#token-配额与费用)。
+
+客户端提供一个 `Authorization: Bearer …` 或 `X-API-Key`，重复或并用返回 401。仅接收无查询参数的 `application/json`，沿用 `server.max-request-size`，超限 413。请求必须为严格 UTF-8 JSON 对象，禁止重复键与尾随内容。`model` 必须匹配逻辑名，`messages` 为非空数组，支持文本消息和工具调用结构。`n` 只允许整数 1。保留 tools、temperature、response_format 和其他合法扩展的数值精度，拒绝目标、凭据、额外请求头及多模态控制字段。
+
+`stream` 默认 `false`。`max_tokens`、`max_completion_tokens` 只能提供一个正整数，不能超过输出上限。都省略时注入 `max_completion_tokens` 为上限。预扣量为 `ceil(原请求体 UTF-8 字节数 / 4) + 16 + 生效输出上限`，估算可能偏高或偏低。准入失败不调用 provider。余量不足返回 `429 LLM_QUOTA_EXCEEDED`，`Retry-After` 为距 UTC 次日的向上取整秒数。Redis 预扣故障始终返回 503，即使普通限流使用 `FAIL_OPEN`。
+
+非流式成功正文上限 4 MiB。`usage` 必须包含非负整数 `prompt_tokens`、`completion_tokens` 和 `total_tokens`。总数不一致时记录异常并使用前两项之和。响应 `model` 改回逻辑名。流式请求强制 `stream_options.include_usage=true`，保留其他选项。SSE 数据和心跳原样转发，可能含部署返回的模型名。`[DONE]` 结束后关闭连接。成功响应头 `X-ArgusGate-Deployment` 只显示 `primary` 或 `fallback`。客户端与 provider 的认证头、Cookie、内部身份头互不透传。
+
+LLM 路由内错误保留网关 `code`、`message`、`traceId`，另含 `error.code/type/message`。provider 参数和模型错误映射到 400，凭据或协议错误映射到 502，不可用映射到 503，等待首字节或总预算超时映射到 504。流已开始时直接终止连接，禁止补发错误正文或拼接备用输出。
+
 ### 路由 dubbo 目标
 
-每条路由必须且只能声明 `upstream-uri` 或 `dubbo`。两者同时出现、同时缺失、显式 `null` 或空 Dubbo 对象均拒绝。已有 HTTP 配置继续有效，Nacos JSON `schemaVersion` 仍为 `1`。
+Dubbo 目标与 HTTP、LLM 目标互斥。已有 HTTP 配置继续有效。
 
 | YAML 字段（相对于 `dubbo`） | Nacos JSON 字段 | 类型 | 必填 / 规则 |
 |---|---|---|---|
@@ -817,7 +862,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 | Redis 故障且 `failure-mode=FAIL_CLOSED` | 503 | `RATE_LIMIT_UNAVAILABLE` |
 | 上游未在本次尝试时限内返回完整响应，且重试未恢复 | 504 | `GATEWAY_TIMEOUT` |
 
-所有 401 使用相同错误内容，不通过响应区分凭据状态。鉴权失败不调用上游。下游正常返回的 4xx、5xx 状态码和响应体原样透传，也不会被标记为网关自身错误。
+所有 401 都不通过响应区分凭据状态。鉴权失败不调用上游。普通 HTTP 下游正常返回的 4xx、5xx 状态码和响应体原样透传。模型服务错误按 LLM 目标规则安全映射。
 
 ## 访问日志
 
@@ -850,4 +895,4 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 待后续任务补充
 
-主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。Redis 限流仍按每逻辑请求固定消耗 1 个令牌，不实现 LLM Token 配额、成本计量或本地限流兜底；Dubbo Triple、流式调用、回调、LLM 故障切换与灰度留待后续任务。配置版本、发布、审计与回滚已在任务 011 实现；接管后的重新导入、强制覆盖与自动漂移修复明确不提供。HTTP 上游响应体上限仍按任务 002 补充清单在后续任务落实；Dubbo 返回结果采用本文的 1 MiB 上限。优雅关闭已在任务 008 实现，Dubbo 资源纳入同一关闭边界。
+主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。普通令牌桶按每逻辑请求消耗 1 个令牌，与 LLM Token 配额独立。暂不支持本地限流兜底、Dubbo Triple、Dubbo 流式调用及回调。配置中心接管后不提供重新导入、强制覆盖与自动漂移修复。普通 HTTP 上游响应体上限仍待后续任务落实，Dubbo 返回结果采用本文的 1 MiB 上限。

@@ -183,7 +183,7 @@ public final class RateLimitFilter implements GatewayFilter {
     private static GatewayResponse withHeaders(GatewayResponse response, Map<String, String> rateLimitHeaders) {
         Map<String, List<String>> headers = new LinkedHashMap<>(response.headers());
         RateLimitHeaders.replaceIn(headers, rateLimitHeaders);
-        return new GatewayResponse(response.status(), headers, response.body());
+        return response.withHeaders(headers);
     }
 
     private static long retrySeconds(long retryAfterMillis) {

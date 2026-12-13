@@ -36,7 +36,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+@SpringBootTest(properties = {"argusgate.center.gateway-capabilities.llm=true",
+        "argusgate.center.gateway-capabilities.llm-provider-ids=local"})
 @AutoConfigureMockMvc
 @Import(CenterTestConfiguration.class)
 class CenterApiIntegrationTest {
@@ -258,6 +259,36 @@ class CenterApiIntegrationTest {
                  "gray":{"baseline-version":"v1","candidate-version":"v2","key":"HEADER",
                          "header-name":"X-User-Id","candidate-basis-points":%d}}],"api-keys":[]}
                 """.formatted(points);
+    }
+
+    @Test
+    void validatesLlmProviderReferencesOnDraftPublishAndRollback() throws Exception {
+        String config = """
+                {"schemaVersion":1,"routes":[{"route-id":"chat","path-pattern":"/v1/chat/completions",
+                "methods":["POST"],"auth-policy":"API_KEY","llm":{"models":[{"name":"chat",
+                "primary":{"provider":"local","model":"test"},"quota":{"dimension":"OWNER","window":"DAILY",
+                "token-limit":500,"max-output-tokens":10}}]}}],"api-keys":[{"key-id":"client","owner":"team",
+                "status":"ACTIVE","key-hash":"%s","allowed-routes":["chat"]}]}
+                """.formatted("0".repeat(64));
+        String path = "$.routes[0].llm.models[0].primary.provider";
+        String invalid = config.replace("local", "unknown");
+        command("/config-versions", createBody("unknown", invalid), "llm-invalid")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value(path));
+        command("/config-versions", createBody("credential", config.replace("\"provider\"",
+                "\"api-key\":\"forbidden\",\"provider\"")), "llm-secret").andExpect(status().isBadRequest());
+        String original = createDraft("chat", config, null);
+        publish(original, 0, null, status().isAccepted());
+        worker.runOnce();
+        String content = remote.content();
+        assertThat(content).contains("\"provider\":\"local\"").doesNotContain("forbidden", "base-url");
+        String second = createDraft("limit", config.replace("500", "600"), null);
+        jdbc.update("UPDATE config_version SET content = ? WHERE id = ?", invalid, second);
+        publish(second, 1, null, status().isBadRequest()).andExpect(jsonPath("$.field").value(path));
+        jdbc.update("UPDATE config_version SET content = ? WHERE id = ?", invalid, original);
+        command("/config-versions/" + original + "/rollback",
+                "{\"expectedRevision\":1,\"changeReason\":\"restore\"}", "llm-rollback")
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value(path));
+        assertThat(remote.writes()).isOne();
     }
 
     @Test

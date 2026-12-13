@@ -7,6 +7,7 @@ import com.pppp.argusgate.core.resilience.CircuitOutcome;
 import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.stream.StreamResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -17,7 +18,14 @@ public final class AccessLogFilter implements GatewayFilter {
     @Override
     public CompletableFuture<GatewayResponse> filter(RequestContext context, Chain chain) {
         CompletableFuture<GatewayResponse> result = chain.next();
-        result.whenComplete((response, failure) -> write(context, response, result.isCancelled()));
+        result.whenComplete((response, failure) -> {
+            if (response != null && response.stream() != null) {
+                response.stream().completion().thenAccept(terminal ->
+                        write(context, response, terminal == StreamResult.CANCELLED));
+            } else {
+                write(context, response, result.isCancelled());
+            }
+        });
         return result;
     }
 
@@ -34,8 +42,23 @@ public final class AccessLogFilter implements GatewayFilter {
     }
 
     private static void write(RequestContext context, GatewayResponse response, boolean cancelled) {
+        var fields = context.llmLogFields();
+        if (fields == null) {
+            write(context, response, cancelled, "");
+        } else {
+            fields.thenAccept(llm -> write(context, response, cancelled, llm));
+        }
+    }
+
+    private static void write(RequestContext context, GatewayResponse response, boolean cancelled, String llm) {
+        String status = response == null ? (context.llmRoute() ? "-" : "499")
+                : response.stream() != null && !response.stream().committed() ? "-" : Integer.toString(response.status());
+        if (context.llmRoute() && llm.isEmpty()) {
+            llm = " llmModel=- llmDeployment=none llmStream=false promptTokens=- completionTokens=-"
+                    + " totalTokens=- costMicrounits=- quotaResult=unknown failover=false streamResult=none";
+        }
         LOG.info(
-                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={}",
+                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={}{}",
                 safe(context.traceId()), context.snapshot().version(), safe(context.request().method()),
                 safe(context.request().path()),
                 safe(context.routeMatch() == null ? null : context.routeMatch().route().routeId()),
@@ -43,7 +66,7 @@ public final class AccessLogFilter implements GatewayFilter {
                 context.circuitState().logValue(),
                 (cancelled && context.circuitState() != CircuitState.DISABLED
                         ? CircuitOutcome.CANCELLED : context.circuitOutcome()).logValue(),
-                response == null ? 499 : response.status(), context.elapsedMillis(),
+                status, context.elapsedMillis(),
                 safe(identityField(context, true)), safe(identityField(context, false)),
                 context.errorCode() == null ? "-" : context.errorCode().name(),
                 context.authFailure() == null ? "-" : context.authFailure().name().toLowerCase(Locale.ROOT),
@@ -52,7 +75,7 @@ public final class AccessLogFilter implements GatewayFilter {
                 context.rateLimitRemaining() == null ? "-" : context.rateLimitRemaining(),
                 context.grayCohort().logValue(),
                 context.grayVersion() == null ? "-" : safe(context.grayVersion()),
-                context.grayFallback());
+                context.grayFallback(), llm);
     }
 
     private static String identityField(RequestContext context, boolean keyId) {

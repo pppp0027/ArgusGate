@@ -19,6 +19,11 @@ public final class RedisRateLimitRuntime implements SmartLifecycle, AutoCloseabl
         this.limiter = limiter;
     }
 
+    /** This runtime retains exclusive ownership of startup and shutdown. */
+    public RedisScriptExecutor executor() {
+        return executor;
+    }
+
     public RateLimitChecker checker() {
         return limiter;
     }
