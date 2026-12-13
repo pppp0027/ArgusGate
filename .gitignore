@@ -2,6 +2,11 @@ target/
 .idea/
 *.iml
 .env
+.env.*
+!.env.example
 .mcp.json
+/.codex/
+/.claude/settings.local.json
+/CLAUDE.local.md
 *.log
 logs/
