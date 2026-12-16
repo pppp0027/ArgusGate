@@ -1,62 +1,101 @@
+<div align="center">
+
 # ArgusGate
 
-ArgusGate 是一个独立设计和实现的 Java API / LLM 网关，目标是把网关核心链路做成**可讲清、可测试、可压测、可排障**的完整实现。
+**统一流量治理 · 多协议转发 · 动态配置 · LLM 网关**
 
-**它是什么：** 基于 Java 17、Spring Boot 3.5.16 和 Netty 的网关数据面，支持 HTTP 转发、Dubbo 泛化调用、API Key 鉴权、Redis Lua 令牌桶限流、超时/重试/熔断/实例健康、Nacos 配置与服务发现、SDK 自动注册、PostgreSQL 配置中心发布/回滚、稳定灰度路由，以及 OpenAI 兼容 Chat Completions 的 Token 配额、成本计量、主备切换与 SSE 流式转发。项目带有可隔离运行的 Compose 演练环境、故障注入脚本和压测脚本，并用代码、测试、演练与压测证据约束每条结论。
+面向企业级网关核心链路的 Java 工程实现
 
-**它不是什么：** 不是生产级高可用网关产品，不替代 Spring Cloud Gateway、Kong 或 APISIX；没有插件市场、TLS 终结、Kubernetes 控制器、JWT/管理端前端、计费系统或跨主机高可用部署；默认不调用任何真实收费模型。定位差异见 [架构文档](docs/architecture.md#与成熟网关的定位差异)。
+![Java](https://img.shields.io/badge/Java-17-orange?logo=openjdk&logoColor=white)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-6DB33F?logo=springboot&logoColor=white)
+![Netty](https://img.shields.io/badge/Netty-EventLoop-4B8BBE)
+![Dubbo](https://img.shields.io/badge/Dubbo-3.3.7-C71A36)
+![Nacos](https://img.shields.io/badge/Nacos-3.3.0-1F6FEB)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 
-## 当前状态（2026-12-16）
+</div>
 
-| 范围 | 状态与证据 |
-|---|---|
-| 任务 001～013 功能实现 | 已完成代码与本地自动化测试，覆盖 HTTP、鉴权、配置快照、限流、容错、Dubbo、SDK 注册、配置中心、灰度和 LLM/SSE |
-| 014A 真实组件综合演练 | 初跑 145 项检查 **142 PASS / 3 FAIL**；任务 014.1 修复三项缺陷后于 2026-12-16 在隔离 Compose `argusgate-drill` 复跑 **146 项全部 PASS**（146/146），详见 [故障演练](docs/fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16) 与[脱敏复跑证据](docs/evidence/fault-drill-2026-12-16.json) |
-| 014B 压测基线 | 8 类场景 × 3 轮有效（直连 HTTP、网关 HTTP、Redis 限流、限流拒绝、Dubbo echo、LLM 非流式、SSE 2/8/16 并发、配置热更新）；同机 4 vCPU 共享主机，仅作相对基线，详见 [压测记录](docs/benchmark.md) 与[脱敏原始结果](docs/evidence/benchmark-2026-12-15.json) |
-| 014C 文档收口 | 本文件、路线图、架构、观测、部署、LLM、故障、压测和任务 013 后续边界已同步；**项目作者口述理解验收尚未完成**，见下文清单 |
-| 014.1 演练缺陷修复 | 三项缺陷已修复并补回归测试：Nacos 发现恢复、配置中心数据库不可用返回 503 `INFRASTRUCTURE_UNAVAILABLE`、优雅关闭取消直接断连并区分 `outcome`；全量复跑 146/146 PASS，详见 [任务 014.1](docs/tasks/014.1-drill-defect-fixes.md) 与[故障演练](docs/fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16) |
+ArgusGate 是一个独立设计和实现的 Java API / LLM 网关，基于 **Java 17、Spring Boot 3.5.16 与 Netty**，将请求接入、路由治理、服务发现、多协议转发、动态配置、灰度发布和 LLM 流量管理整合为一条边界清晰、行为确定、可观测、可验证的完整链路。
 
-### 已验证与限制
+## 核心亮点
 
-- **已在真实隔离 Compose 中验证：** Nacos 与 SDK 的 HTTP/Dubbo 注册注销、Dubbo 泛化与线程隔离、Redis 真实 Lua 限流（含 fail-open/fail-closed 与恢复）、PostgreSQL 配置中心发布/回滚/漂移冲突/审计/重启持久化、灰度分桶/回退、fake provider 下 LLM 配额/成本/主备切换/SSE 取消/背压/超时/保守结算、演示实例/全部 demo/Redis/Nacos/PostgreSQL/中心/provider/网关关闭等故障注入；014.1 复跑还验证了 Nacos 重启后 30 秒窗口内自动恢复、数据库故障 503 安全响应和优雅关闭取消口径。
-- **原三项演练缺陷（014.1 已修复）：** (1) Nacos 重启后发现目录不能同步的问题，通过重连确认与降级兜底对账修复，复跑恢复耗时约 `292.4ms`（单次观测）；(2) PostgreSQL 停止时配置中心写入已返回 `503 INFRASTRUCTURE_UNAVAILABLE` 安全响应，版本/审计/确认状态恢复后一致；(3) 优雅关闭超时取消已改为直接关闭连接且不写响应，访问日志与请求指标区分 `shutdown_cancelled`/`client_disconnected`。
-- **未验证项：** 真实收费模型/真实第三方 provider、实际账单与费用、生产多实例/多中心租约竞争与 PostgreSQL 行锁交接、TLS/备份/高可用/Kubernetes、长时间 soak、16 条以上 SSE 极限和各路径生产容量。单机演练与压测结果不能外推生产，也不能把“看过文档/测试数量”当作理解验收。
+- **全链路流量治理**：Netty 高性能入口、不可变配置快照、显式过滤器链、路由匹配、API Key 鉴权、Redis Lua 令牌桶限流、超时/重试/熔断/实例被动健康。
+- **多协议统一接入**：HTTP 上游转发与 Dubbo 3 泛化调用统一编排；Dubbo 无需下游接口 JAR，阻塞调用通过有界业务线程池与 Netty EventLoop 隔离。
+- **配置发布与回滚**：`gateway-center` 基于 PostgreSQL 管理配置版本、Outbox、租约、审计与幂等发布，通过 Nacos CAS 推送完整配置，网关独立校验后原子切换。
+- **稳定灰度路由**：按 API Key、Owner 或请求头做稳定哈希分桶，比例调整只移动阈值边界；支持基线回退，在途请求固定旧快照。
+- **LLM 网关能力**：OpenAI 兼容 Chat Completions、Token 配额预扣/结算/释放、成本计量、主备切换，以及支持背压、取消、空闲超时和总时长上限的 SSE 流式转发。
+- **工程级可观测性与交付**：访问日志脱敏、traceId、Micrometer/Prometheus 指标、liveness/readiness、只读配置快照、Docker Compose 完整本地环境与自动化测试体系。
 
-## 核心链路理解验收清单（待项目作者完成）
+## 系统架构
 
-014C 要求项目作者脱离 AI、合上代码能讲清并现场定位以下 12 项。**截至 2026-12-15 尚未完成口述验收**，题目见 [任务 014 §11](docs/tasks/014-benchmark-fault-drill-closeout.md#11-理解验收清单)：
+```mermaid
+flowchart LR
+    Client["客户端 / 业务服务"] --> Entry
 
-1. 一次 HTTP 请求从 Netty 到下游再返回的完整链路；
-2. 配置快照为什么不可变，在途请求为什么固定旧版本；
-3. API Key 鉴权、限流、熔断和重试的执行顺序；
-4. Nacos 服务目录、负载均衡、实例摘除和恢复探测；
-5. Dubbo 泛化为什么不需要下游接口 JAR，Reference 如何管理；
-6. SDK 如何扫描端点、批量注册和有序注销；
-7. 配置中心 desired、Outbox、租约、Nacos CAS 和网关应用的区别；
-8. 灰度稳定分桶、比例单调性和版本隔离；
-9. LLM Token 预扣、结算、释放、过期和保守结算；
-10. SSE 首事件前切换、背压、取消、空闲超时和总时长上限；
-11. 指标、日志和 traceId 如何定位一次故障；
-12. 压测瓶颈、测量误差和不能外推到生产的理由。
+    subgraph Core["gateway-core · 流量治理"]
+        Entry["Netty HTTP 入口"] --> Chain["过滤器链<br/>AccessLog → Route → ApiKey → RateLimit → Gray"]
+        Chain --> Executor["ResilientUpstreamExecutor<br/>超时 · 重试 · 熔断 · 实例选择"]
+        Executor --> HTTP["HTTP 转发"]
+        Executor --> Dubbo["Dubbo 泛化调用"]
+        Executor --> LLM["LLM Gateway<br/>配额 · 主备切换 · SSE"]
+        Chain --> Prom["Prometheus / Micrometer"]
+    end
 
-## 技术基线
+    subgraph Control["gateway-center · 配置管理"]
+        Center["版本 / 发布 / 审计 / 回滚"] --> PG[(PostgreSQL)]
+        Center -->|"Nacos CAS 发布"| Nacos[(Nacos)]
+    end
 
-Java 17、Spring Boot 3.5.16、Dubbo 3.3.7、Maven 多模块，根包 `com.pppp.argusgate`，项目版本 `0.1.0-SNAPSHOT`。
+    Nacos -->|"配置快照 · 服务发现"| Chain
+    SDK["gateway-sdk · 服务注册"] -->|"批量注册实例"| Nacos
+
+    Redis[(Redis<br/>Lua 限流 · Token 配额)] -->|"令牌桶限流"| Chain
+    Redis -->|"Token 配额"| LLM
+
+    HTTP --> Upstream["下游 HTTP 服务"]
+    Dubbo --> Provider["Dubbo Provider"]
+    LLM --> Model["OpenAI 兼容模型服务"]
+```
+
+`gateway-core` 是流量治理上下文，`gateway-center` 是配置管理上下文，`gateway-sdk` 是服务注册上下文。上下文之间只通过配置契约、注册元数据和公开接口通信；`gateway-core` 不依赖 `gateway-center`，配置中心不位于请求转发热路径。详细设计见 [架构文档](docs/architecture.md)。
+
+## 能力全景
+
+| 领域 | 核心能力 | 关键设计 |
+|---|---|---|
+| 接入与路由 | Netty HTTP 入口、Keep-Alive、请求体限制、精确/前缀路由、方法约束、路径改写 | 不可变配置快照，非法候选保留旧快照，在途请求固定版本 |
+| 访问控制 | API Key 鉴权、状态与过期时间校验、路由级权限、可信身份传递 | 仅存 SHA-256 哈希，恒定时间比较，敏感字段全链路脱敏 |
+| 限流 | Redis Lua 原子令牌桶，支持 Route / API Key / Owner / Client IP 维度 | 服务端时间计算补充量，支持 Fail-open / Fail-closed 与自动恢复 |
+| 服务发现 | Nacos 配置监听与实例订阅、平滑加权轮询、实例被动摘除与恢复探测 | 订阅代次隔离、指数退避与单飞对账，断连保留最后成功目录 |
+| 终端容错 | 单次超时与总预算、有限安全重试、路由级三态熔断、优雅关闭 | 逻辑请求与上游尝试分离计数，取消与超时共享有界资源释放 |
+| 多协议调用 | HTTP 转发、Dubbo 3 泛化调用、类型严格转换与参数校验 | 有界 Dubbo 线程池，Reference 租约与生命周期管理 |
+| 配置中心 | 版本管理、发布、回滚、审计、幂等、漂移检测、Nacos CAS 发布 | PostgreSQL 状态机与租约，发布、确认、网关应用三层边界清晰 |
+| 灰度路由 | 稳定哈希分桶、按比例灰度、候选不可用回退基线、版本维度指标 | 比例单调、版本隔离、不溢出候选、不记录分流键敏感值 |
+| LLM 网关 | 模型路由、Token 配额、成本计量、主备切换、SSE 流式转发 | 首个完整事件前可切换，配额终态唯一，事件背压与取消语义明确 |
+| 可观测性 | 访问日志、traceId、Prometheus 指标、健康检查、配置快照 | 读模型统一输出，标签低基数并经过安全归一化处理 |
+
+## 工程质量
+
+- **并发与资源边界**：Netty EventLoop 不执行阻塞操作；Dubbo 调用、SSE 流与配额结算有界隔离；ByteBuf 在正常与异常路径均正确释放。
+- **状态所有权清晰**：配置快照、服务目录、熔断器、配额记录、发布状态分别由单一所有者维护，避免“大类承担所有职责”。
+- **失败语义确定**：鉴权、限流、熔断、重试、配置更新、依赖降级、优雅关闭和取消均有明确错误映射与状态转换规则。
+- **安全默认值**：凭据哈希存储，日志与控制台输出脱敏，管理面默认仅监听本机回环地址，部署示例不包含可用默认密码。
+- **测试与验证**：覆盖单元、协议、集成、并发与 Lua 契约测试；提供完整本地 Compose 环境联调 Nacos、PostgreSQL、Redis、Dubbo 与 Prometheus。
+
+## 模块结构
 
 | 模块 | 职责 | 项目内依赖 |
 |---|---|---|
-| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错/LLM 契约与严格 JSON 编解码 | 无 |
+| `gateway-model` | 跨上下文共享的配置候选、Route、鉴权/限流/容错/LLM 契约与严格 JSON 编解码 | 无 |
 | `gateway-core` | 流量治理：Netty 入口、配置快照、过滤器链、限流、灰度、容错、Nacos 适配、HTTP 与 Dubbo 调用、管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理：PostgreSQL 版本、Outbox、租约、审计、幂等与 Nacos CAS 发布工作器 | `gateway-model` |
 | `gateway-sdk` | 下游端点注解扫描、校验、Nacos 批量注册与客户端生命周期 | 无 |
 | `demo-provider` | 示例下游，使用 SDK 注册 HTTP 与 Dubbo 端点 | `gateway-sdk` |
-| `deploy` | 本地 Compose、Nacos/Redis/LLM 部署示例与任务 014 隔离演练环境，不是 Maven 模块 | 无 |
+| `deploy` | 本地 Compose、Nacos/Redis/LLM 部署示例与 Prometheus 配置 | 无 |
 
-`gateway-core` 不依赖 `gateway-center`，配置中心不参与请求转发，不建万能 `common` 模块。详细职责、状态所有者与并发边界见 [架构文档](docs/architecture.md)。
+## 快速开始
 
-## 最小本地演示
-
-需要 Java 17、Maven 与依赖仓库网络。先打包两个应用：
+需要 Java 17、Maven 与依赖仓库网络。先打包示例下游和网关：
 
 ```bash
 mvn -pl demo-provider -am package -DskipTests
@@ -69,7 +108,7 @@ mvn -pl gateway-core -am package -DskipTests
 java -jar demo-provider/target/demo-provider-0.1.0-SNAPSHOT.jar
 ```
 
-在另一个终端生成随机本地 Key（明文只留在当前 shell，不写仓库或日志）：
+在另一个终端生成随机本地 Key（明文只留在当前 shell，不写仓库或日志）并启动网关：
 
 ```bash
 ARGUSGATE_DEMO_API_KEY="$(openssl rand -hex 32)"
@@ -102,23 +141,20 @@ kill "$ARGUSGATE_GATEWAY_PID"
 unset ARGUSGATE_DEMO_API_KEY ARGUSGATE_DEMO_API_KEY_HASH ARGUSGATE_GATEWAY_PID
 ```
 
-## 完整 Compose 环境与隔离演练
+## 完整 Compose 环境
 
-默认完整环境包含 gateway-core、gateway-center、两个同时提供 HTTP/Dubbo 的 demo、Nacos、PostgreSQL、Redis 和 Prometheus，所有宿主机端口仅绑定 `127.0.0.1`，PostgreSQL 不发布端口。变量准备、启动顺序、配置发布与回滚示例见 [本地 Compose 环境](deploy/README.md)。
+完整环境包含 `gateway-core`、`gateway-center`、两个同时提供 HTTP/Dubbo 的 demo、Nacos、PostgreSQL、Redis 和 Prometheus。所有宿主机端口仅绑定 `127.0.0.1`，PostgreSQL 不发布端口。变量准备、启动顺序、配置发布与回滚示例见 [本地 Compose 环境](deploy/README.md)。
 
 ```bash
-# 查看部署说明并准备未提交的 deploy/.env（示例变量见 deploy/.env.example）
 cp deploy/.env.example deploy/.env
-# 按 deploy/README.md 第 1 节生成随机本地凭据后：
+# 按 deploy/README.md 生成随机本地凭据后：
 docker compose -f deploy/docker-compose.yml up -d nacos redis postgres
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-任务 014A/014B 使用**独立 Compose project `argusgate-drill`**、本地可控 fake LLM provider、内存上限和随机 `0600` 凭据，不改变默认 Compose 启动行为；一键准备、验证、压测和清理脚本见 [演练说明](deploy/drill/README.md)。执行真实容器演练（启动/停止/删除容器与卷、发布 Nacos 配置、写 PostgreSQL、注入故障）前须取得当次明确批准。LLM 部署与 fake provider 边界见 [LLM 部署说明](deploy/llm/README.md)。
+## 测试
 
-## 测试、演练与压测
-
-在仓库根目录（需要 Java 17、Maven 与网络）运行：
+在仓库根目录运行：
 
 ```bash
 mvn clean verify
@@ -126,60 +162,22 @@ git diff --check
 git status --short
 ```
 
-- 涉及 Lua 配额脚本时额外运行：
+涉及 Lua 配额脚本时额外运行（可用 Lua 5.1 兼容解释器或带 LuaJIT 的 Neovim）：
 
 ```bash
 nvim --headless -u NONE -i NONE -l gateway-core/src/test/lua/token-quota-contract.lua
 ```
 
-- 014A 隔离综合演练（需要已准备隔离栈并获授权）：
+## 文档
 
-```bash
-./deploy/drill/prepare.sh
-./deploy/drill/verify.sh
-./deploy/drill/cleanup.sh --delete-credentials
-```
-
-- 014B 压测（默认 3 轮 × 10s；正式归档使用 `--rounds 3 --duration 5 --warmup 2`）：
-
-```bash
-./deploy/drill/bench.sh --rounds 3 --duration 5 --warmup 2
-```
-
-测试与演练的细节、配置、指标、日志字段和故障定位入口分别见 [配置参考](docs/config-reference.md)、[可观测性与运维契约](docs/observability.md)、[故障演练](docs/fault-drills.md) 和 [压测记录](docs/benchmark.md)。
-
-## 项目文档
-
-- [项目规则](AGENTS.md)
-- [Git 提交说明规范](docs/commit-convention.md)
-- [项目路线图](docs/roadmap.md)
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)
-- [故障演练](docs/fault-drills.md)
-- [压测记录](docs/benchmark.md)
-- [014B 压测原始聚合结果](docs/evidence/benchmark-2026-12-15.json)
-- [014A 故障演练脱敏结果](docs/evidence/fault-drill-2026-12-15.json)
-- [014.1 故障演练脱敏复跑结果](docs/evidence/fault-drill-2026-12-16.json)
 - [本地 Compose 环境](deploy/README.md)
-- [014 隔离演练说明](deploy/drill/README.md)
+- [Nacos 配置与服务发现](deploy/nacos/README.md)
+- [Redis 限流](deploy/redis/README.md)
 - [LLM 部署示例](deploy/llm/README.md)
-- [本地 Redis 限流演练](deploy/redis/README.md)
-- [本地 Nacos 配置与服务发现演练](deploy/nacos/README.md)
-- 任务文档：
-  - [001 初始化骨架](docs/tasks/001-init-skeleton.md)
-  - [002 最小 HTTP 转发](docs/tasks/002-minimal-http-forwarding.md)
-  - [003 过滤器链与 API Key 鉴权](docs/tasks/003-filter-chain-api-key-auth.md)
-  - [004 路由配置模型与原子更新](docs/tasks/004-route-config-atomic-update.md)
-  - [005 Nacos 配置与服务发现](docs/tasks/005-nacos-config-discovery.md)
-  - [006 Redis Lua 令牌桶限流](docs/tasks/006-redis-lua-rate-limit.md)
-  - [007 超时、重试、熔断与实例健康](docs/tasks/007-timeout-retry-circuit-breaker-instance-health.md)
-  - [008 指标、健康检查与部署](docs/tasks/008-observability-health-deployment.md)
-  - [009 Dubbo 泛化调用](docs/tasks/009-dubbo-generic-invocation.md)
-  - [010 SDK 自动注册](docs/tasks/010-sdk-auto-registration.md)
-  - [011 配置中心发布、审计与回滚](docs/tasks/011-config-center-publish-audit-rollback.md)
-  - [011.1 配置中心评审修复与验收记录](docs/tasks/011.1-config-center-review-fixes.md)
-  - [012 灰度路由](docs/tasks/012-gray-routing.md)
-  - [013 LLM 网关扩展](docs/tasks/013-llm-gateway-extension.md)
-  - [014 真实演练、压测基线与文档收口](docs/tasks/014-benchmark-fault-drill-closeout.md)
-  - [014.1 演练缺陷修复](docs/tasks/014.1-drill-defect-fixes.md)
+
+## 工程边界
+
+ArgusGate 聚焦于把网关核心机制做成边界清晰、测试充分、故障行为明确的工程实现，不是完整商业网关产品，也不替代 Spring Cloud Gateway、Kong 或 APISIX。当前不包含插件市场、TLS 终结、Kubernetes 控制器、JWT、管理端前端、计费系统或跨主机高可用部署，默认不调用任何真实收费模型。

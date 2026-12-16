@@ -10,12 +10,12 @@ Netty 适配请求后固定配置快照，依次执行访问日志、路由、�
 
 | 模块或目录 | 职责 | 项目内直接依赖 |
 |---|---|---|
-| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约；任务 011 起还承载严格 JSON 编解码、规范输出和整份校验 | 无 |
+| `gateway-model` | 跨上下文共享的完整配置候选、Route、鉴权/限流/容错策略、ApiKey 与可信身份契约，以及严格 JSON 编解码、规范输出和整份校验 | 无 |
 | `gateway-core` | 流量治理；入口、配置快照、过滤器链、路由、鉴权、Redis 限流、超时重试、路由熔断、被动健康、日志、Nacos 配置与服务发现、平滑加权轮询、HTTP 转发、独立管理面与观测 | `gateway-model` |
 | `gateway-center` | 配置管理、校验、版本、发布、回滚、审计与 Nacos CAS 发布工作器 | `gateway-model` |
 | `gateway-sdk` | 下游注解扫描、端点编译校验、Nacos 批量注册与生命周期 | 无 |
 | `demo-provider` | 使用 SDK 声明 HTTP 与可选 Dubbo 端点，提供回显与程序化 Dubbo 导出 | `gateway-sdk` |
-| `deploy` | 部署文件，包含本地 Nacos、PostgreSQL、Redis、完整 Compose、Prometheus 抓取配置与演练说明，不参与 Maven 模块聚合 | 无 |
+| `deploy` | 部署文件，包含本地 Nacos、PostgreSQL、Redis、完整 Compose 与 Prometheus 抓取配置，不参与 Maven 模块聚合 | 无 |
 
 项目内依赖方向固定为：
 
@@ -37,7 +37,7 @@ demo-provider  -> gateway-sdk
 
 负责配置的有效性、版本发布、回滚与审计，通过公开配置契约向流量治理上下文提供配置。配置版本与发布过程可以用聚合和版本模型表达，配置中心不位于请求转发热路径。
 
-任务 011 之后，中心拥有 PostgreSQL 中的版本、发布状态、Outbox、审计和幂等记录，并通过 Nacos CAS 发布；网关仍直接读取 Nacos，不依赖中心数据库。中心只发布完整配置，不生成路由，也不承诺网关实例已应用。详见“任务 011 的配置中心发布边界”。
+配置中心拥有 PostgreSQL 中的版本、发布状态、Outbox、审计和幂等记录，并通过 Nacos CAS 发布；网关仍直接读取 Nacos，不依赖中心数据库。中心只发布完整配置，不生成路由，也不承诺网关实例已应用。详见“配置中心发布边界”。
 
 ### 服务注册上下文：gateway-sdk
 
@@ -102,7 +102,7 @@ SDK 依赖 Spring Boot 自动配置、Spring Context、SLF4J 与 Nacos Client 3.
 
 `GatewayConfiguration` 显式声明访问日志、路由、鉴权、限流的顺序。`GatewayRequestProcessor` 只接受 `ResilientUpstreamExecutor` 作为终端，由它组合单次 HTTP 调用与容错规则；测试也通过同一入口装配，不保留绕过容错与实例健康反馈的直连构造路径。顺序固定为 `AccessLog -> Route -> ApiKey -> RateLimit -> Terminal`：先路由才知道策略，先鉴权才有可信 `keyId`/`owner`，限流在终端前执行使超限请求不选择实例、不调用上游；401、403、404、405 不消耗令牌。`GatewayFilter` 只暴露请求上下文和一次性的下一步，返回 `CompletableFuture<GatewayResponse>`。过滤器可以短路或进行响应后处理；每个请求独立创建链执行状态，重复执行下一步会返回内部错误并取消尚未完成的下游处理，不会再次调用上游。
 
-`GatewayErrors` 复用任务 002 的错误映射和序列化规则，在各步处理同步异常与异步失败，使外层日志看到已映射的最终状态。普通过滤器异常映射为 500，只有上游调用失败走 502/504 规则；下游实际返回的 4xx/5xx 不标记为网关错误。原 `HttpForwardingService` 被替换，不保留第二套编排实现。
+`GatewayErrors` 统一错误映射和序列化规则，在各步处理同步异常与异步失败，使外层日志看到已映射的最终状态。普通过滤器异常映射为 500，只有上游调用失败走 502/504 规则；下游实际返回的 4xx/5xx 不标记为网关错误。不保留第二套编排实现。
 
 Netty 适配层产生的 400、413 以明确的拒绝原因与安全请求元数据进入同一链，在路由前结束，仍经过访问日志；无法解析的请求路径记作 `-`。访问日志只记录路径、traceId、路由、可信身份、最终状态、耗时及错误类别，不记录查询参数、请求头、请求体或凭据；鉴权失败时仅记录失败类别，不记录身份字段。取消中的请求使用日志状态 499，不产生 HTTP 499 响应。
 
@@ -164,11 +164,11 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 新增领域概念先在本文定义，再进入代码。以上定义不预设具体字段、存储结构或业务算法。
 
-任务 003 的契约细化：Route 的鉴权策略为 `NONE`（公开）或 `API_KEY`（凭据认证），必须显式声明。ApiKey 保存稳定 keyId、owner、SHA-256 哈希、状态、可选到期时间及允许的 Route ID；`ApiKeyIdentity` 是凭据验证成功后的可信身份，仅包含 keyId 与 owner，不包含明文或哈希。请求上下文仅在单次请求中保存路由匹配结果、可信身份、限流结果、错误类别和计时信息，不作为跨请求状态存储。
+鉴权与限流契约：Route 的鉴权策略为 `NONE`（公开）或 `API_KEY`（凭据认证），必须显式声明。ApiKey 保存稳定 keyId、owner、SHA-256 哈希、状态、可选到期时间及允许的 Route ID；`ApiKeyIdentity` 是凭据验证成功后的可信身份，仅包含 keyId 与 owner，不包含明文或哈希。请求上下文仅在单次请求中保存路由匹配结果、可信身份、限流结果、错误类别和计时信息，不作为跨请求状态存储。
 
-任务 006 的契约细化：RateLimitPolicy 属于 Route 的可选策略，由桶容量、周期补充令牌数、补充周期和维度组成；维度为 `ROUTE`、`API_KEY`、`OWNER` 或 `CLIENT_IP`。RateLimitDecision 是一次检查的已验证结果，至少包含是否放行、剩余令牌、重试等待毫秒数和桶恢复满额时间。Redis Key、Lua 脚本、Lettuce 类型和失败模式实现不属于领域模型。
+RateLimitPolicy 属于 Route 的可选策略，由桶容量、周期补充令牌数、补充周期和维度组成；维度为 `ROUTE`、`API_KEY`、`OWNER` 或 `CLIENT_IP`。RateLimitDecision 是一次检查的已验证结果，至少包含是否放行、剩余令牌、重试等待毫秒数和桶恢复满额时间。Redis Key、Lua 脚本、Lettuce 类型和失败模式实现不属于领域模型。
 
-任务 007 的契约细化：ResiliencePolicy 是 Route 的可选容错策略，由单次尝试 timeout、RetryPolicy 与 CircuitBreakerPolicy 的至少一项组成。一次逻辑请求是一次通过路由、鉴权和限流后进入终端的调用，可以包含多次上游尝试；尝试是实际发起的一次 HTTP exchange。熔断器按 Route 对逻辑请求的最终可用性结果计数；实例被动健康按具体 UpstreamInstance 的每次尝试结果决定摘除与恢复。半开探测是熔断器限制放行的逻辑请求，恢复探测是摘除到期实例承接的一次真实尝试，两种许可各自管理。策略契约不包含 JDK HttpClient、Netty、Nacos 或 Redis 类型。
+ResiliencePolicy 是 Route 的可选容错策略，由单次尝试 timeout、RetryPolicy 与 CircuitBreakerPolicy 的至少一项组成。一次逻辑请求是一次通过路由、鉴权和限流后进入终端的调用，可以包含多次上游尝试；尝试是实际发起的一次 HTTP exchange。熔断器按 Route 对逻辑请求的最终可用性结果计数；实例被动健康按具体 UpstreamInstance 的每次尝试结果决定摘除与恢复。半开探测是熔断器限制放行的逻辑请求，恢复探测是摘除到期实例承接的一次真实尝试，两种许可各自管理。策略契约不包含 JDK HttpClient、Netty、Nacos 或 Redis 类型。
 
 ## 配置候选与运行时快照
 
@@ -184,9 +184,9 @@ API Key 应由密码学安全随机源生成，具有足够熵；攻击者难以
 
 Netty 产生的 400、413 拒绝请求也在进入处理器时固定快照。访问日志使用上下文记录 `configVersion`，包括失败和取消路径；客户端错误响应不暴露版本。更新日志只记录版本、数量和安全原因，不输出配置内容、Key 明文或完整哈希。
 
-本阶段热更新路由（含限流与容错策略）与 API Key。在途请求固定快照中的 timeout 与 retry；按路由共享的熔断状态独立保留，准入、结果记录和状态转换使用当前已发布策略。监听端口、请求体上限、全局连接与响应超时、实例健康参数以及 Redis 连接参数和 `failure-mode` 仍在启动时校验，需要重启才能修改。暂不暴露 HTTP 更新接口：当前没有管理端鉴权，直接开放会允许未授权修改路由与凭据。Nacos 适配器解析外部 JSON 后调用同一存储入口；历史版本、持久化、审计与回滚属于后续配置管理任务。
+本阶段热更新路由（含限流与容错策略）与 API Key。在途请求固定快照中的 timeout 与 retry；按路由共享的熔断状态独立保留，准入、结果记录和状态转换使用当前已发布策略。监听端口、请求体上限、全局连接与响应超时、实例健康参数以及 Redis 连接参数和 `failure-mode` 仍在启动时校验，需要重启才能修改。暂不暴露 HTTP 更新接口：当前没有管理端鉴权，直接开放会允许未授权修改路由与凭据。Nacos 适配器解析外部 JSON 后调用同一存储入口；历史版本、持久化、审计与回滚由独立配置中心负责。
 
-## 任务 005 的配置来源与服务发现边界
+## 配置来源与服务发现边界
 
 Route 的上游目标区分静态 HTTP(S) 目标和服务目标（`lb://服务名/基础路径`）；服务目标只描述服务名与可选基础路径，不携带 Nacos 类型。实例目录保存 UpstreamInstance 的不可变列表，服务发现适配器负责把注册中心事件转换为列表。当前实例类型只被流量治理上下文消费，因此保留在 `gateway-core.registry`。
 
@@ -196,19 +196,19 @@ Route 的上游目标区分静态 HTTP(S) 目标和服务目标（`lb://服务�
 
 服务订阅协调根据成功发布快照中的服务集合异步执行。每次订阅尝试有独立代次，同代次实例事件有递增序号，用于拒绝取消后迟到的事件和较旧的首次获取结果。订阅恢复使用资源与间隔有界、总次数不限的指数退避和抖动；它与上游请求重试分开。平滑加权轮询按服务隔离状态，只在选择时使用服务级短临界区，存活实例保留平滑状态，新实例从零加入。
 
-不使用 Spring Cloud Alibaba：它会引入第二套自动装配、配置刷新语义和版本耦合，而本任务需要证明“首次远程读取与监听基线”“双摘要去重”“订阅代次隔离”和“退避单飞”的确定行为。直接使用固定版本 Nacos SDK，并用窄客户端接口隔开 SDK API，领域逻辑仍可脱离 Nacos 测试；这也符合上下文之间只通过配置契约与公开接口通信的规则。
+不使用 Spring Cloud Alibaba：它会引入第二套自动装配、配置刷新语义和版本耦合，而这里需要证明“首次远程读取与监听基线”“双摘要去重”“订阅代次隔离”和“退避单飞”的确定行为。直接使用固定版本 Nacos SDK，并用窄客户端接口隔开 SDK API，领域逻辑仍可脱离 Nacos 测试；这也符合上下文之间只通过配置契约与公开接口通信的规则。
 
 Nacos 通知回调只做有界入队：回调线程属于 SDK，不能在其中解析、编译、发布配置或执行服务发现网络调用。更新器以单线程按到达顺序处理，单槽只保留最新待处理内容；这样既有明确的资源上界，也能让替换 A 后尚未处理的 B 不再产生过期发布。若在回调入口直接按“与生效内容相同”去重，会误丢用于覆盖 B 的最新 A，因此去重必须发生在串行处理阶段。
 
 相同内容不新增版本：Nacos 会因重连、周期校验或重复发布再次投递相同内容，版本应表示配置内容的变化，而不是通知次数。因此维护“最近处理摘要”抑制重复非法输入，维护“当前生效摘要”抑制重复发布；A→非法 B→A 不增版，A→合法 C→A 增版。静态模式的进程内入口保留既有语义，同一候选提交仍递增版本，去重只属于外部来源更新器。
 
-无实例返回 503、调用失败映射保持 502/504：没有可选实例表示网关在本地无法形成转发目标，请求尚未发出，属于服务整体不可用；连接失败或超时描述的是实际尝试结果。任务 007 在这一映射上增加受方法、失败类别和总预算约束的有限重试，未配置时仍只调用一次；后续没有未尝试实例时保留最后一次失败，不能伪装成首次无实例的 503。目录列表继续由注册中心事件与成功拉取更新，被动健康另决定列表中的实例是否参与选择，不发主动探活。
+无实例返回 503、调用失败映射保持 502/504：没有可选实例表示网关在本地无法形成转发目标，请求尚未发出，属于服务整体不可用；连接失败或超时描述的是实际尝试结果。有限重试在这一映射上受方法、失败类别和总预算约束，未配置时仍只调用一次；后续没有未尝试实例时保留最后一次失败，不能伪装成首次无实例的 503。目录列表继续由注册中心事件与成功拉取更新，被动健康另决定列表中的实例是否参与选择，不发主动探活。
 
 断连与陈旧目录是明确边界：Nacos 不可达时保留最后一次成功配置和实例列表，静态目标继续可用；断连期间停止的实例可能仍被选中，表现为 502/504，而不是 503。不能因为拉取失败就清空目录，否则会在注册中心短暂不可用时丢失仍健康的实例。订阅恢复采用每服务单飞、指数退避、最大间隔和抖动，单服务同时最多一个待执行重试，避免注册中心故障引发任务堆积与同时重连风暴；连接恢复只代表可以重试，不代表配置或实例数据已经同步。
 
 发现通道恢复以注册中心推送事件为主路径。连接从断开恢复时，已有订阅进入待确认状态并发起一次实例拉取；若重连竞态期间拉取到空表而本地目录非空，不立即清空目录，前两次空结果仅延迟确认，第三次仍为空才发布空目录并继续保持待确认；非空结果或权威事件确认后清除待确认状态。连接已恢复但发现通道仍失败或待确认时视为降级：复用现有 `argusgate-discovery-control` 单线程调度器，在 `argusgate.nacos.discovery.reconcile-interval`（默认 15 秒，沿用 `discovery.jitter` 的 ±20% 抖动）到期后执行单飞兜底对账，单次拉取受 Nacos 客户端 3 秒超时约束，目录恢复确认后停止对账并取消待执行任务；断连或关闭使迟到对账任务失效。该对账只为兜底重连事件丢失，不替代事件路径，也不引入新线程或高频轮询。
 
-## 任务 006 的 Redis 令牌桶边界
+## Redis 令牌桶边界
 
 Route 新增可选的 `RateLimitPolicy(capacity, refillTokens, refillPeriod, dimension)`；缺失表示不限流，出现时四个字段都必须显式提供。策略与维度枚举属于 `gateway-model`，不依赖 Lettuce、Netty 或 Spring。`API_KEY`、`OWNER` 维度在 Route 构造时要求 `auth-policy: API_KEY`，公开路由不能等到请求时才发现没有可信身份。
 
@@ -216,7 +216,7 @@ Route 新增可选的 `RateLimitPolicy(capacity, refillTokens, refillPeriod, dim
 
 限流检查在鉴权之后、实例选择之前执行。`RateLimitFilter` 只依赖 `RateLimitChecker` 和请求上下文，不拼 Redis Key、不执行 Lua；`RateLimitDimensionResolver` 从可信身份或连接远端地址取得维度值，`RateLimitBucketKey` 负责无歧义摘要。Redis 适配、Lua 加载、在途并发和连接生命周期都在 `ratelimit/redis`，可以用假实现替换，因此过滤器和故障语义不依赖真实 Redis。
 
-令牌桶以 Redis 服务端时间计算连续补充量：新桶为满桶，每请求最多扣 1 个令牌，令牌不足不扣减；容量是突发上界，长期速率是 `refill-tokens / refill-period`。选择令牌桶而不是固定窗口，是因为固定窗口在窗口边界会允许接近两倍突发，且无法平滑表达补充速率；令牌桶用容量单独表达突发、用补充速率表达长期平均，和每请求固定成本 1 的限流语义一致。本任务不做滑动窗口、漏桶、排队或本地兜底。
+令牌桶以 Redis 服务端时间计算连续补充量：新桶为满桶，每请求最多扣 1 个令牌，令牌不足不扣减；容量是突发上界，长期速率是 `refill-tokens / refill-period`。选择令牌桶而不是固定窗口，是因为固定窗口在窗口边界会允许接近两倍突发，且无法平滑表达补充速率；令牌桶用容量单独表达突发、用补充速率表达长期平均，和每请求固定成本 1 的限流语义一致。当前不实现滑动窗口、漏桶、排队或本地兜底。
 
 补令牌、判断、扣减、策略变更检测和 TTL 刷新必须在同一份版本化 Lua 脚本中完成。Java 侧先 `GET` 再 `SET` 会让多个网关实例交错读取同一令牌，导致超发；拆成多次往返也会扩大竞态窗口。Lua 在 Redis 单线程执行，天然把整个读改写序列原子化。脚本保存分数令牌、上次更新时间、容量、补充速率和周期；策略变化时以当前服务端时间为新起点，避免把新速率追溯应用到变更前的 elapsed 时间，并先按新容量截断令牌。TTL 至少覆盖从空桶补满的时间并留余量，每次成功执行刷新。
 
@@ -226,15 +226,15 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 
 `OWNER` 与 `API_KEY` 分开，是因为两者保护的对象不同：`API_KEY` 按单把 Key 计数，适合 Key 级配额和问题定位；`OWNER` 按调用方聚合，同一 owner 轮换或新增 Key 不能绕过限流。两者都只使用鉴权成功后的可信身份，未认证请求不消耗令牌。
 
-`CLIENT_IP` 只使用 Netty 连接的远端地址，不使用客户端提交的 `X-Forwarded-For`。当前没有可信代理链配置，转发头可以被任意客户端伪造，信任它会让攻击者通过换头绕过 IP 桶。远端地址缺失或空白时归一为共享的 `unknown` 桶，不伪造 IP，也不返回 500。可信代理链解析不在本任务范围。
+`CLIENT_IP` 只使用 Netty 连接的远端地址，不使用客户端提交的 `X-Forwarded-For`。当前没有可信代理链配置，转发头可以被任意客户端伪造，信任它会让攻击者通过换头绕过 IP 桶。远端地址缺失或空白时归一为共享的 `unknown` 桶，不伪造 IP，也不返回 500。可信代理链解析不在当前范围内。
 
-`FAIL_OPEN` 优先保证可用性：Redis 故障、超时、非法返回或并发已满时放行，但不能保证故障期间的限流强度；`FAIL_CLOSED` 优先保护下游：同类故障返回 503，代价是 Redis 故障被放大为限流路由不可用。两种模式都把结果记为 `degraded`；`rejected` 只表示令牌不足的 429。未限流路由不受 Redis 故障影响，恢复后自动恢复判断，不需要重启。故障期间不实现 Redis 熔断器、本地令牌桶兜底、排队或自动重试，这些属于后续任务。
+`FAIL_OPEN` 优先保证可用性：Redis 故障、超时、非法返回或并发已满时放行，但不能保证故障期间的限流强度；`FAIL_CLOSED` 优先保护下游：同类故障返回 503，代价是 Redis 故障被放大为限流路由不可用。两种模式都把结果记为 `degraded`；`rejected` 只表示令牌不足的 429。未限流路由不受 Redis 故障影响，恢复后自动恢复判断，不需要重启。故障期间不实现 Redis 熔断器、本地令牌桶兜底、排队或自动重试。
 
 限流检查全程异步，Netty EventLoop 不等待 Redis。`max-in-flight` 给同时在途的检查设硬上界，达到上限立即按失败模式处理；许可在成功、失败、超时和取消路径都只释放一次。客户端取消会取消尚未完成的限流 Future；如果脚本已经执行，取消不退款。应用关闭时先停止接收新检查，再取消有界在途检查并关闭 Lettuce 客户端，关闭后到达的请求不会重新创建连接。
 
 访问日志记录 `rateLimitOutcome`、`rateLimitDimension` 和向下取整的 `rateLimitRemaining`，不记录原始维度值、Redis Key 或脚本参数。连接状态日志只在 UP/DOWN 变化时输出，并带最后一次成功检查时间，避免每个请求刷相同错误。自动化测试固定使用假 `RedisScriptExecutor` 和测试参考模型验证参数、返回解析、`NOSCRIPT`、并发、超时、取消和故障语义；真实 Lua 语义以本地 Redis 手动演练记录为证据，不引入 Lua 解释器、Testcontainers 或嵌入式 Redis。
 
-## 任务 007 的终端容错与并发边界
+## 终端容错与并发边界
 
 ### 编排与时间预算
 
@@ -302,9 +302,9 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 6. **为什么重试、熔断和摘除不能互相替代？** 重试在单次逻辑调用中恢复瞬时故障，消耗有限时间和额外上游调用；熔断根据整条路由的最终可用性暂时阻断流量；摘除只隔离服务中的坏端点，让好端点继续承接。只重试可能持续放大故障负载，只熔断可能连好实例一起阻断，只摘除无法约束静态目标故障，也不能为单次请求恢复结果。首次无实例不记熔断失败，因为这时没有真实调用证据，实例恢复不应再被无实例样本拖延。
 7. **总时限为什么能约束尾延迟？** 限制尝试次数仍可能把每次超时和退避逐项累加，必须在终端一开始固定整体截止预算，并在每次调度与调用前按单调时间扣减。`2s × 3 + 50ms + 100ms = 6.15s` 是示例的明确上界；等抖动不超过基础退避，单次实际时限再由剩余预算收紧，调度延迟也不能换来额外完整超时。路由、鉴权和限流耗时单独存在，不被误称为这个终端预算的一部分。
 
-任务 007 不实现主动探活、跨网关共享熔断、慢调用熔断、隔离舱、熔断查询/管理 API、非安全方法自动重试或配置回滚。真实环境操作与尚未完成的结果见 [故障演练](fault-drills.md)，既有 Nacos/Redis 历史演练保持原位置。
+当前不实现主动探活、跨网关共享熔断、慢调用熔断、隔离舱、熔断查询/管理 API、非安全方法自动重试或配置回滚。
 
-## 任务 008 的管理面、观测与生命周期边界
+## 管理面、观测与生命周期边界
 
 ### 管理面与业务面分离
 
@@ -378,11 +378,9 @@ Spring 中业务服务器使用延迟 transport 释放模式；最终释放生�
 
 访问日志保持单行 `key=value`，在 `grayFallback` 后固定追加 `outcome` 字段；进入日志前把空白与控制字符归一为 `_`，避免恶意路由、traceId 或上游标识伪造字段或拆行。日志取消仍使用 `status=499`（已提交 SSE 保留 `status=200`、未提交为 `-`），指标取消使用 `status="-"`，两者通过 `outcome` 区分 `shutdown_cancelled`、`client_disconnected` 与既有 `cancelled`，不伪造 HTTP 500/499 响应。
 
-Dockerfile 使用多阶段构建和固定 Java 运行时，最终镜像以非 root 用户运行、只含运行时 jar，并通过管理面 readiness 做健康检查。Compose 固定 Nacos、Redis、Prometheus 版本，全部宿主机端口绑定回环，密码与哈希由未提交的 `.env` 注入；服务依赖使用健康检查而非 `sleep`。自动化测试只做文件静态校验，不依赖 Docker daemon；真实 Compose 演练须经用户批准并单独记录。
+Dockerfile 使用多阶段构建和固定 Java 运行时，最终镜像以非 root 用户运行、只含运行时 jar，并通过管理面 readiness 做健康检查。Compose 固定 Nacos、Redis、Prometheus 版本，全部宿主机端口绑定回环，密码与哈希由未提交的 `.env` 注入；服务依赖使用健康检查而非 `sleep`。自动化测试只做文件静态校验，不依赖 Docker daemon；本地 Compose 演练需单独执行并记录。
 
-## 任务 010 的 SDK 自动注册边界
-
-任务 010 按“代码与本地集成测试完成”记录；本次真实 Compose/Nacos/Redis/Dubbo 演练未执行，任务 009 的独立演练边界与既有历史记录保持不变。
+## SDK 自动注册边界
 
 ### 注册概念与职责
 
@@ -416,13 +414,11 @@ demo 的 `DemoEchoServiceImpl` 只在 Dubbo 启用时作为 Bean 存在；导出
 
 关闭遇到在途创建或注册时，先进入 `CLOSING` 并停止认领后续操作；已认领调用返回后，其迟到客户端或注册结果必须交给唯一清理执行者。只有在途调用结束、全部清理均已尝试后才进入 `CLOSED`，同步关闭才返回，异步停止回调才执行。`CLOSED` 表示本地清理尝试完成，不表示远端已确认移除。
 
-SDK `SmartLifecycle` 停止 phase 为 `Integer.MAX_VALUE`，高于 Web Server 优雅关闭与 demo Dubbo 导出的 phase；先注销并关闭注册客户端，再允许其它生命周期停止。严格顺序以清理在 Spring 的停止阶段超时（`spring.lifecycle.timeout-per-shutdown-phase`）前完成为前提：若底层调用尚未返回或框架阶段超时，不能提前标记 `CLOSED` 或调用完成回调，框架也可能继续关闭其它生命周期。本任务不增加 SDK 专用超时或后台重试配置。
+SDK `SmartLifecycle` 停止 phase 为 `Integer.MAX_VALUE`，高于 Web Server 优雅关闭与 demo Dubbo 导出的 phase；先注销并关闭注册客户端，再允许其它生命周期停止。严格顺序以清理在 Spring 的停止阶段超时（`spring.lifecycle.timeout-per-shutdown-phase`）前完成为前提：若底层调用尚未返回或框架阶段超时，不能提前标记 `CLOSED` 或调用完成回调，框架也可能继续关闭其它生命周期。SDK 不增加专用超时或后台重试配置。
 
 SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不输出元数据全文、账号密码、Token、完整连接串或外部异常文本/cause/堆栈；固定启动异常也不携带 SDK 原因。demo 继续在 main 启动前禁用 Nacos 默认文件日志，并保留控制台敏感值替换。
 
-## 任务 011 的配置中心发布边界
-
-任务 011 在完成 011.1 评审修复及全量本地测试后，按“代码与本地集成测试完成”关闭；修复范围、测试名称与逐模块汇总见 [011.1 验收记录](tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11)。真实 Compose / PostgreSQL / Nacos 发布演练未执行，不能由假客户端或 H2 测试推导为真实部署已验证。
+## 配置中心发布边界
 
 ### 状态所有权
 
@@ -461,7 +457,7 @@ SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不�
 
 
 
-本节为后续任务设定停止线，不要求立即拆分现有类；触发停止线时必须先说明拆分方案，或说明为何本次不拆。
+以下停止线用于后续扩展的职责审查：触发时必须先说明拆分方案，或说明为何本次不拆。
 
 ### 单一职责与停止线
 
@@ -478,7 +474,7 @@ SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不�
 
 `GatewayConfigStore` 只负责完整配置候选的编译协调、版本分配与单进程内有序发布、当前不可变快照的原子读取，以及 reconcile、publish、update 三类已定义通知的顺序与隔离。它不得新增外部系统客户端逻辑（Nacos、Redis、Dubbo、LLM），指标 gauge/counter 的创建、删除或标签拼装，路由转发、鉴权、限流、熔断或服务选择决策，管理端点响应组装，以及通用事件总线、异步消息管道或跨模块工作流编排。
 
-如果后续功能需要新的配置派生状态，应由状态所有者通过现有 reconcile/publish 边界消费快照；如果现有边界不足，先在任务文档中定义新的窄接口和所有权，再编码，不得把新状态直接塞进 `GatewayConfigStore` 作为捷径。
+如果后续功能需要新的配置派生状态，应由状态所有者通过现有 reconcile/publish 边界消费快照；如果现有边界不足，先定义新的窄接口和所有权，再编码，不得把新状态直接塞进 `GatewayConfigStore` 作为捷径。
 
 ### 装配类与观测适配器边界
 
@@ -488,23 +484,11 @@ SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不�
 - 新增 observer/listener 前必须说明所有者、单槽或多监听器语义、初始状态一致性、关闭语义和异常隔离；不得为单个指标临时发明一套新协议。
 - 不引入通用事件总线、反射扫描或注解驱动发布订阅来掩盖职责边界不清。
 
-### 任务文档中的结构审查
-
-从任务 009 开始，每份任务文档在实施前必须包含简短的结构影响说明：
-
-- 本任务新增或修改哪些状态所有者；
-- 是否新增锁、监听器、生命周期或外部客户端；
-- 哪些类预计承担新职责，以及为何仍符合单一职责；
-- 如果触及上述停止线，拆分方案是什么，或为何本次不拆；
-- 哪些外部契约保持不变。
-
-评审时如果发现实现把新职责塞进已有大类，即使功能测试通过，也应要求先收敛结构再关闭任务。
-
 ### 墓碑与 placeholder 的内存取舍
 
 熔断状态墓碑和服务墓碑按曾经出现过的路由名、服务名保留，不随当前配置删除而回收，用于拒绝旧生命周期的迟到通知。该取舍的适用前提是路由名、服务名集合相对稳定；如果后续配置允许高频生成大量新名称，墓碑会随历史名称无界增长，必须先设计有界墓碑或代次回收方案，不能直接沿用。placeholder gauge 由配置引用状态推导，配置移除且目录不存活时删除；从未同步、未被配置引用且无墓碑的条目随之删除，带墓碑条目保留。meter 删除失败时保留缓存引用与条目以便后续事件重试，不静默丢失墓碑状态。placeholder 与目录墓碑分开保存：placeholder 恢复不清除墓碑，墓碑存在也不阻止 placeholder 恢复。
 
-## 任务 012 的灰度路由边界
+## 灰度路由边界
 
 ### 状态所有权
 
@@ -535,7 +519,7 @@ SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不�
 - 访问日志在既有字段末尾追加 `grayCohort`、`grayVersion`、`grayFallback`。`grayVersion` 是最后一次实际派发的版本，不记录配置中未命中的另一个版本或分桶输入。既有 `apiKeyId`、`owner` 字段及其脱敏规则保持不变。
 - 配置快照只展示灰度摘要，不展示请求头名/值、分流键值、分桶结果或身份。灰度策略随完整候选原子发布；热更新只影响新请求，在途请求保持原快照、原比例和原归属。
 
-## 任务 013 的 LLM 领域语言
+## LLM 领域语言
 
 LLM Route 只匹配 `POST /v1/chat/completions`。逻辑模型（Logical Model）是该 Route 内由请求 `model` 选择的公开名称，共享 Route 的 ApiKey 授权。部署（Deployment）由 provider ID 和真实模型名确定，按 primary、fallback 顺序调用。Provider 是进程启动时固定的 OpenAI 兼容调用目标，地址、价格和凭据留在 core，中心只知道允许引用的 ID。
 
@@ -571,15 +555,9 @@ Token Quota 是按 UTC 日、Route、逻辑模型和可信身份划分的额度�
 
 Dubbo 等阻塞调用必须切换到有界业务线程池，不能占用 Netty EventLoop；ByteBuf 在正常及异常路径都需正确管理引用计数。密钥与 API Key 明文不进入代码、日志和仓库，日志中的敏感字段必须脱敏。
 
-## 014C 关键链路、状态所有权与证据索引（2026-12-15）
+## 与成熟网关的定位差异
 
-本节把实现、测试和真实环境证据放在同一张索引里；历史章节的实现细节仍以上文为准。
-真实组件结果与已知缺陷见[故障演练](fault-drills.md)，性能基线及其限制见
-[压测记录](benchmark.md)，隔离环境操作见[演练说明](../deploy/drill/README.md)。
-
-### 与成熟网关的定位差异
-
-ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压测、可排障的 Java 实现，
+ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可排障的 Java 实现，
 不追求替代 Spring Cloud Gateway、Kong 或 APISIX，也不宣称生产级高可用。
 
 | 项目 | 重心与取舍 | ArgusGate 的差异 |
@@ -588,7 +566,9 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压�
 | Kong | OpenResty/Lua 插件生态，承担生产入口、插件治理与 API 管理 | 纯 Java 单进程实现；没有插件市场和完整网关产品能力；配置、快照、灰度、限流和 LLM 配额都服务于本项目可验证链路 |
 | APISIX | etcd 驱动的高性能动态配置与丰富插件体系 | 使用 Nacos 配置/发现与 PostgreSQL 版本中心；范围更窄，重点在状态所有权、并发边界、故障恢复和证据链，而非插件数量或大规模生产运维 |
 
-### 关键链路与代码、测试、证据
+## 关键链路与状态所有权
+
+### 关键链路
 
 1. **普通 HTTP 请求**：`GatewayHttpHandler` 适配 Netty → `GatewayRequestProcessor`
    固定不可变 `GatewayConfigSnapshot` 与单次请求上下文 → `AccessLogFilter` 包围
@@ -598,24 +578,21 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压�
    [`GatewayRequestProcessor`](../gateway-core/src/main/java/com/pppp/argusgate/core/request/GatewayRequestProcessor.java)、
    [`ResilientUpstreamExecutor`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/ResilientUpstreamExecutor.java)；
    测试见 `HttpForwardingIntegrationTest`、`RequestCancellationIntegrationTest`、
-   `ResilienceIntegrationTest`、`GracefulShutdownIntegrationTest`；真实环境见 014A 的
-   HTTP/故障矩阵与 014B 的 `direct-http`、`gateway-http`、`rate-limit-reject`。
+   `ResilienceIntegrationTest`、`GracefulShutdownIntegrationTest`。
 2. **Dubbo 泛化链路**：配置只保存服务接口、方法、参数类型与 JSON 参数数组，网关无需下游
    接口 JAR；`DubboArgumentConverter` 做严格类型转换，`DubboCallExecutor` 在有界业务线程池
    执行，`DubboReferenceCache`/`DubboReferenceLifecycle` 以固定单次超时缓存直连 Reference，
    每次调用持租约，配置退役或实例移除在最后租约释放后关闭。代码见
    [`DubboUpstreamInvoker`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/dubbo/DubboUpstreamInvoker.java)、
    [`DubboReferenceLifecycle`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/dubbo/DubboReferenceLifecycle.java)；
-   测试见 `DubboGenericInvocationIntegrationTest`、`DubboReferenceCacheTest`、`DubboGovernanceTest`；
-   真实环境见 014A `http_dubbo.*` 与 014B `gateway-dubbo-echo`。
+   测试见 `DubboGenericInvocationIntegrationTest`、`DubboReferenceCacheTest`、`DubboGovernanceTest`。
 3. **配置中心发布到网关应用**：中心把不可变版本、期望/确认状态、Outbox、审计与幂等记录
    保存在 PostgreSQL；`PublicationWorker` 通过租约和 Nacos 原文 MD5 CAS 发布并回读确认；
    网关仍直接读 Nacos，独立校验完整候选后原子替换快照，在途请求固定旧快照。代码见
    [`GatewayConfigStore`](../gateway-core/src/main/java/com/pppp/argusgate/core/config/GatewayConfigStore.java)、
    [`PublicationWorker`](../gateway-center/src/main/java/com/pppp/argusgate/center/publication/PublicationWorker.java)、
    [`NacosRemoteConfigPort`](../gateway-center/src/main/java/com/pppp/argusgate/center/publication/nacos/NacosRemoteConfigPort.java)；
-   测试见 `GatewayConfigStoreTest`、`ConfigUpdateIntegrationTest`、中心版本/发布/审计测试；
-   真实环境见 014A `config_center.*` 与 014B `config-hot-update`。
+   测试见 `GatewayConfigStoreTest`、`ConfigUpdateIntegrationTest`、中心版本/发布/审计测试。
 4. **灰度分桶与版本选择**：`GrayRoutingFilter` 在鉴权、限流后只决定一次归属；`GrayBucket`
    使用带长度前缀的 SHA-256 稳定分桶，比例只移动阈值；`GrayRoutingFilter` 不选实例，
    `UpstreamTargetResolver` 按协议与版本过滤，`ResilientUpstreamExecutor` 在原尝试预算内做
@@ -623,8 +600,7 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压�
    [`GrayRoutingFilter`](../gateway-core/src/main/java/com/pppp/argusgate/core/gray/GrayRoutingFilter.java)、
    [`GrayBucket`](../gateway-core/src/main/java/com/pppp/argusgate/core/gray/GrayBucket.java)、
    [`UpstreamTargetResolver`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/UpstreamTargetResolver.java)；
-   测试见 `GrayBucketTest`、`GrayRoutingFilterTest`、`GrayRoutingResilienceTest`；真实环境见
-   014A `gray.*`。
+   测试见 `GrayBucketTest`、`GrayRoutingFilterTest`、`GrayRoutingResilienceTest`。
 5. **LLM 配额、主备切换与 SSE**：`LlmExecutor` 为一次逻辑请求建立一次配额预扣、共同截止
    时间和一次熔断准入；`RedisTokenQuota` 以 Lua 原子预扣/结算/释放/过期回收；首个完整
    SSE 事件前的主部署失败可切换 fallback 一次，已输出或已有 usage 的错误不再生成；
@@ -635,8 +611,7 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压�
    [`ProviderExchange`](../gateway-core/src/main/java/com/pppp/argusgate/core/llm/transport/ProviderExchange.java)、
    [`StreamWriter`](../gateway-core/src/main/java/com/pppp/argusgate/core/handler/StreamWriter.java)；
    测试见 `LlmGatewayIntegrationTest`、`LlmProtocolTest`、`LlmRedisQuotaTest`、`LlmTransportTest`、
-   `LlmStreamWriterTest` 与 `gateway-core/src/test/lua/token-quota-contract.lua`；真实环境见
-   014A `llm_nonstream.*`、`llm_sse.*` 与 014B `llm-nonstream`、`sse-concurrency`。
+   `LlmStreamWriterTest` 与 `gateway-core/src/test/lua/token-quota-contract.lua`。
 
 ### 状态所有者、并发边界与资源释放
 
@@ -650,14 +625,3 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压�
 | `PublicationWorker` / PostgreSQL | 期望/确认状态、Outbox、租约、审计、幂等与 Nacos CAS 发布 | 租约凭证防止旧执行者提交；漂移进入 CONFLICT 不强制覆盖；不承诺网关已应用 |
 | `gateway-sdk` | 端点扫描、批量注册、共享客户端、有序注销 | 失败组尽量清理并逆序回滚；注销为尽力保证；只注册实例不发布路由 |
 | 生命周期与资源 | `GatewayShutdownLifecycle`、`InFlightRequests`、Netty EventLoop、有界 Dubbo 线程池、ByteBuf 引用 | 停机先停止接收、readiness 降级、有界等待后取消；阻塞调用不占 EventLoop；入站请求自动释放，出站响应按引用计数写回 |
-
-### 证据边界
-
-- 本地自动化测试证明确定性的状态机、并发、取消、校验和单元边界，但不等同于真实组件
-  演练；真实组件证据仅来自 014A 的隔离 Compose 运行（2026-12-15，源码快照
-  `a603a77`，另含工作分支演练脚本）。
-- 014B 的同机 4 vCPU 共享主机结果只作相对基线，不能推导生产容量、SLA 或可复现构建性能。
-- 014A 发现的缺陷、失败项、未执行项及恢复结果以[故障演练](fault-drills.md)的 014A
-  章节为准；项目作者的口述理解验收尚未完成，验收清单见
-  [任务 014](../docs/tasks/014-benchmark-fault-drill-closeout.md#11-理解验收清单)，
-  不得以测试数量或文档阅读替代。
