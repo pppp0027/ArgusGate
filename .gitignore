@@ -6,9 +6,22 @@ target/
 !.env.example
 .mcp.json
 /.codex/
-/.claude/settings.local.json
+/.claude/
 /CLAUDE.local.md
 *.log
 logs/
 __pycache__/
 *.py[cod]
+
+# 开发过程、演练与压测记录（仅保留本地，不进入公开仓库）
+/AGENTS.md
+/CLAUDE.md
+/docs/tasks/
+/docs/evidence/
+/docs/benchmark.md
+/docs/fault-drills.md
+/docs/roadmap.md
+/docs/commit-convention.md
+/deploy/drill/
+/deploy/docker-compose.drill.yml
+/deploy/docker-compose.drill-limits.yml
