@@ -1,10 +1,10 @@
 # 本地 Nacos 配置与服务发现
 
-本目录保留任务 005 的 Nacos 操作步骤与历史演练记录；当前网关已支持任务 007 的路由超时、有限重试、熔断及实例被动健康，新的故障演练入口为 [docs/fault-drills.md](../../docs/fault-drills.md)。Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
+本目录提供本地 Nacos 配置与服务发现环境。Nacos Server/Java SDK 固定为 3.3.0，不使用 Spring Cloud Alibaba。Compose 是 standalone 单节点，启用鉴权，仅向 `127.0.0.1` 发布 `8848`（客户端 HTTP）、`9848`（客户端 gRPC）、`18080`（容器控制台 `8080`）。网关仍监听 `8080`。
 
-任务 009 已在本目录主示例加入四条 Dubbo 路由；以下新步骤仅为操作说明，新增 Dubbo 的真实 Compose/Nacos 发布、实例注册与故障演练尚未执行，需用户当次明确批准。任务 010 已将 demo 注册迁移到 `gateway-sdk`，代码与本地集成测试完成，本次真实 Compose/Nacos/Redis/Dubbo 演练也未执行。第 9 节仍是任务 005 的历史记录，不涵盖 Dubbo 或 SDK 自动注册迁移。
+主示例包含 HTTP 与四条 Dubbo 路由；demo 通过 `gateway-sdk` 注册实例。
 
-Nacos 只能运行在可信内网。本 Compose 仅供本机开发，缺少生产所需的 TLS、集群、外部存储和安全运维配置，不可直接用于生产。不要打印 `docker compose config`、容器环境或客户端 Properties，它们可能包含凭据；不要开启 shell 的 `set -x`。以下步骤是操作说明，**不是已执行的验收结果**。
+Nacos 只能运行在可信内网。本 Compose 仅供本机开发，缺少生产所需的 TLS、集群、外部存储和安全运维配置，不可直接用于生产。不要打印 `docker compose config`、容器环境或客户端 Properties，它们可能包含凭据；不要开启 shell 的 `set -x`。以下步骤是操作说明。
 
 ## 1. 生成临时密钥并启动 Nacos
 
@@ -176,7 +176,7 @@ kill -TERM "$ARGUSGATE_DEMO_A_PID"
 argusgate_request -i http://127.0.0.1:8080/api/demo/echo/no-instances
 ```
 
-应得到 `503`、JSON `code=SERVICE_UNAVAILABLE` 和 `X-Trace-Id`，错误响应不包含 Nacos 地址或实例列表。尚未传播下线但实际调用不可达实例时，连接失败仍映射为 502、响应超时仍映射为 504；未配置 `resilience.retry` 不重试，但被动健康会按连续失败摘除实例。配置重试后也仅限安全方法与明确的瞬时失败。全部正常注销使目录变空，没有真实调用，不记熔断失败，不能据此证明 `CIRCUIT_OPEN`；静态死目标或持久假实例的专门演练见 [故障演练](../../docs/fault-drills.md)。不实现主动探活。
+应得到 `503`、JSON `code=SERVICE_UNAVAILABLE` 和 `X-Trace-Id`，错误响应不包含 Nacos 地址或实例列表。尚未传播下线但实际调用不可达实例时，连接失败仍映射为 502、响应超时仍映射为 504；未配置 `resilience.retry` 不重试，但被动健康会按连续失败摘除实例。配置重试后也仅限安全方法与明确的瞬时失败。全部正常注销使目录变空，没有真实调用，不记熔断失败，不能据此证明 `CIRCUIT_OPEN`。不实现主动探活。
 
 ## 6. 合法、非法、重复配置与收敛
 
@@ -198,7 +198,7 @@ argusgate_request -i http://127.0.0.1:8080/api/demo/echo/disconnected
 argusgate_request -i http://127.0.0.1:8080/api/static/echo/disconnected
 ```
 
-网关应继续运行，保留旧配置和最后一次健康实例列表；上游仍在线时两个请求应成功。记录配置监听与发现订阅各自的断连状态及最后成功同步时间，确认没有高频重复错误。在 Nacos 离线期间停止一个 demo，旧目录可能仍选中该地址；当前版本未配置重试时先得到 502/504，达到被动健康阈值后摘除该实例，其他可用实例继续承接。配置安全重试后也可能由其他实例恢复为 200，应结合 `upstreamAttempts` 与健康变化日志判断。目录列表不能因注册中心断连而清空；首次尝试确实没有可选实例时才返回 `SERVICE_UNAVAILABLE`。保留一个存活 demo 继续演练。第 9 节的 15/9 分布是任务 005 当时的历史观测，不用新行为改写它。
+网关应继续运行，保留旧配置和最后一次健康实例列表；上游仍在线时两个请求应成功。记录配置监听与发现订阅各自的断连状态及最后成功同步时间，确认没有高频重复错误。在 Nacos 离线期间停止一个 demo，旧目录可能仍选中该地址；当前版本未配置重试时先得到 502/504，达到被动健康阈值后摘除该实例，其他可用实例继续承接。配置安全重试后也可能由其他实例恢复为 200，应结合 `upstreamAttempts` 与健康变化日志判断。目录列表不能因注册中心断连而清空；首次尝试确实没有可选实例时才返回 `SERVICE_UNAVAILABLE`。保留一个存活 demo 继续验证。
 
 ```bash
 docker compose -f deploy/nacos/docker-compose.yml start nacos
@@ -208,12 +208,12 @@ docker compose -f deploy/nacos/docker-compose.yml start nacos
 
 另可在 Nacos 停止期间尝试新启动网关，证明即使存在 SDK 磁盘缓存也不能成功启动；先停止原网关或覆盖监听端口，避免把端口冲突误判为远程读取失败。缺凭据、缺配置和非法初始配置同样应启动失败，错误记录只含字段位置和安全原因。
 
-## 8. 清理与验收记录
+## 8. 清理
 
 先停止仍运行的网关与 demo，再停止容器：
 
 ```bash
-# 仅对仍属于本次演练且仍在运行的 PID 执行 kill -TERM。
+# 仅对仍属于本次验证且仍在运行的 PID 执行 kill -TERM。
 docker compose -f deploy/nacos/docker-compose.yml stop nacos
 unset NACOS_PASSWORD NACOS_USERNAME ARGUSGATE_LOCAL_KEY
 unset NACOS_AUTH_TOKEN NACOS_AUTH_IDENTITY_KEY NACOS_AUTH_IDENTITY_VALUE
@@ -221,51 +221,3 @@ unset ARGUSGATE_NACOS_ENABLED NACOS_SERVER_ADDR NACOS_NAMESPACE DEMO_NACOS_IP
 ```
 
 查看并筛选临时目录中的证据后自行清理本次 `$ARGUSGATE_NACOS_WORK`，不将真实凭据、哈希或完整配置纳入 Git。
-
-实际验收记录在下方第 9 节，包含日期、测试结果、权重/选择总数/实际分布、单实例与全部实例下线结果、合法/非法/重复发布版本、断连/恢复日志及未完成项。自动化验收由主线程统一运行 `mvn test`、`git diff --check`、`git status --short`；测试不依赖真实 Nacos，Compose 和手动演练单独记录。
-
-## 9. 本次执行记录（2026-12-05）
-
-以下为本机实际执行结果，未记录密码、Token、API Key 明文或完整哈希。环境：Java 17.0.21.1、Maven 3.9.12、Docker 29.8.2、Compose 5.5.1、Nacos Server/Java SDK 3.3.0。
-
-### 自动化
-
-- 真实演练当时运行 `mvn test`：388 个测试全部通过（gateway-model 51、gateway-core 292、gateway-center 1、gateway-sdk 1、demo-provider 43），0 失败、0 错误、0 跳过。任务 005 最终实现提交 `2272549` 记录为 `mvn -B test` 397 个测试全部通过；397 属于最终提交阶段，不是本次演练当时的运行结果。
-- 配置竞态、双摘要、通知合并、退避与单飞、实例目录并发、SWRR 并发分布、502/504/503 映射均由不依赖真实 Nacos 的测试覆盖。自动化测试未连接本机或外部 Nacos。
-
-### 启动与配置热更新
-
-- 镜像从 `docker.m.daocloud.io/nacos/nacos-server:v3.3.0` 拉取后在本机标记为 `nacos/nacos-server:v3.3.0`（摘要短前缀 `bf18e41d09ef`），再按 Compose 启动；Docker Hub 直连在此网络下长时间无进展，只能使用本机已配置的镜像源。Compose 文件本身未改为镜像地址。
-- 管理员通过控制台同款 API 初始化：服务端生成随机初始密码，仅在临时文件中使用；随后登录并通过 `PUT /v3/auth/user` 改为本次本地随机密码，确认新密码可登录。未输出或归档密码值。
-- 网关从 Nacos 读取版本 `1`：`source=NACOS revision=82348601831a routeCount=1 keyCount=1`，随后监听 `8080`。
-- 发布合法配置 C（新增 `demo-alt`）后生成版本 `2`，`GET /api/demo/echo` 与 `GET /api/alt/echo` 均为 `200`，无需重启。
-- 发布 `schemaVersion=999` 的非法配置 B：日志为 `config update failed currentVersion=2 sourceRevision=8c362c40bd11`，当前快照保持版本 `2`，`/api/demo/echo` 仍为 `200`。
-- 原样再次发布 B：失败日志条数保持 `1`，没有重复解析或刷同类日志。
-- 再次发布与版本 `2` 完全相同的 C：没有新增成功版本，仍为版本 `2`。
-- 发布合法配置 D（在 C 上新增静态路由 `demo-static`）后生成版本 `3`，`/api/static/echo` 返回 `200`。
-
-### 负载分布
-
-| 场景 | 权重 | 请求数 | 8082 | 8083 | 非 200 |
-|---|---:|---:|---:|---:|---:|
-| 两个实例首次稳定 | 5:1 | 600 | 500 | 100 | 0 |
-| 停止 8083 后 | 5 | 120 | 120 | 0 | 0 |
-| 重启 8083，权重改为 3 | 5:3 | 800 | 500 | 300 | 0 |
-
-实例计数来自网关访问日志的 `upstreamInstance` 字段。请求按顺序逐个发送；每轮采样前已确认实例集合稳定。
-
-### 断连、恢复与陈旧目录
-
-- 停止 Nacos：网关进程保持运行，`/api/demo/echo` 与 `/api/static/echo` 均返回 `200`。日志出现一次 `nacos config connection=DOWN lastSuccessfulSync=2026-12-05T13:16:29.048557187Z` 和一次 `discovery connection=disconnected lastSuccessfulSync=2026-12-05T13:16:41.048588469Z`，没有高频重复。
-- 断连期间停止 8083 后发送 24 次请求：15 次由 8082 返回 `200`，9 次选中陈旧实例 8083 返回 `502`；没有误报 `503`，目录没有被清空。
-- 重启 Nacos 后日志恢复 `nacos config connection=UP` 与 `discovery connection=connected`。第一次重启 demo 时 Nacos 尚未就绪，demo 按设计启动失败；Nacos 就绪后重启 demo，网关重新选到 8082/8083（预热 16 次为 10/6）。
-- 恢复后发布配置 E（新增 `demo-alt2`）生成版本 `4`，`/api/alt2/echo` 返回 `200`。
-- 停止全部 demo 后请求 `/api/demo/echo/no-instances`：返回 `503`、`code=SERVICE_UNAVAILABLE`、`X-Trace-Id`，响应体不包含服务名、Nacos 地址或实例信息；访问日志记录 `upstreamService=demo-provider upstreamInstance=-`。
-- 本机已存在 SDK 配置/命名缓存后停止 Nacos，再启动第二个网关：进程以退出码 `1` 失败，错误为 `Nacos initial configuration load failed`，没有发布任何配置版本，说明没有使用磁盘缓存作为初始快照；日志未出现本地密码。
-- Nacos 不可达时启动 demo：注册失败并退出，错误只包含固定安全原因，未回显 SDK 异常或凭据。
-
-### 未完成与限制
-
-- 上述真实演练只覆盖了选中已停止实例的 `502`；响应超时 `504` 由随机端口集成测试覆盖，未在 Nacos 演练中单独构造慢实例。
-- 手工点击顺序无法证明并发合并时序；通知合并、A→非法 B→A、A→C→A 和订阅代次竞态以自动化测试的确定性时序为准。
-- 本次网络下 Docker Hub 直连不可用，镜像通过本机已有镜像源取得；该镜像源不属于仓库配置，换环境时需自行拉取 `nacos/nacos-server:v3.3.0`。

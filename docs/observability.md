@@ -1,6 +1,6 @@
 # 可观测性与运维契约
 
-本文冻结 ArgusGate 的管理面、健康检查、指标、访问日志和配置快照契约。后续 ArgusTriage 002B 以此为准，不根据框架默认行为猜测名称或语义。
+本文定义 ArgusGate 的管理面、健康检查、指标、访问日志和配置快照契约。
 
 ## 1. 管理面与安全边界
 
@@ -248,7 +248,7 @@ outcome={}
 
 关停期间被拒绝的新请求不会进入过滤器链、执行器或客户端，但仍输出一行访问日志并计入请求指标：`status=503`、`errorCode=SERVICE_UNAVAILABLE`、`routeId=-`，`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner` 等均为 `-`。
 
-日志输出到容器标准输出或进程标准输出；轮转和采集由部署环境负责，本任务不引入日志采集平台。
+日志输出到容器标准输出或进程标准输出；轮转和采集由部署环境负责，当前不引入日志采集平台。
 
 ## 5. 配置快照契约
 
@@ -301,7 +301,7 @@ outcome={}
 
 该端点只读，不提供发布、回滚、删除或修改能力。
 
-任务 009 只增加 Dubbo 目标摘要，指标名称、标签和枚举保持不变。Dubbo 逻辑请求复用请求指标，真正开始 RPC 后才计 upstream attempt；实际重试才计 retry。参数错误、无实例、线程池拒绝和排队未执行即取消不产生 RPC attempt。`upstreamService` 使用 Dubbo 服务名，`upstreamInstance` 仍是最后一次真实尝试的稳定实例标识。接口、方法、group、version、实例地址以及参数和返回值均不得成为指标标签；业务异常只输出安全错误码，不记录 Provider 消息。无 Dubbo Provider 实例不改变全局 readiness，健康检查不会主动调用 Provider。
+Dubbo 目标摘要只包含已校验的服务、接口与方法等安全信息，指标名称、标签和枚举保持不变。Dubbo 逻辑请求复用请求指标，真正开始 RPC 后才计 upstream attempt；实际重试才计 retry。参数错误、无实例、线程池拒绝和排队未执行即取消不产生 RPC attempt。`upstreamService` 使用 Dubbo 服务名，`upstreamInstance` 仍是最后一次真实尝试的稳定实例标识。接口、方法、group、version、实例地址以及参数和返回值均不得成为指标标签；业务异常只输出安全错误码，不记录 Provider 消息。无 Dubbo Provider 实例不改变全局 readiness，健康检查不会主动调用 Provider。
 
 ## 6. 生命周期与优雅关闭
 
@@ -354,21 +354,3 @@ counter 历史在进程重启后清零；gauge 在路由/服务删除后被清�
 所有流只在终态记一次访问日志。追加 `llmModel`、`llmDeployment`、`llmStream`、`promptTokens`、`completionTokens`、`totalTokens`、`costMicrounits`、`quotaResult`、`failover`、`streamResult`。`streamResult` 取 `none`、`completed`、`aborted`、`cancelled`、`idle_timeout`、`max_duration`。没有 `[DONE]` 的上游结束记为 `aborted`，网关 HTTP 指标使用 `STREAM_ABORTED`。不要单靠 200 判断流成功。流取消时 `streamResult` 保持 `cancelled`，访问日志 `outcome` 与请求指标区分 `shutdown_cancelled` 和 `client_disconnected`；已提交部分事件被取消时只直接关闭连接，配额只按唯一流终态结算一次。
 
 `upstreamService` 为最终 provider ID，`providerStatus` 只记录状态类别。未知用量和成本显示 `-`。`usage_unknown=true` 也可能表示主部署是否计费未知而备用已成功，需结合 `failover` 和实际用量排查。`usageMismatch` 表示总数不一致，`costOverflow` 表示整数计量饱和。日志不含提示词、工具参数、输出、凭据或预扣 ID。既有可信身份只出现在访问日志，不作为指标标签。
-
-## 9. 014A/014B 真实环境观测同步（2026-12-15）
-
-本节只同步真实演练/压测观察，不修改前文的冻结契约；指标名称、标签、访问日志字段和只读端点均未变更。操作与结果见[故障演练](fault-drills.md#任务-014a-真实-compose-综合演练记录2026-12-15)、[压测记录](benchmark.md)及[脱敏演练证据](evidence/fault-drill-2026-12-15.json)。
-
-- **健康与依赖状态：** 启动后 readiness HTTP 200、整体 `UP`，`nacos_config`/`nacos_discovery`/`redis` 为 `up`。停止 Nacos 或 Redis 后 readiness 仍为 HTTP 200 / 整体 `UP`，对应组件详情标为 `degraded` 并保留 `lastSuccess`，业务继续使用旧快照或按策略降级；Redis 恢复后限流自动生效，无需重启网关。网络/重启演练中该语义成立。
-- **优雅关闭：** 最终有效轮次观测到 readiness 先返回 `503 DOWN`，随后连接被拒绝；在途短请求 `200`，容器约 `10.70 s` 有界退出。超时取消的长请求客户端收到 `500` 而访问日志记录 `499`，该不一致已作为产品缺陷记入故障演练，不改变本文的日志 `499` 契约。
-- **配置与指标：** 014A 观察到 `argusgate_service_instances` 在演示实例停止后 2→1、恢复后回到 2；人工漂移使中心进入 `CONFLICT` 且确认版本不变；发布/回滚后网关 `configVersion` 与 `sourceRevision` 前进并写入访问日志与快照。Prometheus 抓取 target 为 `up`。**已知偏差：** Nacos 重启后 `nacos_discovery` 依赖恢复但 `argusgate_service_instances{state="available"}` 保持 0，需重启网关才恢复，故障演练已记录复现与影响。
-- **限流与 LLM 指标：** 014A 中 `argusgate_rate_limit_decisions_total` 的 `allowed/rejected` 增量与实际成功/429 数一致，Redis 故障时访问日志 `rateLimitOutcome=degraded`、`FAIL_CLOSED` 返回 503 `RATE_LIMIT_UNAVAILABLE` 且 `upstreamAttempts=0`；LLM 非流式日志/指标记录 `costMicrounits`、`usage_unknown`、`failover`、`quotaResult`，SSE 日志 `streamResult` 覆盖 `completed`/`aborted`/`cancelled`/`idle_timeout`/`max_duration`，`argusgate_llm_streams_active` 结束后回到 0。014B 中 `argusgate_llm_tokens_total{prompt,completion}`、成本累计和 `argusgate_llm_failover_total`（`http_503`/`first_byte_timeout`/`before_body`/`connect`）与客户端计数一致；`argusgate_llm_quota_total` 大量为 `reserved` 是异步结算窗口下的既有契约，`argusgate_llm_quota_errors_total` 无增长不代表每个请求已完成同步结算，排障时需结合终态日志与后续窗口。
-- **压测指标一致性：** 014B 原始 JSON 保存每轮 Prometheus 指标增量、容器 cgroup 资源、JVM/GC/线程和连接观测；HTTP 请求总量与客户端完成数一致，限流决策与成功/拒绝数一致，SSE 2/8/16 并发期间活跃流 gauge 精确对应并在结束后归零。共享 4 vCPU 同机结果仅作相对基线，不能解读为生产容量或 SLA。
-
-## 10. 014.1 复跑观测同步（2026-12-16）
-
-本节只追加 014.1 缺陷修复后的真实复跑观测，不修改前文冻结契约与 014A 历史记录。操作、根因与完整检查见[故障演练](fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16)与[脱敏复跑结果](evidence/fault-drill-2026-12-16.json)。
-
-- **发现恢复可观测性：** Nacos 重启后，在 Nacos 自身健康且 `demo-provider`、`demo-dubbo-provider` 均可查询到完整 v1/v2 实例后开始计时，本次约 `292.4ms` 内两项 `argusgate_service_instances{state="available"}` gauge 均恢复为 2，HTTP/Dubbo/灰度路由返回 200；`nacos_discovery` 在目录确认后恢复 `up`，后续配置发布同步成功。降级兜底对账只在连接已恢复且发现通道失败或待确认时运行（默认 15s、±20% 抖动、单飞、单次命名请求 3s 超时），恢复后停止；该单次耗时只作本次环境观测。
-- **配置中心基础设施错误：** PostgreSQL 停止时网关流量不受影响；中心写请求返回 HTTP `503`、错误码 `INFRASTRUCTURE_UNAVAILABLE`、固定安全消息 `service is temporarily unavailable`，响应体不含凭据、异常类名或堆栈；PostgreSQL 重启后版本、审计与确认版本计数保持一致。读路径与发布/回滚/导入等写路径使用同一映射，业务校验与冲突错误不误映射为 503。
-- **取消观测：** 优雅关闭超时取消在途长请求时，客户端观察到连接关闭且无 HTTP 响应（`bodyBytes=0`），不再出现 500 响应；访问日志 `status=499 errorCode=- outcome=shutdown_cancelled`，短请求日志 `status=200 outcome=success`。请求指标 `argusgate.http.requests` 的 `outcome` 标签区分 `shutdown_cancelled` 与 `client_disconnected`；LLM `streamResult` 与 LLM 指标仍使用既有 `cancelled`，SSE 部分响应取消和配额单次结算未改变。本次演练实际断言停机超时路径，`client_disconnected` 由回归测试覆盖。

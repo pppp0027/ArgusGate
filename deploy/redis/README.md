@@ -1,10 +1,10 @@
 # 本地 Redis 限流演练
 
-本目录用于任务 006 的本地 Redis 令牌桶演练。Compose 固定 `redis:8.12.0-alpine`，只向 `127.0.0.1:6379` 发布端口，不配置持久化；密码必须由本地环境变量 `REDIS_PASSWORD` 注入，仓库中没有可用默认密码。`down` 或重启 Redis 会清空全部桶状态。
+本目录提供本地 Redis 令牌桶演练环境。Compose 固定 `redis:8.12.0-alpine`，只向 `127.0.0.1:6379` 发布端口，不配置持久化；密码必须由本地环境变量 `REDIS_PASSWORD` 注入，仓库中没有可用默认密码。`down` 或重启 Redis 会清空全部桶状态。
 
 本 Compose 只用于本机开发：没有 TLS、ACL、集群、主从、哨兵、监控和备份，不可直接用于生产。生产 Redis 需要鉴权、网络隔离、TLS、高可用和独立运维。
 
-以下步骤是操作说明，**不是已执行的验收结果**。实际演练记录见文末；不要在命令、日志、截图或 Git 中记录真实密码、Token、API Key 明文或完整哈希。
+以下步骤是操作说明。不要在命令、日志、截图或 Git 中记录真实密码、Token、API Key 明文或完整哈希。
 
 ## 1. 生成密码并启动 Redis
 
@@ -152,68 +152,3 @@ unset ARGUSGATE_REDIS_FAILURE_MODE
 ```
 
 `down` 不删除外部数据，因为本 Compose 没有持久化卷；Redis 重启或重建后所有桶消失，这是本地演练的预期行为。生产限流状态应使用受控 Redis 高可用部署，并按业务决定是否持久化。
-
-## 9. 实际演练记录（2026-12-05）
-
-本记录来自本机实际运行，不是设计推演。环境为 WSL2 Linux、OpenJDK 17.0.21.1、Spring Boot 3.5.16 构建的 `gateway-core`、本地 `demo-provider`、`redis:8.12.0-alpine`（Redis 8.12.0）和 Nacos 3.3.0。Redis 与 Nacos 由 Docker Compose 启动；网关使用 Nacos 完整 JSON，Data ID 为 `argusgate-gateway.json`，分组为 `ARGUSGATE`。密码、Token 和本地演示 Key 只通过权限为 600 的临时环境文件注入，未进入仓库、命令输出或本记录；文中的 owner 与 keyId 均为本地演练标识。
-
-初始策略为 `demo-http` 容量 5、每 10000ms 补充 1 个令牌、`OWNER` 维度；`demo-free` 未配置限流。以下时间均为本机时间。
-
-本次实际使用的关键命令如下；Key、密码和 Token 只以环境变量引用，未展开到命令输出：
-
-```bash
-# 20 次同 owner 并发请求：使用第 4 节的 argusgate_request 和 xargs -P20 命令。
-# Nacos 完整 JSON 热更新：
-curl --silent --show-error --fail-with-body \
-  -X POST 'http://127.0.0.1:8848/nacos/v3/admin/cs/config' \
-  -H "Authorization: Bearer $NACOS_TOKEN" \
-  --data-urlencode 'dataId=argusgate-gateway.json' \
-  --data-urlencode 'groupName=ARGUSGATE' \
-  --data-urlencode 'namespaceId=public' \
-  --data-urlencode "content@$ARGUSGATE_REDIS_WORK/config-v2.json"
-# 断连与恢复：
-docker compose -f deploy/redis/docker-compose.yml stop redis
-docker compose -f deploy/redis/docker-compose.yml start redis
-# 两次运行分别以不同 failure-mode 启动网关：
-ARGUSGATE_REDIS_FAILURE_MODE=FAIL_OPEN java -jar gateway-core/target/gateway-core-0.1.0-SNAPSHOT.jar
-ARGUSGATE_REDIS_FAILURE_MODE=FAIL_CLOSED java -jar gateway-core/target/gateway-core-0.1.0-SNAPSHOT.jar
-```
-
-**006.1 修正说明（2026-12-06）**：以上记录保持 2026-12-05 原样，不改写当时的观测。记录中的 `ARGUSGATE_REDIS_FAILURE_MODE=...` 启动命令在任务 006 的实现下不会绑定到 `argusgate.redis.failure-mode`：Spring Boot 的环境变量 relaxed binding 会删除属性名中的连字符，对应变量名是 `ARGUSGATE_REDIS_FAILUREMODE`，下划线不能替代连字符。因此该命令在 006.1 修复前不可复现，自 006.1 将 `application.yml` 改为显式占位符后才可复现。原始记录未说明当时实际通过哪种方式覆盖失败模式，本说明不推断未记录的操作。
-
-### 9.1 并发突发与维度隔离
-
-- 22:59:07 的约 18ms 内，以同一 owner（owner-b）的 Key 并发发送 20 次请求：**5 次 200、15 次 429**。访问日志中 5 次 `rateLimitOutcome=allowed`、15 次 `rejected`，剩余令牌依次降到 0，429 请求未继续扣减。
-- owner-b 的桶耗尽后，另一 owner（owner-a）的请求返回 200，响应头为 `X-RateLimit-Limit: 5`、`X-RateLimit-Remaining: 4`，说明 owner-a 的桶未被 owner-b 的突发射空。
-- 捕获的容量 5 的 429 响应包含 `Retry-After: 4`、`X-RateLimit-Limit: 5`、`X-RateLimit-Remaining: 0`、`X-RateLimit-Reset` 和 `X-Trace-Id`；访问日志为 `status=429`、`errorCode=RATE_LIMITED`、`rateLimitOutcome=rejected`、`rateLimitDimension=OWNER`、`rateLimitRemaining=0`。
-
-### 9.2 补充恢复
-
-- 耗尽同一 owner 的桶后立即请求得到 429；等待 11.5s（超过一个 10s 补充周期）后再次请求恢复 200。
-- 容量已热更新为 8 的阶段，先并发耗尽（3 次 200、9 次 429，紧接一次请求 429），等待 11.5s 后请求返回 200，限流头为 `Limit=8`、`Remaining=1`。剩余量为 1 是耗尽时桶内保留了小于 1 的小数令牌，经过一个周期补入 1.15 个令牌后扣除本次请求的结果；这与脚本保存小数令牌的语义一致。
-
-### 9.3 Nacos 策略热更新
-
-- 热更新前请求返回 200，响应头 `Limit=5`、`Remaining=3`，访问日志 `configVersion=1`。
-- 通过 Nacos 管理接口发布完整 JSON，仅把 `capacity` 从 5 改为 8；网关未重启，日志出现 `config update succeeded oldVersion=1 newVersion=2 configVersion=2 source=NACOS revision=93686ace7e89`。
-- 紧接着的请求返回 200，响应头变为 `Limit=8`、`Remaining=2`，访问日志 `configVersion=2`。若桶被策略更新清零，新容量满桶的第一个请求应显示 `Remaining=7`；实际为 2，证明已有桶未被无故重置，也证明策略立即生效。在途请求使用旧快照的语义由自动化集成测试覆盖，手动演练未刻意制造在途时序。
-
-### 9.4 FAIL_OPEN 断连
-
-- 以 `FAIL_OPEN` 启动网关，限流路由正常返回 200；执行 `docker compose ... stop redis` 后，同一限流路由仍返回 200，且不伪造 `X-RateLimit-*` 或 `Retry-After` 响应头。
-- 访问日志为 `rateLimitOutcome=degraded`、`rateLimitDimension=OWNER`、`rateLimitRemaining=-`、`errorCode=-`；未限流路由 `/api/free/**` 返回 200，访问日志为 `rateLimitOutcome=not_applicable`。
-- 连接状态只在变化时记录一条 `redis rate limit connection=DOWN lastSuccessfulCheck=...`，随后请求没有重复刷相同错误。
-
-### 9.5 FAIL_CLOSED、503 与自动恢复
-
-- 恢复 Redis 后停止 `FAIL_OPEN` 网关，以 `FAIL_CLOSED` 重新启动；新进程加载 Nacos 配置后，限流路由返回 200，响应头 `Limit=8`、`Remaining=7`（新进程的配置版本从 1 重新计数）。
-- 再次停止 Redis 后，限流路由返回 503，响应体为 `{"traceId":"...","message":"rate limit unavailable","code":"RATE_LIMIT_UNAVAILABLE"}`，仅有 `Content-Type` 和 `X-Trace-Id` 等头，没有限流头或 `Retry-After`；`demo-provider` 日志中对应路径出现 0 次，证明未调用上游。
-- 该 503 的访问日志为 `status=503`、`errorCode=RATE_LIMIT_UNAVAILABLE`、`rateLimitOutcome=degraded`、`rateLimitDimension=OWNER`、`rateLimitRemaining=-`，不是 `rejected`；未限流路由继续返回 200。
-- 网关不重启，直接重启 Redis；第一次探测仍返回 503，下一次请求恢复 200，响应头 `Limit=8`、`Remaining=7`，并记录一条 `redis rate limit connection=UP lastSuccessfulCheck=...`。Redis 重启清空了桶，所以恢复后的首个允许请求从满桶开始。
-
-### 9.6 结论与边界
-
-- 真实 Redis 8.12.0 上验证了单 Key 原子扣减、同 owner 并发不超发、不同 owner 隔离、补充恢复、Nacos 热更新不重置桶、两种失败模式和 Redis 恢复后的自动恢复；并发分布和响应头以上述实际观测为准。
-- 演练只使用一个网关实例；多实例共享同一桶的分布式一致性由 Lua 原子性和 `max-in-flight` 适配层测试支撑，本记录不声称已完成多实例压测。
-- 命令超时后结果未知、取消、`NOSCRIPT` 单次重载、非法脚本返回和并发上限已满等边界由自动化假执行器测试覆盖，本手动演练未逐一制造这些故障。
-- 本 Compose 无 TLS、ACL、集群、高可用和持久化，以上结果只用于本地语义验证，不代表生产部署能力。

@@ -1,18 +1,6 @@
 # 本地 Compose 环境
 
-> 当前状态（2026-12-15）：任务 014A 已在独立 Compose project `argusgate-drill`
-> （`docker-compose.drill.yml` + `docker-compose.drill-limits.yml`，不动默认 Compose
-> 启动行为）中把任务 009～013 的真实组件链路串联演练，014B 完成 8 类压测基线；
-> 实际结果、已知缺陷与未执行项见 [故障演练](../docs/fault-drills.md) 和
-> [压测记录](../docs/benchmark.md)，一键脚本与隔离安全边界见
-> [演练说明](drill/README.md)。任务 013 的 LLM 独立部署示例默认不参与
-> Compose 启动；真实收费模型仍未调用。
-
-本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发与故障演练环境，不是生产部署方案。
-
-> 以下任务 009～012 章节保留为本地 Compose 操作说明；它们的历史收尾状态（“真实演练未执行”）已由 2026-12-15 的 014A 隔离演练按实际结果更新，详见上述故障演练记录；未验证的生产边界仍以该记录和任务 014 为准。任务 008 的历史证据不能单独证明新增链路已验证。
-
-> 部署文件已通过静态校验，并已于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论；2026-12-15 的 014A/014B 使用隔离 project 并记录已知缺陷，仍不代表生产高可用。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
+本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发环境，不是生产部署方案。
 
 ## 1. 准备本地变量
 
@@ -57,7 +45,7 @@ docker compose -f deploy/docker-compose.yml up -d nacos redis
 
 ## 3. 启动配置中心并接管现有配置
 
-配置中心使用 PostgreSQL 的命名卷和固定镜像，Flyway 在启动时自动建表；数据库端口不映射到宿主机，中心只发布到 `127.0.0.1:8081`。中心启动不会自动发布 Nacos 配置，也不会自动接管已有内容。以下命令是本地操作说明；真实 Compose / PostgreSQL / Nacos 发布、回滚、漂移与重启持久化结果见 [故障演练](../docs/fault-drills.md) 的 014A 章节。
+配置中心使用 PostgreSQL 的命名卷和固定镜像，Flyway 在启动时自动建表；数据库端口不映射到宿主机，中心只发布到 `127.0.0.1:8081`。中心启动不会自动发布 Nacos 配置，也不会自动接管已有内容。
 
 ```bash
 # 先让数据库和 Nacos 健康，再启动中心
@@ -136,16 +124,16 @@ Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gatewa
 
 环境变量名保持兼容：`ARGUSGATE_NACOS_ENABLED` 映射 `argusgate.sdk.enabled`，`NACOS_*` 映射 `argusgate.sdk.nacos.*`，`DEMO_NACOS_GROUP/IP/WEIGHT` 映射 SDK 注册参数；`DEMO_NACOS_SERVICE_NAME/PORT` 映射 `argusgate.demo.http.service-name/port`，`DEMO_DUBBO_*` 仍映射 `argusgate.demo.dubbo.*`。SDK 默认禁用，Compose 显式开启；注册 IP 由 Compose 的 `DEMO_NACOS_IP` 提供，SDK 自身不猜测 IP。完整映射和校验见 [配置参考](../docs/config-reference.md#demo-配置与旧环境变量映射)。SDK 只注册实例，网关路由仍需按第 2 节独立发布。
 
-两个 demo 分别设置 `DEMO_SERVICE_VERSION=v1`（A）和 `v2`（B），SDK 因此把版本写入 Nacos 元数据 `argusgate.service.version`。示例 `deploy/nacos/argusgate-gateway.json` 的 `demo-http` 路由带 `gray`：基线 `v1`、候选 `v2`、`API_KEY_ID` 分流、1000 基点（10%）、候选不可用回退基线。灰度演练步骤（真实执行前先取得明确批准）：
+两个 demo 分别设置 `DEMO_SERVICE_VERSION=v1`（A）和 `v2`（B），SDK 因此把版本写入 Nacos 元数据 `argusgate.service.version`。示例 `deploy/nacos/argusgate-gateway.json` 的 `demo-http` 路由带 `gray`：基线 `v1`、候选 `v2`、`API_KEY_ID` 分流、1000 基点（10%）、候选不可用回退基线。灰度验证步骤：
 
 1. 确认 Nacos 中 `demo-provider` 的两个实例分别带 `argusgate.service.version=v1` 和 `v2`；
 2. 重复发送带同一 API Key 的 `/api/demo/echo` 请求，观察访问日志 `grayCohort`、`grayVersion`、`grayFallback`；
 3. 查看 `/actuator/configsnapshot` 的 `routes[].gray` 摘要，确认热更新后的基线/候选/基点与 Nacos 一致；快照不返回请求头值、Key ID、owner 或分桶结果；
 4. 通过配置中心创建草稿并逐步提高或降低 `candidate-basis-points`，发布后确认旧 API Key 的归属不会在比例不变时来回跳变；回滚后确认新请求恢复旧比例；
-5. 先确认同一测试请求出现 `grayCohort=candidate grayVersion=v2 grayFallback=false`。示例只有一个 Key，默认 10% 下它命中基线。可在隔离演练环境临时发布 `10000` 基点，确认候选命中后再停 B，等待目录移除该实例。
-6. 用同一请求验证 `BASELINE` 返回 `v1`，日志显示 `grayCohort=candidate grayVersion=v1 grayFallback=true`。保持比例并改为 `FAIL`，确认返回 `503 SERVICE_UNAVAILABLE`。恢复 B 并回滚到演练前的配置，核对实例、快照和新请求归属。
+5. 先确认同一测试请求出现 `grayCohort=candidate grayVersion=v2 grayFallback=false`。示例只有一个 Key，默认 10% 下它命中基线。可在本地环境临时发布 `10000` 基点，确认候选命中后再停 B，等待目录移除该实例。
+6. 用同一请求验证 `BASELINE` 返回 `v1`，日志显示 `grayCohort=candidate grayVersion=v1 grayFallback=true`。保持比例并改为 `FAIL`，确认返回 `503 SERVICE_UNAVAILABLE`。恢复 B 并回滚到验证前的配置，核对实例、快照和新请求归属。
 
-以上命令和检查项是本地操作说明；真实 Compose/Nacos 灰度分桶、单调性、回退与基线不溢出结果见 [故障演练](../docs/fault-drills.md) 的 014A 章节。
+以上命令和检查项是本地操作说明。
 
 RPC 端口仅在 Compose 网络内使用，不向宿主机发布。若另行需要宿主机直连，新增映射也只绑定 `127.0.0.1`，两个容器须使用不同宿主机端口；普通网关调用不需要该映射。Dubbo 固定使用 `${dubbo.version}=3.3.7`、`dubbo` 协议与程序化 `ServiceConfig`，不启用 Dubbo 注册中心或 starter；实例注册由 ArgusGate SDK 负责。网关继续由自己的目录选择实例，并使用直连泛化 Reference、failfast 与零 Dubbo 重试。Dubbo 必须先导出，主应用 Ready 后 SDK 才注册；开启 Dubbo 却禁用 SDK 会启动失败，Dubbo 端口仅允许 `1..65535`，不支持随机端口回填。
 
@@ -184,7 +172,7 @@ curl -fsS -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
   http://127.0.0.1:8080/api/demo/echo
 ```
 
-Dubbo 操作检查（以下为预期行为示例；真实部署验证见 [故障演练](../docs/fault-drills.md) 的 014A 章节）：
+Dubbo 操作检查（以下为预期行为示例）：
 
 ```bash
 # 200，JSON 字符串 "echo:hello"
@@ -229,7 +217,7 @@ docker compose -f deploy/docker-compose.yml down
 docker compose -f deploy/docker-compose.yml down -v
 ```
 
-清理前确认没有与本次演练无关的容器或数据卷被一并删除。日志在容器标准输出中，可用 `docker compose -f deploy/docker-compose.yml logs --tail=200 gateway-core` 查看；日志轮转由 Docker 或宿主机负责，本任务不引入日志采集平台。
+清理前确认没有与本次验证无关的容器或数据卷被一并删除。日志在容器标准输出中，可用 `docker compose -f deploy/docker-compose.yml logs --tail=200 gateway-core` 查看；日志轮转由 Docker 或宿主机负责，当前不引入日志采集平台。
 
 ## 7. 安全与生产边界
 
