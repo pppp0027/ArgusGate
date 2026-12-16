@@ -140,6 +140,17 @@ def access_logs(project: str, since_epoch: float) -> List[Dict[str, str]]:
     return logs
 
 
+def gateway_logs_since(project: str, since_epoch: float) -> str:
+    cid = container_id(project, "gateway-core", include_stopped=True)
+    if not cid:
+        return ""
+    return docker(
+        ["logs", "--since", str(max(0, int(since_epoch) - 1)), cid],
+        timeout=30,
+        check=False,
+    )
+
+
 def find_access_log(project: str, since_epoch: float, trace_id: Optional[str]) -> Optional[Dict[str, str]]:
     if not trace_id:
         return None
@@ -2769,6 +2780,334 @@ def group_fault_matrix(ctx: VerifyContext) -> None:
             pass
 
 
+def group_followup(ctx: VerifyContext) -> None:
+    """014.1.1 targeted rechecks: PostgreSQL 503 mapping and discovery recovery edges."""
+    group = "followup"
+    rec = ctx.rec
+    key_a = ctx.secrets["api_key_a"]
+    try:
+        ctx.ensure_base()
+        ctx.wait_service_instance_gauge("demo-provider", 2, timeout=30)
+        ctx.wait_service_instance_gauge("demo-dubbo-provider", 2, timeout=30)
+
+        # PostgreSQL outage: narrowed handler still maps connection failure to safe 503.
+        versions_before = ctx.center.versions(page=0, size=100)
+        audit_before = ctx.center.audit(page=0, size=100)
+        confirmed_before_pg = ctx.confirmed_id()
+        ctx.stop_service("postgres")
+        pg_write_started = time.time()
+        gateway_during_pg = gateway_call("GET", "/api/http/echo?case=followup-postgres-down",
+                                         key_a, timeout=10)
+        rec.check("config_center", "postgres_down_gateway",
+                  "PostgreSQL 停止时已有网关流量不受影响",
+                  gateway_during_pg["status"] == 200,
+                  {"status": gateway_during_pg["status"],
+                   "elapsedMs": gateway_during_pg["elapsed_ms"]}, 200)
+        center_pg = CenterClient(ctx.secrets["admin_token"], timeout=45.0)
+        write_attempt = center_pg.create_draft(
+            clone_config(ctx.base_config), "014.1.1 postgres outage expected failure")
+        rec.check("config_center", "postgres_write_failure",
+                  "PostgreSQL 停止时中心写入失败且返回安全错误",
+                  write_attempt["status"] == 503
+                  and error_code(write_attempt) == "INFRASTRUCTURE_UNAVAILABLE",
+                  {"status": write_attempt["status"], "code": error_code(write_attempt),
+                   "error": write_attempt.get("error"),
+                   "elapsedMs": write_attempt["elapsed_ms"],
+                   "body": truncate(redact(write_attempt.get("text") or ""), 300)},
+                  "503 INFRASTRUCTURE_UNAVAILABLE")
+        rendered_error = write_attempt.get("text") or ""
+        safe_failure = (
+            write_attempt["status"] == 503
+            and error_code(write_attempt) == "INFRASTRUCTURE_UNAVAILABLE"
+            and ctx.env["ARGUSGATE_CENTER_DB_PASSWORD"] not in rendered_error
+            and "Exception" not in rendered_error
+            and "at com." not in rendered_error
+        )
+        rec.check("config_center", "postgres_write_safe_failure",
+                  "PostgreSQL 停止时中心写失败响应安全且不含连接/异常细节",
+                  safe_failure,
+                  {"status": write_attempt["status"], "code": error_code(write_attempt),
+                   "body": truncate(redact(rendered_error), 300)},
+                  "503 INFRASTRUCTURE_UNAVAILABLE safe body, no credentials or stack")
+        rec.record("config_center", "postgres_write_timing", "PostgreSQL 故障写入失败耗时",
+                   {"elapsedMs": round((time.time() - pg_write_started) * 1000.0, 1)})
+        ctx.start_service("postgres", wait_health=True)
+        wait_until("center API after PostgreSQL restart",
+                   lambda: isinstance(ctx.center.versions(page=0, size=5).get("total"), int),
+                   timeout=60, interval=1.0)
+        versions_after = ctx.center.versions(page=0, size=100)
+        audit_after = ctx.center.audit(page=0, size=100)
+        rec.check("config_center", "postgres_recovery",
+                  "PostgreSQL 重启后版本、审计和发布状态仍可读且一致",
+                  versions_after.get("total") == versions_before.get("total")
+                  and audit_after.get("total") == audit_before.get("total")
+                  and ctx.confirmed_id() == confirmed_before_pg,
+                  {"versionsBefore": versions_before.get("total"),
+                   "versionsAfter": versions_after.get("total"),
+                   "auditBefore": audit_before.get("total"),
+                   "auditAfter": audit_after.get("total"),
+                   "confirmedBefore": confirmed_before_pg,
+                   "confirmedAfter": ctx.confirmed_id()},
+                  "counts and confirmed version unchanged")
+
+        # Nacos restart with providers alive: directory recovers inside the 30s window.
+        snapshot_before_nacos = gateway_snapshot()
+        ctx.stop_service("nacos")
+        ctx.wait_nacos_dependency(lambda s: s in ("degraded", "down"), timeout=60)
+        readiness_during_nacos = gateway_health()
+        http_cached = gateway_call("GET", "/api/http/echo?case=followup-nacos-down", key_a, timeout=10)
+        snapshot_during = gateway_snapshot()
+        rec.check("fault_matrix", "nacos_stop_cached_service",
+                  "Nacos 停止后旧快照和目录继续服务且配置快照不变",
+                  http_cached["status"] == 200
+                  and snapshot_during.get("sourceRevision") == snapshot_before_nacos.get("sourceRevision")
+                  and snapshot_during.get("configVersion") == snapshot_before_nacos.get("configVersion"),
+                  {"httpStatus": http_cached["status"],
+                   "http": readiness_during_nacos["status"],
+                   "snapshotBefore": {"configVersion": snapshot_before_nacos.get("configVersion"),
+                                      "sourceRevision": snapshot_before_nacos.get("sourceRevision")},
+                   "snapshotDuring": {"configVersion": snapshot_during.get("configVersion"),
+                                      "sourceRevision": snapshot_during.get("sourceRevision")}},
+                  "HTTP 200, snapshot unchanged")
+        ctx.start_service("nacos", wait_health=True, timeout=240)
+        ctx.nacos.login()
+
+        def nacos_target_instances_ready() -> Optional[Dict[str, List[Dict[str, Any]]]]:
+            found: Dict[str, List[Dict[str, Any]]] = {}
+            for service in ("demo-provider", "demo-dubbo-provider"):
+                items = ctx.nacos.list_instances(service, "DEFAULT_GROUP", ctx.namespace)
+                healthy = [
+                    item for item in items
+                    if item.get("healthy") is True and item.get("enabled") is True
+                    and str((item.get("metadata") or {}).get("argusgate.service.version")) in ("v1", "v2")
+                ]
+                if len(healthy) != 2 or {
+                    str((item.get("metadata") or {}).get("argusgate.service.version"))
+                    for item in healthy
+                } != {"v1", "v2"}:
+                    return None
+                found[service] = items
+            return found
+
+        wait_until("Nacos target registrations after restart",
+                   nacos_target_instances_ready, timeout=90, interval=0.2)
+        recovery_anchor = time.monotonic()
+        gauges_after_nacos: Dict[str, float] = {"demo-provider": 0.0, "demo-dubbo-provider": 0.0}
+        recovery_http: Dict[str, Any] = {"status": None, "error": "not_attempted"}
+        recovery_dubbo: Dict[str, Any] = {"status": None, "error": "not_attempted"}
+        recovered_at: Optional[float] = None
+        while True:
+            metrics_text = gateway_metrics_text()
+            gauges_after_nacos = {
+                service: metric_value(metrics_text, "argusgate_service_instances",
+                                      {"service": service, "state": "available"})
+                for service in ("demo-provider", "demo-dubbo-provider")
+            }
+            if all(int(round(value)) == 2 for value in gauges_after_nacos.values()):
+                recovery_http = gateway_call("GET", "/api/http/echo?case=followup-nacos-recovery",
+                                             key_a, timeout=5)
+                recovery_dubbo = gateway_call("POST", "/api/dubbo/echo", key_a,
+                                              payload=["followup-nacos-recovery"], timeout=5)
+                if recovery_http["status"] == 200 and recovery_dubbo["status"] == 200:
+                    recovered_at = time.monotonic()
+                    break
+            if time.monotonic() - recovery_anchor >= 60.0:
+                break
+            time.sleep(0.25)
+        recovery_elapsed_ms = round(
+            ((recovered_at if recovered_at is not None else time.monotonic()) - recovery_anchor) * 1000.0, 1)
+        within_window = recovered_at is not None and recovery_elapsed_ms <= 30000.0
+        rec.check("fault_matrix", "nacos_discovery_recovery",
+                  "Nacos 恢复后 30 秒内网关目录与 HTTP/Dubbo 路由恢复",
+                  within_window,
+                  {"recoveryElapsedMs": recovery_elapsed_ms,
+                   "windowLimitMs": 30000,
+                   "recovered": recovered_at is not None,
+                   "withinWindow": within_window,
+                   "gauge": gauges_after_nacos,
+                   "httpStatus": recovery_http.get("status"),
+                   "httpError": recovery_http.get("error"),
+                   "dubboStatus": recovery_dubbo.get("status"),
+                   "dubboError": recovery_dubbo.get("error")},
+                  {"recoveryElapsedMs": "<= 30000",
+                   "gauge": {"demo-provider": 2, "demo-dubbo-provider": 2},
+                   "httpStatus": 200, "dubboStatus": 200})
+        if recovered_at is not None:
+            try:
+                recovered_components = ctx.wait_nacos_dependency(lambda s: s == "up", timeout=10)
+            except DrillError:
+                recovered_components = []
+            rec.check("fault_matrix", "nacos_discovery_dependency_recovery",
+                      "Nacos 恢复且目录同步后 discovery 依赖状态恢复 up",
+                      bool(recovered_components) and all(
+                          component.get("state") == "up" for component in recovered_components),
+                      {"components": recovered_components}, "nacos discovery state up")
+
+        # Nacos reconnect with providers stopped: confirmed empty clears recovery and reconcile.
+        logs_started = time.time()
+        ctx.stop_service("nacos")
+        ctx.wait_nacos_dependency(lambda s: s in ("degraded", "down"), timeout=60)
+        ctx.stop_service("demo-provider-a")
+        ctx.stop_service("demo-provider-b")
+        ctx.start_service("nacos", wait_health=True, timeout=240)
+        ctx.nacos.login()
+
+        def no_target_instances() -> bool:
+            # A fresh Nacos restart may report an absent service with a non-200 console
+            # response; both an empty list and an absent service mean no live instance.
+            for service in ("demo-provider", "demo-dubbo-provider"):
+                try:
+                    if ctx.nacos.list_instances(service, "DEFAULT_GROUP", ctx.namespace):
+                        return False
+                except Exception:
+                    continue
+            return True
+
+        wait_until("restarted Nacos has no demo instances", no_target_instances,
+                   timeout=45, interval=0.5)
+        empty_anchor = time.monotonic()
+
+        def empty_directory_confirmed() -> bool:
+            gate_logs = gateway_logs_since(ctx.project, logs_started)
+            return (
+                "discovery sync=recovered service=demo-provider instances=0" in gate_logs
+                and "discovery sync=recovered service=demo-dubbo-provider instances=0" in gate_logs
+            )
+
+        wait_until("gateway confirmed empty directory recovery", empty_directory_confirmed,
+                   timeout=120, interval=1.0)
+        empty_elapsed_ms = round((time.monotonic() - empty_anchor) * 1000.0, 1)
+        try:
+            # NacosGatewayRuntime publishes the cached dependency state on its 1s monitor tick.
+            ctx.wait_nacos_dependency(lambda s: s == "up", timeout=10)
+        except DrillError:
+            pass
+        gate_logs = gateway_logs_since(ctx.project, logs_started)
+        metrics_text = gateway_metrics_text()
+        empty_gauges = {
+            service: metric_value(metrics_text, "argusgate_service_instances",
+                                  {"service": service, "state": "available"})
+            for service in ("demo-provider", "demo-dubbo-provider")
+        }
+        readiness_empty = gateway_health()
+        readiness_body = readiness_empty.get("json") if isinstance(readiness_empty.get("json"), dict) else {}
+        components_empty = readiness_components()
+        discovery_component = next(
+            (component for component in components_empty
+             if component.get("dependency") == "nacos_discovery"),
+            {},
+        )
+        empty_confirmed = (
+            all(int(round(value)) == 0 for value in empty_gauges.values())
+            and readiness_empty["status"] == 200
+            and readiness_body.get("status") == "UP"
+            and discovery_component.get("state") == "up"
+        )
+        rec.check("fault_matrix", "nacos_reconnect_empty_confirmed",
+                  "重连后实例不回来：确认空目录后 readiness 恢复、依赖状态 up",
+                  empty_confirmed,
+                  {"elapsedMs": empty_elapsed_ms,
+                   "gauge": empty_gauges,
+                   "readinessHttp": readiness_empty["status"],
+                   "readinessStatus": readiness_body.get("status"),
+                   "discoveryState": discovery_component.get("state"),
+                   "deferredLogged": "discovery sync=deferred service=demo-provider" in gate_logs,
+                   "recoveredLogsPresent":
+                       "discovery sync=recovered service=demo-provider instances=0" in gate_logs
+                       and "discovery sync=recovered service=demo-dubbo-provider instances=0" in gate_logs},
+                  {"gauge": {"demo-provider": 0, "demo-dubbo-provider": 0},
+                   "readinessHttp": 200, "readinessStatus": "UP", "discoveryState": "up"})
+
+        time.sleep(2.0)
+        components_before = readiness_components()
+        discovery_before = next(
+            (component for component in components_before
+             if component.get("dependency") == "nacos_discovery"),
+            {},
+        )
+        last_success_before = discovery_before.get("lastSuccess")
+        logs_before = gateway_logs_since(ctx.project, logs_started)
+        sync_lines_before = logs_before.count("discovery sync=")
+        stable_samples: List[Optional[str]] = []
+        last_success_changed = False
+        window_seconds = 40.0
+        deadline = time.monotonic() + window_seconds
+        while time.monotonic() < deadline:
+            time.sleep(5.0)
+            current_components = readiness_components()
+            current_discovery = next(
+                (component for component in current_components
+                 if component.get("dependency") == "nacos_discovery"),
+                {},
+            )
+            sample = current_discovery.get("lastSuccess")
+            stable_samples.append(sample)
+            if sample != last_success_before:
+                last_success_changed = True
+        logs_after = gateway_logs_since(ctx.project, logs_started)
+        sync_lines_after = logs_after.count("discovery sync=")
+        readiness_after_window = gateway_health()
+        reconcile_stopped = (
+            last_success_before is not None
+            and not last_success_changed
+            and sync_lines_after == sync_lines_before
+            and readiness_after_window["status"] == 200
+        )
+        rec.check("fault_matrix", "nacos_reconnect_reconcile_stopped",
+                  "确认空目录后降级对账停止（lastSuccess 与同步日志不再变化）",
+                  reconcile_stopped,
+                  {"observedWindowSeconds": window_seconds,
+                   "lastSuccessBefore": last_success_before,
+                   "lastSuccessAfter": stable_samples[-1] if stable_samples else None,
+                   "lastSuccessChanged": last_success_changed,
+                   "syncLogLinesBefore": sync_lines_before,
+                   "syncLogLinesAfter": sync_lines_after,
+                   "readinessHttp": readiness_after_window["status"]},
+                  {"lastSuccessChanged": False,
+                   "syncLogLinesDelta": 0, "readinessHttp": 200})
+
+        # Restoring providers proves the post-recovery registration path still works.
+        restore_anchor = time.monotonic()
+        ctx.start_service("demo-provider-a", wait_health=True)
+        ctx.start_service("demo-provider-b", wait_health=True)
+        wait_until("Nacos target registrations after providers restored",
+                   nacos_target_instances_ready, timeout=60, interval=0.5)
+        ctx.wait_service_instance_gauge("demo-provider", 2, timeout=60)
+        ctx.wait_service_instance_gauge("demo-dubbo-provider", 2, timeout=60)
+        readiness_restored = gateway_health()
+        metrics_text = gateway_metrics_text()
+        restored_gauges = {
+            service: metric_value(metrics_text, "argusgate_service_instances",
+                                  {"service": service, "state": "available"})
+            for service in ("demo-provider", "demo-dubbo-provider")
+        }
+        rec.check("fault_matrix", "nacos_reconnect_registration_recovery",
+                  "确认空目录后实例重新注册，目录恢复非空且 readiness 保持 UP",
+                  all(int(round(value)) == 2 for value in restored_gauges.values())
+                  and readiness_restored["status"] == 200,
+                  {"elapsedMs": round((time.monotonic() - restore_anchor) * 1000.0, 1),
+                   "gauge": restored_gauges,
+                   "readinessHttp": readiness_restored["status"]},
+                  {"gauge": {"demo-provider": 2, "demo-dubbo-provider": 2},
+                   "readinessHttp": 200})
+    except Exception as exc:
+        rec.fail(group, "followup_error", exc)
+    finally:
+        for service in ("postgres", "demo-provider-a", "demo-provider-b", "nacos",
+                        "gateway-core", "gateway-center"):
+            try:
+                ctx.start_service(service, wait_health=False)
+            except Exception:
+                pass
+        try:
+            wait_service(ctx.project, "gateway-core", timeout=120)
+            wait_gateway_ready(timeout=120)
+            wait_dependencies_ready(timeout=60)
+            ctx.ensure_base()
+        except Exception:
+            pass
+
+
 def run_verify(
     project: str,
     env_path: Path,
@@ -2789,6 +3128,7 @@ def run_verify(
             group_llm_nonstream,
             group_llm_sse,
             group_fault_matrix,
+            group_followup,
         ):
             if selected and group_fn.__name__ not in selected and group_fn.__name__.removeprefix("group_") not in selected:
                 continue

@@ -14,12 +14,12 @@ ArgusGate 是一个独立设计和实现的 Java API / LLM 网关，目标是把
 | 014A 真实组件综合演练 | 初跑 145 项检查 **142 PASS / 3 FAIL**；任务 014.1 修复三项缺陷后于 2026-12-16 在隔离 Compose `argusgate-drill` 复跑 **146 项全部 PASS**（146/146），详见 [故障演练](docs/fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16) 与[脱敏复跑证据](docs/evidence/fault-drill-2026-12-16.json) |
 | 014B 压测基线 | 8 类场景 × 3 轮有效（直连 HTTP、网关 HTTP、Redis 限流、限流拒绝、Dubbo echo、LLM 非流式、SSE 2/8/16 并发、配置热更新）；同机 4 vCPU 共享主机，仅作相对基线，详见 [压测记录](docs/benchmark.md) 与[脱敏原始结果](docs/evidence/benchmark-2026-12-15.json) |
 | 014C 文档收口 | 本文件、路线图、架构、观测、部署、LLM、故障、压测和任务 013 后续边界已同步；**项目作者口述理解验收尚未完成**，见下文清单 |
-| 014.1 演练缺陷修复 | 三项缺陷已修复并补回归测试：Nacos 发现恢复、配置中心数据库不可用返回 503 `INFRASTRUCTURE_UNAVAILABLE`、优雅关闭取消直接断连并区分 `outcome`；全量复跑 146/146 PASS，详见 [任务 014.1](docs/tasks/014.1-drill-defect-fixes.md) 与[故障演练](docs/fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16) |
+| 014.1 演练缺陷修复（含 014.1.1 后续修复） | 三项缺陷已修复并补回归测试：Nacos 发现恢复、配置中心数据库不可用返回 503 `INFRASTRUCTURE_UNAVAILABLE`、优雅关闭取消直接断连并区分 `outcome`；全量复跑 146/146 PASS。任务 014.1.1 修复合法缩容到零时恢复待确认不清除，并把中心 503 收窄为仅基础设施类异常（完整性冲突、SQL/映射类数据访问异常返回 500 `INTERNAL_ERROR`）；全量 `mvn test` 1538 项通过，2026-12-16 在隔离 Compose `argusgate-drill` 复核受影响场景 **12/12 PASS**（停库 503、Nacos 重启恢复、重连后空目录确认/对账停止/再注册恢复）。随后按用户追加要求在全新隔离栈补跑完整演练矩阵 **157/157 PASS** 与 014B 8 类场景各 3 轮有效压测复跑（配置中心恢复基础配置；同机共享 4 vCPU 结果仅作相对观测）。详见 [任务 014.1](docs/tasks/014.1-drill-defect-fixes.md)、[任务 014.1.1](docs/tasks/014.1.1-review-followup-fixes.md)、[故障演练](docs/fault-drills.md#任务-01411-评审后续修复记录2026-12-16) 与[压测记录](docs/benchmark.md) |
 
 ### 已验证与限制
 
 - **已在真实隔离 Compose 中验证：** Nacos 与 SDK 的 HTTP/Dubbo 注册注销、Dubbo 泛化与线程隔离、Redis 真实 Lua 限流（含 fail-open/fail-closed 与恢复）、PostgreSQL 配置中心发布/回滚/漂移冲突/审计/重启持久化、灰度分桶/回退、fake provider 下 LLM 配额/成本/主备切换/SSE 取消/背压/超时/保守结算、演示实例/全部 demo/Redis/Nacos/PostgreSQL/中心/provider/网关关闭等故障注入；014.1 复跑还验证了 Nacos 重启后 30 秒窗口内自动恢复、数据库故障 503 安全响应和优雅关闭取消口径。
-- **原三项演练缺陷（014.1 已修复）：** (1) Nacos 重启后发现目录不能同步的问题，通过重连确认与降级兜底对账修复，复跑恢复耗时约 `292.4ms`（单次观测）；(2) PostgreSQL 停止时配置中心写入已返回 `503 INFRASTRUCTURE_UNAVAILABLE` 安全响应，版本/审计/确认状态恢复后一致；(3) 优雅关闭超时取消已改为直接关闭连接且不写响应，访问日志与请求指标区分 `shutdown_cancelled`/`client_disconnected`。
+- **原三项演练缺陷（014.1 已修复）：** (1) Nacos 重启后发现目录不能同步的问题，通过重连确认与降级兜底对账修复，复跑恢复耗时约 `292.4ms`（单次观测）；(2) PostgreSQL 停止时配置中心写入已返回 `503 INFRASTRUCTURE_UNAVAILABLE` 安全响应，版本/审计/确认状态恢复后一致；(3) 优雅关闭超时取消已改为直接关闭连接且不写响应，访问日志与请求指标区分 `shutdown_cancelled`/`client_disconnected`。任务 014.1.1 进一步修复了合法缩容到零时恢复状态不清除，并将中心 503 映射收窄到基础设施类异常，完整性冲突与 SQL/映射类数据访问异常改按 500 `INTERNAL_ERROR` 安全返回；后续真实环境复核（2026-12-16，隔离 Compose followup 组 12/12 PASS）验证了停库 503 安全响应、Nacos 重启后 30 秒内恢复、重连后实例不回来时确认空目录/readiness 恢复/降级对账停止以及实例再注册后目录恢复；随后在全新隔离栈补跑完整演练矩阵 **157/157 PASS** 与 014B 8 类场景各 3 轮有效压测复跑。
 - **未验证项：** 真实收费模型/真实第三方 provider、实际账单与费用、生产多实例/多中心租约竞争与 PostgreSQL 行锁交接、TLS/备份/高可用/Kubernetes、长时间 soak、16 条以上 SSE 极限和各路径生产容量。单机演练与压测结果不能外推生产，也不能把“看过文档/测试数量”当作理解验收。
 
 ## 核心链路理解验收清单（待项目作者完成）
@@ -183,3 +183,4 @@ nvim --headless -u NONE -i NONE -l gateway-core/src/test/lua/token-quota-contrac
   - [013 LLM 网关扩展](docs/tasks/013-llm-gateway-extension.md)
   - [014 真实演练、压测基线与文档收口](docs/tasks/014-benchmark-fault-drill-closeout.md)
   - [014.1 演练缺陷修复](docs/tasks/014.1-drill-defect-fixes.md)
+  - [014.1.1 评审后续修复](docs/tasks/014.1.1-review-followup-fixes.md)

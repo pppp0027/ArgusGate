@@ -259,7 +259,7 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 成功业务变更的期望状态、Outbox、审计和幂等结果同事务提交，审计失败导致业务回滚；校验失败、修订冲突等拒绝审计在业务回滚后通过独立事务尽力记录。拒绝审计的事务开启、写入或提交失败只记录动作、请求 ID 和异常类型，保留原业务错误及状态码；鉴权仍返回 401，原基础设施错误仍返回安全的 503。错误响应只含安全 `code`、`message`、`requestId` 与 `field`，不回显配置、Key 哈希、令牌或外部异常原文。
 
-数据库访问失败或事务开启、提交、超时等基础设施异常在全部管理 API（包括创建草稿、发布、回滚、导入、校验与读接口）统一返回 503 `INFRASTRUCTURE_UNAVAILABLE`，响应体只含安全 `message`、`requestId` 与空 `field`，日志仅记录异常简单类名；配置校验、修订冲突、幂等冲突、参数校验与鉴权错误保持原有状态，不会被泛化为 503。写路径事务失败时版本、审计、幂等记录、Outbox 与发布状态不出现半写入，恢复后可继续正常发布与回滚。
+数据库连接或资源不可用（`DataAccessResourceFailureException` 及明确属于资源故障的子类）、事务创建失败（`CannotCreateTransactionException`）、事务超时（`TransactionTimedOutException`），以及原因或应用异常确认为上述基础设施异常的 `TransactionSystemException`，在全部管理 API（包括创建草稿、发布、回滚、导入、校验与读接口）统一返回 503 `INFRASTRUCTURE_UNAVAILABLE`，响应体只含安全 `message`、`requestId` 与空 `field`，日志仅记录异常简单类名。无法确认原因的 `TransactionSystemException` 返回 500 `INTERNAL_ERROR` 并记录异常类名；完整性约束冲突、数据校验与 SQL/映射类数据访问异常不映射 503，按既有冲突口径或 500 `INTERNAL_ERROR` 返回，响应体继续脱敏。配置校验、修订冲突、幂等冲突、参数校验与鉴权错误保持原有状态，不会被泛化为 503。写路径事务失败时版本、审计、幂等记录、Outbox 与发布状态不出现半写入，恢复后可继续正常发布与回滚。
 
 ### 摘要、CAS 与漂移
 
