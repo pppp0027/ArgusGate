@@ -26,6 +26,8 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -72,6 +74,8 @@ class CenterApiIntegrationTest {
     private PublicationRepository publications;
     @MockitoSpyBean
     private AuditRepository audits;
+    @MockitoSpyBean
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void reset() {
@@ -633,6 +637,103 @@ class CenterApiIntegrationTest {
         assertThat(versions.count()).isEqualTo(1);
     }
 
+    @Test
+    void validateAuditFailureReturnsInfrastructureUnavailable() throws Exception {
+        String version = createDraft("first", VALID_CONFIG, null);
+        failAuditWrites();
+
+        String response = mvc.perform(post("/api/v1/config-versions/" + version + "/validate")
+                        .header("Authorization", TOKEN))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeAuditFailure(response);
+    }
+
+    @Test
+    void transactionBeginFailureOnDraftReturnsInfrastructureUnavailableAndLeavesNoState() throws Exception {
+        failTransactionBegin();
+
+        String response = command("/config-versions", createBody("draft", VALID_CONFIG), "tx-draft")
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertSafeTransactionFailure(response);
+        assertThat(versions.count()).isZero();
+        assertThat(rowCount("audit_event")).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+        assertThat(rowCount("publish_outbox")).isZero();
+    }
+
+    @Test
+    void transactionBeginFailureOnPublishAndRollbackLeavesStateUnchanged() throws Exception {
+        String version = createDraft("first", VALID_CONFIG, null);
+        var before = publications.readState();
+        long auditCount = rowCount("audit_event");
+        failTransactionBegin();
+
+        String publishResponse = publish(version, 0, "tx-publish", status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        assertSafeTransactionFailure(publishResponse);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(rowCount("publish_outbox")).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+        assertThat(rowCount("audit_event")).isEqualTo(auditCount);
+        assertThat(versions.count()).isEqualTo(1);
+
+        String rollbackResponse = command("/config-versions/" + version + "/rollback",
+                "{\"expectedRevision\":0,\"changeReason\":\"rollback\"}", "tx-rollback")
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        assertSafeTransactionFailure(rollbackResponse);
+        assertThat(publications.readState()).isEqualTo(before);
+        assertThat(versions.count()).isEqualTo(1);
+        assertThat(rowCount("publish_outbox")).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+    }
+
+    @Test
+    void transactionBeginFailureOnImportLeavesNoStateAndValidationStillRejects() throws Exception {
+        remote.setContent(VALID_CONFIG);
+        failTransactionBegin();
+
+        String importResponse = command("/publication/import-current",
+                "{\"changeReason\":\"adopt\"}", "tx-import")
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"))
+                .andReturn().getResponse().getContentAsString();
+        assertSafeTransactionFailure(importResponse);
+        assertThat(versions.count()).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+        assertThat(remote.writes()).isZero();
+
+        command("/config-versions", createBody("invalid",
+                "{\"schemaVersion\":1,\"routes\":[],\"api-keys\":[]}"), "invalid-tx-key")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("CONFIG_VALIDATION_FAILED"));
+        assertThat(versions.count()).isZero();
+    }
+
+    @Test
+    void centerRecoversAfterTransactionFailure() throws Exception {
+        doThrow(new CannotCreateTransactionException(
+                "password=FAKE_TX_PASSWORD jdbc:postgresql://private-host/private-db SQL SELECT"))
+                .doCallRealMethod()
+                .when(transactionManager).getTransaction(any());
+        command("/config-versions", createBody("first", VALID_CONFIG), "tx-recover")
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("INFRASTRUCTURE_UNAVAILABLE"));
+        assertThat(versions.count()).isZero();
+
+        String version = createDraft("recovered", VALID_CONFIG, "tx-recover");
+        assertThat(versions.count()).isEqualTo(1);
+        assertThat(version).isNotBlank();
+    }
+
     private org.springframework.test.web.servlet.ResultActions command(String path, String body, String key)
             throws Exception {
         var request = post("/api/v1" + path).header("Authorization", TOKEN)
@@ -656,6 +757,17 @@ class CenterApiIntegrationTest {
     private static void assertSafeAuditFailure(String response) {
         assertThat(response).doesNotContain("FAKE_AUDIT_PASSWORD", "jdbc:", "private-host", "SQL INSERT",
                 "DataAccessResourceFailureException");
+    }
+
+    private void failTransactionBegin() {
+        doThrow(new CannotCreateTransactionException(
+                "password=FAKE_TX_PASSWORD jdbc:postgresql://private-host/private-db SQL SELECT"))
+                .when(transactionManager).getTransaction(any());
+    }
+
+    private static void assertSafeTransactionFailure(String response) {
+        assertThat(response).doesNotContain("FAKE_TX_PASSWORD", "jdbc:", "private-host", "SQL SELECT",
+                "CannotCreateTransactionException", "FAKE_AUDIT_PASSWORD");
     }
 
     private String createDraft(String reason, String configuration, String idempotencyKey) throws Exception {
