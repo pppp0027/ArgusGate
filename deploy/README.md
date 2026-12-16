@@ -1,12 +1,18 @@
 # 本地 Compose 环境
 
-任务 013 的 [LLM 独立部署示例](llm/README.md) 默认不参与 Compose 启动。示例只使用环境变量引用凭据。真实模型、Redis 配额、Compose 和 Nacos 发布演练尚未执行。
+> 当前状态（2026-12-15）：任务 014A 已在独立 Compose project `argusgate-drill`
+> （`docker-compose.drill.yml` + `docker-compose.drill-limits.yml`，不动默认 Compose
+> 启动行为）中把任务 009～013 的真实组件链路串联演练，014B 完成 8 类压测基线；
+> 实际结果、已知缺陷与未执行项见 [故障演练](../docs/fault-drills.md) 和
+> [压测记录](../docs/benchmark.md)，一键脚本与隔离安全边界见
+> [演练说明](drill/README.md)。任务 013 的 LLM 独立部署示例默认不参与
+> Compose 启动；真实收费模型仍未调用。
 
 本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发与故障演练环境，不是生产部署方案。
 
-任务 009 的以下 Dubbo 步骤仅为操作说明，真实 Compose 启动、Nacos 配置发布和实例演练尚未执行，仍需用户当次明确批准。任务 010 的 SDK 迁移已完成代码与本地集成测试，但真实 Compose/Nacos/Redis/Dubbo 演练同样未执行。任务 011 的配置中心已完成 011.1 评审修复及代码与本地集成测试（见 [验收记录](../docs/tasks/011.1-config-center-review-fixes.md#15-验收结果2026-12-11)），但真实 Compose / PostgreSQL / Nacos 发布演练未执行；本文件中的中心命令是操作说明，不是已执行证据。任务 012 的灰度路由代码与本地自动化测试已完成，真实 Compose/Nacos 灰度演练同样未执行。任务 008 的历史证据不能证明新增 Dubbo 链路、SDK 注册迁移、配置中心或灰度路由已经真实部署验证。
+> 以下任务 009～012 章节保留为本地 Compose 操作说明；它们的历史收尾状态（“真实演练未执行”）已由 2026-12-15 的 014A 隔离演练按实际结果更新，详见上述故障演练记录；未验证的生产边界仍以该记录和任务 014 为准。任务 008 的历史证据不能单独证明新增链路已验证。
 
-> 部署文件已通过静态校验，并于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
+> 部署文件已通过静态校验，并已于 2026-12-08 在共享云主机上完成一次真实 Compose 演练；脱敏记录见 [docs/fault-drills.md](../docs/fault-drills.md#任务-008-真实-compose-部署演练记录2026-12-08)。该次演练使用宿主机 Compose override、内存上限和服务器侧 Maven 镜像，并临时停止原有容器，只证明功能与语义，不作为性能或可复现构建结论；2026-12-15 的 014A/014B 使用隔离 project 并记录已知缺陷，仍不代表生产高可用。再次执行真实容器演练涉及停止容器、发布配置等写操作，应先取得用户当次明确批准；真实记录只追加到故障演练文档。
 
 ## 1. 准备本地变量
 
@@ -51,7 +57,7 @@ docker compose -f deploy/docker-compose.yml up -d nacos redis
 
 ## 3. 启动配置中心并接管现有配置
 
-配置中心使用 PostgreSQL 的命名卷和固定镜像，Flyway 在启动时自动建表；数据库端口不映射到宿主机，中心只发布到 `127.0.0.1:8081`。中心启动不会自动发布 Nacos 配置，也不会自动接管已有内容。以下命令是操作说明，任务 011 的真实 Compose / PostgreSQL / Nacos 演练尚未执行。
+配置中心使用 PostgreSQL 的命名卷和固定镜像，Flyway 在启动时自动建表；数据库端口不映射到宿主机，中心只发布到 `127.0.0.1:8081`。中心启动不会自动发布 Nacos 配置，也不会自动接管已有内容。以下命令是本地操作说明；真实 Compose / PostgreSQL / Nacos 发布、回滚、漂移与重启持久化结果见 [故障演练](../docs/fault-drills.md) 的 014A 章节。
 
 ```bash
 # 先让数据库和 Nacos 健康，再启动中心
@@ -139,7 +145,7 @@ Compose 使用健康检查决定启动顺序：demo 等待 Nacos 健康，gatewa
 5. 先确认同一测试请求出现 `grayCohort=candidate grayVersion=v2 grayFallback=false`。示例只有一个 Key，默认 10% 下它命中基线。可在隔离演练环境临时发布 `10000` 基点，确认候选命中后再停 B，等待目录移除该实例。
 6. 用同一请求验证 `BASELINE` 返回 `v1`，日志显示 `grayCohort=candidate grayVersion=v1 grayFallback=true`。保持比例并改为 `FAIL`，确认返回 `503 SERVICE_UNAVAILABLE`。恢复 B 并回滚到演练前的配置，核对实例、快照和新请求归属。
 
-以上命令和检查项是操作说明；任务 012 的真实 Compose/Nacos 灰度演练未执行，不能把本文件当作通过证据。
+以上命令和检查项是本地操作说明；真实 Compose/Nacos 灰度分桶、单调性、回退与基线不溢出结果见 [故障演练](../docs/fault-drills.md) 的 014A 章节。
 
 RPC 端口仅在 Compose 网络内使用，不向宿主机发布。若另行需要宿主机直连，新增映射也只绑定 `127.0.0.1`，两个容器须使用不同宿主机端口；普通网关调用不需要该映射。Dubbo 固定使用 `${dubbo.version}=3.3.7`、`dubbo` 协议与程序化 `ServiceConfig`，不启用 Dubbo 注册中心或 starter；实例注册由 ArgusGate SDK 负责。网关继续由自己的目录选择实例，并使用直连泛化 Reference、failfast 与零 Dubbo 重试。Dubbo 必须先导出，主应用 Ready 后 SDK 才注册；开启 Dubbo 却禁用 SDK 会启动失败，Dubbo 端口仅允许 `1..65535`，不支持随机端口回填。
 
@@ -178,7 +184,7 @@ curl -fsS -H "X-API-Key: $ARGUSGATE_DEMO_API_KEY" \
   http://127.0.0.1:8080/api/demo/echo
 ```
 
-Dubbo 操作检查（以下均为预期行为，尚未执行真实部署验证）：
+Dubbo 操作检查（以下为预期行为示例；真实部署验证见 [故障演练](../docs/fault-drills.md) 的 014A 章节）：
 
 ```bash
 # 200，JSON 字符串 "echo:hello"

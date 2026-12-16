@@ -565,3 +565,94 @@ Token Quota 是按 UTC 日、Route、逻辑模型和可信身份划分的额度�
 模块内部按 `route`、`auth`、`ratelimit`、`circuit`、`invoker`、`registry` 等能力分包。网关请求热路径按实际需要组织，不强制引入聚合根、仓储或领域事件。每个新增抽象都应能明确隔离一条领域规则或一种基础设施变化。
 
 Dubbo 等阻塞调用必须切换到有界业务线程池，不能占用 Netty EventLoop；ByteBuf 在正常及异常路径都需正确管理引用计数。密钥与 API Key 明文不进入代码、日志和仓库，日志中的敏感字段必须脱敏。
+
+## 014C 关键链路、状态所有权与证据索引（2026-12-15）
+
+本节把实现、测试和真实环境证据放在同一张索引里；历史章节的实现细节仍以上文为准。
+真实组件结果与已知缺陷见[故障演练](fault-drills.md)，性能基线及其限制见
+[压测记录](benchmark.md)，隔离环境操作见[演练说明](../deploy/drill/README.md)。
+
+### 与成熟网关的定位差异
+
+ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可压测、可排障的 Java 实现，
+不追求替代 Spring Cloud Gateway、Kong 或 APISIX，也不宣称生产级高可用。
+
+| 项目 | 重心与取舍 | ArgusGate 的差异 |
+|---|---|---|
+| Spring Cloud Gateway | Spring 生态的响应式网关框架，谓词/过滤器与 Spring 发现、配置体系结合紧密，生态和扩展面广 | 固定 Netty + 显式过滤器链，配置候选由自身编译器整份校验并原子发布；额外实现 Dubbo 泛化、独立配置中心 CAS 发布和 LLM 网关；不兼容其谓词/过滤器 SPI |
+| Kong | OpenResty/Lua 插件生态，承担生产入口、插件治理与 API 管理 | 纯 Java 单进程实现；没有插件市场和完整网关产品能力；配置、快照、灰度、限流和 LLM 配额都服务于本项目可验证链路 |
+| APISIX | etcd 驱动的高性能动态配置与丰富插件体系 | 使用 Nacos 配置/发现与 PostgreSQL 版本中心；范围更窄，重点在状态所有权、并发边界、故障恢复和证据链，而非插件数量或大规模生产运维 |
+
+### 关键链路与代码、测试、证据
+
+1. **普通 HTTP 请求**：`GatewayHttpHandler` 适配 Netty → `GatewayRequestProcessor`
+   固定不可变 `GatewayConfigSnapshot` 与单次请求上下文 → `AccessLogFilter` 包围
+   `RouteFilter` → `ApiKeyFilter` → `RateLimitFilter` → `ResilientUpstreamExecutor`
+   按路由熔断、实例选择、单次 HTTP 尝试、退避与重试 → 响应写回并在所有路径释放
+   ByteBuf/取消资源。代码见
+   [`GatewayRequestProcessor`](../gateway-core/src/main/java/com/pppp/argusgate/core/request/GatewayRequestProcessor.java)、
+   [`ResilientUpstreamExecutor`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/ResilientUpstreamExecutor.java)；
+   测试见 `HttpForwardingIntegrationTest`、`RequestCancellationIntegrationTest`、
+   `ResilienceIntegrationTest`、`GracefulShutdownIntegrationTest`；真实环境见 014A 的
+   HTTP/故障矩阵与 014B 的 `direct-http`、`gateway-http`、`rate-limit-reject`。
+2. **Dubbo 泛化链路**：配置只保存服务接口、方法、参数类型与 JSON 参数数组，网关无需下游
+   接口 JAR；`DubboArgumentConverter` 做严格类型转换，`DubboCallExecutor` 在有界业务线程池
+   执行，`DubboReferenceCache`/`DubboReferenceLifecycle` 以固定单次超时缓存直连 Reference，
+   每次调用持租约，配置退役或实例移除在最后租约释放后关闭。代码见
+   [`DubboUpstreamInvoker`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/dubbo/DubboUpstreamInvoker.java)、
+   [`DubboReferenceLifecycle`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/dubbo/DubboReferenceLifecycle.java)；
+   测试见 `DubboGenericInvocationIntegrationTest`、`DubboReferenceCacheTest`、`DubboGovernanceTest`；
+   真实环境见 014A `http_dubbo.*` 与 014B `gateway-dubbo-echo`。
+3. **配置中心发布到网关应用**：中心把不可变版本、期望/确认状态、Outbox、审计与幂等记录
+   保存在 PostgreSQL；`PublicationWorker` 通过租约和 Nacos 原文 MD5 CAS 发布并回读确认；
+   网关仍直接读 Nacos，独立校验完整候选后原子替换快照，在途请求固定旧快照。代码见
+   [`GatewayConfigStore`](../gateway-core/src/main/java/com/pppp/argusgate/core/config/GatewayConfigStore.java)、
+   [`PublicationWorker`](../gateway-center/src/main/java/com/pppp/argusgate/center/publication/PublicationWorker.java)、
+   [`NacosRemoteConfigPort`](../gateway-center/src/main/java/com/pppp/argusgate/center/publication/nacos/NacosRemoteConfigPort.java)；
+   测试见 `GatewayConfigStoreTest`、`ConfigUpdateIntegrationTest`、中心版本/发布/审计测试；
+   真实环境见 014A `config_center.*` 与 014B `config-hot-update`。
+4. **灰度分桶与版本选择**：`GrayRoutingFilter` 在鉴权、限流后只决定一次归属；`GrayBucket`
+   使用带长度前缀的 SHA-256 稳定分桶，比例只移动阈值；`GrayRoutingFilter` 不选实例，
+   `UpstreamTargetResolver` 按协议与版本过滤，`ResilientUpstreamExecutor` 在原尝试预算内做
+   `BASELINE` 回退或 `FAIL`，基线不溢出候选。代码见
+   [`GrayRoutingFilter`](../gateway-core/src/main/java/com/pppp/argusgate/core/gray/GrayRoutingFilter.java)、
+   [`GrayBucket`](../gateway-core/src/main/java/com/pppp/argusgate/core/gray/GrayBucket.java)、
+   [`UpstreamTargetResolver`](../gateway-core/src/main/java/com/pppp/argusgate/core/invoker/UpstreamTargetResolver.java)；
+   测试见 `GrayBucketTest`、`GrayRoutingFilterTest`、`GrayRoutingResilienceTest`；真实环境见
+   014A `gray.*`。
+5. **LLM 配额、主备切换与 SSE**：`LlmExecutor` 为一次逻辑请求建立一次配额预扣、共同截止
+   时间和一次熔断准入；`RedisTokenQuota` 以 Lua 原子预扣/结算/释放/过期回收；首个完整
+   SSE 事件前的主部署失败可切换 fallback 一次，已输出或已有 usage 的错误不再生成；
+   `ResponseStream` 只允许一个终态，终态在锁外取消上游、结算并释放活动流；`StreamWriter`
+   按可写状态请求事件形成背压。代码见
+   [`LlmExecutor`](../gateway-core/src/main/java/com/pppp/argusgate/core/llm/LlmExecutor.java)、
+   [`RedisTokenQuota`](../gateway-core/src/main/java/com/pppp/argusgate/core/llm/quota/RedisTokenQuota.java)、
+   [`ProviderExchange`](../gateway-core/src/main/java/com/pppp/argusgate/core/llm/transport/ProviderExchange.java)、
+   [`StreamWriter`](../gateway-core/src/main/java/com/pppp/argusgate/core/handler/StreamWriter.java)；
+   测试见 `LlmGatewayIntegrationTest`、`LlmProtocolTest`、`LlmRedisQuotaTest`、`LlmTransportTest`、
+   `LlmStreamWriterTest` 与 `gateway-core/src/test/lua/token-quota-contract.lua`；真实环境见
+   014A `llm_nonstream.*`、`llm_sse.*` 与 014B `llm-nonstream`、`sse-concurrency`。
+
+### 状态所有者、并发边界与资源释放
+
+| 状态所有者 | 拥有的状态与并发协议 | 释放/失败边界 |
+|---|---|---|
+| `GatewayConfigStore` | 编译协调、版本分配、单进程有序发布、不可变快照原子读取、reconcile/publish/update 通知顺序 | 非法候选保留旧快照且不消耗版本号；不持有外部客户端或指标 gauge；在途请求固定旧快照 |
+| `ServiceDirectory` | 实例目录、订阅代次、锁内选择/被动健康、恢复探测与墓碑 | 重试排除已尝试实例；全部无实例返回 503 且不记熔断失败；删除/退休只影响新请求 |
+| `CircuitBreakerRegistry` | 按路由的三态状态机与滑动窗口 | 逻辑请求只记一次最终结果；无实例与取消不误记失败；半开许可有界 |
+| Redis 限流与 Token 配额 | 分布式令牌桶/每日配额在 Redis Lua 中原子执行；适配器有界在途请求 | 超时、取消、失败都释放许可；Fail-open/Fail-closed 明确；配额终态唯一并在失败时保守结算或依赖到期回收 |
+| `LlmExecutor` / `ResponseStream` | 每请求一次预扣、一次熔断准入、单一终态；事件批量预取有界 | 首个完整事件前可切换一次；已输出不拼接；取消上游并释放流、配额与在途登记 |
+| `PublicationWorker` / PostgreSQL | 期望/确认状态、Outbox、租约、审计、幂等与 Nacos CAS 发布 | 租约凭证防止旧执行者提交；漂移进入 CONFLICT 不强制覆盖；不承诺网关已应用 |
+| `gateway-sdk` | 端点扫描、批量注册、共享客户端、有序注销 | 失败组尽量清理并逆序回滚；注销为尽力保证；只注册实例不发布路由 |
+| 生命周期与资源 | `GatewayShutdownLifecycle`、`InFlightRequests`、Netty EventLoop、有界 Dubbo 线程池、ByteBuf 引用 | 停机先停止接收、readiness 降级、有界等待后取消；阻塞调用不占 EventLoop；入站请求自动释放，出站响应按引用计数写回 |
+
+### 证据边界
+
+- 本地自动化测试证明确定性的状态机、并发、取消、校验和单元边界，但不等同于真实组件
+  演练；真实组件证据仅来自 014A 的隔离 Compose 运行（2026-12-15，源码快照
+  `a603a77`，另含工作分支演练脚本）。
+- 014B 的同机 4 vCPU 共享主机结果只作相对基线，不能推导生产容量、SLA 或可复现构建性能。
+- 014A 发现的缺陷、失败项、未执行项及恢复结果以[故障演练](fault-drills.md)的 014A
+  章节为准；项目作者的口述理解验收尚未完成，验收清单见
+  [任务 014](../docs/tasks/014-benchmark-fault-drill-closeout.md#11-理解验收清单)，
+  不得以测试数量或文档阅读替代。
