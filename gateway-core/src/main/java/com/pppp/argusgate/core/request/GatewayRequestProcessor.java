@@ -8,6 +8,7 @@ import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import java.util.Objects;
 
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
@@ -20,6 +21,7 @@ import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitHeaders;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.core.stream.ResponseStream;
 import com.pppp.argusgate.core.stream.StreamResult;
 
@@ -88,17 +90,17 @@ public final class GatewayRequestProcessor {
         }
         try {
             CompletableFuture<GatewayResponse> output = executeTracked(context);
-            registration.attach(output);
+            registration.onCancel(() -> cancel(output, CancellationSource.SHUTDOWN));
             output.whenComplete((response, failure) -> {
                 if (response == null || response.stream() == null) {
                     registration.close();
                 } else {
                     ResponseStream stream = response.stream();
-                    registration.onCancel(() -> stream.finish(StreamResult.CANCELLED));
+                    registration.onCancel(() -> stream.finish(StreamResult.CANCELLED, CancellationSource.SHUTDOWN));
                     stream.completion().thenAccept(result -> {
                         synchronized (context) {
                             if (result == StreamResult.CANCELLED) {
-                                context.claimCancel();
+                                context.claimCancel(stream.cancellationSource());
                             } else {
                                 context.claimSettlement();
                             }
@@ -117,29 +119,7 @@ public final class GatewayRequestProcessor {
 
     private CompletableFuture<GatewayResponse> executeTracked(RequestContext context) {
         CompletableFuture<GatewayResponse> stage = chain.execute(context);
-        final class RequestFuture extends CompletableFuture<GatewayResponse> {
-            // Guarded by context. Cancellation after this point belongs to the stream, not the future.
-            private boolean streamHandoff;
-
-            @Override
-            public boolean cancel(boolean mayInterruptIfRunning) {
-                synchronized (context) {
-                    if (streamHandoff || isDone() || context.cancelled() || !context.claimCancel()) {
-                        return false;
-                    }
-                }
-                if (!stage.isDone()) {
-                    stage.cancel(mayInterruptIfRunning);
-                }
-                finishCancel();
-                return true;
-            }
-
-            boolean finishCancel() {
-                return super.cancel(false);
-            }
-        }
-        RequestFuture output = new RequestFuture();
+        TrackedRequest output = new TrackedRequest(context, stage);
         stage.whenComplete((response, failure) -> {
             boolean cancelOutcome;
             synchronized (context) {
@@ -156,7 +136,7 @@ public final class GatewayRequestProcessor {
             }
             if (cancelOutcome) {
                 if (response != null && response.stream() != null) {
-                    response.stream().finish(StreamResult.CANCELLED);
+                    response.stream().finish(StreamResult.CANCELLED, context.cancellationSource());
                 }
                 recordRequest(context, null, StreamResult.CANCELLED);
             } else if (!output.streamHandoff) {
@@ -171,6 +151,53 @@ public final class GatewayRequestProcessor {
             }
         });
         return output;
+    }
+
+    /** Cancels an in-flight request while preserving the first cancellation cause. */
+    public boolean cancel(CompletableFuture<GatewayResponse> output, CancellationSource source) {
+        Objects.requireNonNull(output, "output");
+        if (output instanceof TrackedRequest tracked) {
+            return tracked.cancelWithSource(source == null ? CancellationSource.UNSPECIFIED : source);
+        }
+        return output.cancel(true);
+    }
+
+    private final class TrackedRequest extends CompletableFuture<GatewayResponse> {
+        private final RequestContext context;
+        private final CompletableFuture<GatewayResponse> stage;
+        // Guarded by context. Cancellation after this point belongs to the stream, not the future.
+        private boolean streamHandoff;
+
+        TrackedRequest(RequestContext context, CompletableFuture<GatewayResponse> stage) {
+            this.context = context;
+            this.stage = stage;
+        }
+
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            return cancelWithSource(CancellationSource.UNSPECIFIED, mayInterruptIfRunning);
+        }
+
+        boolean cancelWithSource(CancellationSource source) {
+            return cancelWithSource(source, true);
+        }
+
+        private boolean cancelWithSource(CancellationSource source, boolean mayInterruptIfRunning) {
+            synchronized (context) {
+                if (streamHandoff || isDone() || context.cancelled() || !context.claimCancel(source)) {
+                    return false;
+                }
+            }
+            if (!stage.isDone()) {
+                stage.cancel(mayInterruptIfRunning);
+            }
+            finishCancel();
+            return true;
+        }
+
+        boolean finishCancel() {
+            return super.cancel(false);
+        }
     }
 
     private void recordRequest(RequestContext context, GatewayResponse response, StreamResult result) {
@@ -191,7 +218,7 @@ public final class GatewayRequestProcessor {
                 };
                 String outcome = switch (result) {
                     case COMPLETED -> "success";
-                    case CANCELLED -> "cancelled";
+                    case CANCELLED -> context.cancellationSource().outcome();
                     default -> "failure";
                 };
                 metrics.request(route, method, status, error, outcome, cohort, fallback, context.elapsedNanos());

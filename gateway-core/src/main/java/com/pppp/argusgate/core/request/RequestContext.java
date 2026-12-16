@@ -12,6 +12,7 @@ import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
 import com.pppp.argusgate.core.resilience.CircuitOutcome;
 import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.route.RouteMatch;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
 import com.pppp.argusgate.model.route.RateLimitDimension;
 import com.pppp.argusgate.model.route.UpstreamTarget;
@@ -43,6 +44,7 @@ public final class RequestContext {
     private Long rateLimitRemaining;
     private Map<String, String> rateLimitResponseHeaders;
     private volatile SettlementState settlementState = SettlementState.ACTIVE;
+    private volatile CancellationSource cancellationSource = CancellationSource.UNSPECIFIED;
     private volatile int upstreamAttempts;
     private volatile CircuitState circuitState = CircuitState.DISABLED;
     private volatile CircuitOutcome circuitOutcome = CircuitOutcome.NOT_APPLICABLE;
@@ -69,11 +71,26 @@ public final class RequestContext {
 
     /** Must be called while holding this context's monitor. */
     public boolean claimCancel() {
+        return claimCancel(CancellationSource.UNSPECIFIED);
+    }
+
+    /**
+     * Claims cancellation once. The first cancellation cause wins and is never overwritten by a
+     * later disconnect or shutdown callback. Must be called while holding this context's monitor.
+     */
+    public boolean claimCancel(CancellationSource source) {
         if (settlementState == SettlementState.SETTLED) {
             return false;
         }
-        settlementState = SettlementState.CANCELLED;
+        if (settlementState == SettlementState.ACTIVE) {
+            settlementState = SettlementState.CANCELLED;
+            cancellationSource = source == null ? CancellationSource.UNSPECIFIED : source;
+        }
         return true;
+    }
+
+    public CancellationSource cancellationSource() {
+        return cancellationSource;
     }
 
     /** Must be called while holding this context's monitor. */

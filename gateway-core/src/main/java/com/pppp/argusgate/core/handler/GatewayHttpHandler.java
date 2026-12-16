@@ -8,13 +8,16 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 
 import com.pppp.argusgate.core.error.GatewayErrorCode;
+import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.core.stream.StreamResult;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelFutureListener;
@@ -117,15 +120,24 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             ctx.channel().config().setAutoRead(true);
         }
         active.whenComplete((response, failure) -> {
+            boolean cancelled = failure != null
+                    && GatewayErrors.unwrap(failure) instanceof CancellationException;
             if (!ctx.channel().isActive()) {
-                cancelStream(response);
+                cancelStream(response, CancellationSource.CLIENT_DISCONNECTED);
                 return;
             }
             try {
                 ctx.executor().execute(() -> {
                     active = null;
+                    if (cancelled) {
+                        closing = true;
+                        pending.clear();
+                        cancelStream(response, CancellationSource.UNSPECIFIED);
+                        ctx.close();
+                        return;
+                    }
                     if (!ctx.channel().isActive()) {
-                        cancelStream(response);
+                        cancelStream(response, CancellationSource.CLIENT_DISCONNECTED);
                         return;
                     }
                     GatewayResponse result = failure == null ? response
@@ -133,14 +145,14 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
                     write(ctx, next, result);
                 });
             } catch (RejectedExecutionException ignored) {
-                cancelStream(response);
+                cancelStream(response, CancellationSource.SHUTDOWN);
             }
         });
     }
 
-    private static void cancelStream(GatewayResponse response) {
+    private static void cancelStream(GatewayResponse response, CancellationSource source) {
         if (response != null && response.stream() != null) {
-            response.stream().finish(StreamResult.CANCELLED);
+            response.stream().finish(StreamResult.CANCELLED, source);
         }
     }
 
@@ -212,7 +224,7 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             writer.cancel();
         }
         if (active != null) {
-            active.cancel(true);
+            service.cancel(active, CancellationSource.CLIENT_DISCONNECTED);
             active = null;
         }
         super.channelInactive(ctx);

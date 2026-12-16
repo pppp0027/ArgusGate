@@ -9,13 +9,19 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.config.GatewayProperties;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
@@ -32,11 +38,14 @@ import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
+import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.Route;
+import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.actuate.health.Status;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,6 +54,16 @@ class GracefulShutdownIntegrationTest {
 
     private final InFlightRequests inFlight = new InFlightRequests();
     private final GatewayLifecycleState lifecycle = new GatewayLifecycleState();
+    private final List<MetricRequest> requests = new CopyOnWriteArrayList<>();
+    private final GatewayMetrics metrics = new GatewayMetrics() {
+        @Override
+        public void request(String route, String method, String status, String errorCode,
+                            String outcome, String cohort, boolean fallback, long durationNanos) {
+            requests.add(new MetricRequest(status, errorCode, outcome));
+        }
+    };
+    private final Logger accessLog = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+    private final ListAppender<ILoggingEvent> logEvents = new ListAppender<>();
     private NettyHttpServer server;
 
     @AfterEach
@@ -52,6 +71,8 @@ class GracefulShutdownIntegrationTest {
         if (server != null) {
             server.stop();
         }
+        accessLog.detachAppender(logEvents);
+        logEvents.stop();
     }
 
     @Test
@@ -99,7 +120,7 @@ class GracefulShutdownIntegrationTest {
         });
         HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         CompletableFuture<HttpResponse<Void>> response = client.sendAsync(
-                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/stuck")).GET().build(),
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/slow")).GET().build(),
                 HttpResponse.BodyHandlers.discarding());
         assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
 
@@ -114,10 +135,16 @@ class GracefulShutdownIntegrationTest {
         assertThat(pending).isCancelled();
         assertThat(lifecycle.phase()).isEqualTo(GatewayLifecycleState.Phase.STOPPED);
         assertThat(inFlight.size()).isZero();
-        response.cancel(true);
+        Awaitility.await().atMost(Duration.ofSeconds(3)).until(response::isDone);
+        assertThat(response).isCompletedExceptionally();
+        assertThat(requests).containsExactly(new MetricRequest("-", "CANCELLED", "shutdown_cancelled"));
+        assertThat(logEvents.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
+                .contains("status=499", "errorCode=-", "outcome=shutdown_cancelled"));
     }
 
     private void start(GatewayFilter slowFilter) {
+        logEvents.start();
+        accessLog.addAppender(logEvents);
         GatewayProperties properties = new GatewayProperties();
         properties.getServer().setPort(0);
         properties.getLifecycle().setShutdownTimeout(Duration.ofSeconds(1));
@@ -140,8 +167,9 @@ class GracefulShutdownIntegrationTest {
                 new UpstreamTargetResolver(directory), directory, circuits, noRetries,
                 Duration.ofSeconds(1), Clock.systemUTC(), System::nanoTime, new BackoffCalculator(() -> 0.5),
                 GatewayMetrics.NOOP);
-        GatewayRequestProcessor processor = new GatewayRequestProcessor(store, List.of(slowFilter), executor,
-                new GatewayErrors(new ObjectMapper()), inFlight, GatewayMetrics.NOOP);
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(store,
+                List.of(new AccessLogFilter(), new RouteFilter(), slowFilter), executor,
+                new GatewayErrors(new ObjectMapper()), inFlight, metrics);
         server = new NettyHttpServer(properties, processor, inFlight, lifecycle);
         server.start();
     }
@@ -162,6 +190,8 @@ class GracefulShutdownIntegrationTest {
         }
         throw new AssertionError("lifecycle did not reach " + phase);
     }
+
+    private record MetricRequest(String status, String errorCode, String outcome) { }
 
     private GatewayConfigStore store() {
         Route route = new Route("slow", "/slow", Set.of("GET"), URI.create("http://localhost"), 0, AuthPolicy.NONE);

@@ -474,7 +474,10 @@ class LlmGatewayIntegrationTest {
             case "aborted" -> unblock.countDown();
             default -> { }
         }
-        assertThat(log()).contains("status=200", "streamResult=" + (mode.equals("shutdown") ? "cancelled" : mode));
+        String expectedOutcome = mode.equals("shutdown") ? "shutdown_cancelled"
+                : mode.equals("cancelled") ? "client_disconnected" : "failure";
+        assertThat(log()).contains("status=200", "outcome=" + expectedOutcome,
+                "streamResult=" + (mode.equals("shutdown") ? "cancelled" : mode));
         body.close();
         assertThat(quota.settled).hasValue(quota.reserved);
         assertThat(quota.settlements).hasValue(1);

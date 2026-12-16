@@ -254,7 +254,7 @@ public final class LlmExecutor {
             if (!output.complete(GatewayResponse.streaming(Map.of(
                     "Content-Type", List.of("text/event-stream"), "Cache-Control", List.of("no-cache"),
                     "X-Accel-Buffering", List.of("no"), "X-ArgusGate-Deployment", role(primary)), stream))) {
-                stream.finish(StreamResult.CANCELLED);
+                stream.finish(StreamResult.CANCELLED, context.cancellationSource());
             }
         }
 
@@ -276,7 +276,8 @@ public final class LlmExecutor {
                 }
             }
             if (active != null && terminal == null) {
-                active.finish(error == null ? StreamResult.CANCELLED : StreamResult.MAX_DURATION);
+                active.finish(error == null ? StreamResult.CANCELLED : StreamResult.MAX_DURATION,
+                        context.cancellationSource());
                 return;
             }
             boolean cancelled = terminal == StreamResult.CANCELLED || (terminal == null && response == null && error == null);

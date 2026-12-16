@@ -31,6 +31,7 @@ import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
 import com.pppp.argusgate.core.invoker.ResilientUpstreamExecutor;
 import com.pppp.argusgate.core.invoker.UpstreamTargetResolver;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.observability.micrometer.MicrometerGatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitDecision;
 import com.pppp.argusgate.core.ratelimit.RateLimitFailureMode;
@@ -45,6 +46,7 @@ import com.pppp.argusgate.core.resilience.BackoffCalculator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import com.pppp.argusgate.core.resilience.DelayScheduler;
 import com.pppp.argusgate.core.route.RouteFilter;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
 import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
@@ -224,6 +226,32 @@ class RequestMetricsIntegrationTest {
         }
     }
 
+    @Test
+    void shutdownAndClientDisconnectHaveDistinctOutcomesFromGenericCancellation() throws Exception {
+        try (Fixture fixture = new Fixture(route(), Duration.ofSeconds(2))) {
+            fixture.exchanges.add(new CompletableFuture<>());
+            CompletableFuture<GatewayResponse> result = fixture.processor.process(request(TEST_KEY));
+            assertThat(fixture.processor.cancel(result, CancellationSource.CLIENT_DISCONNECTED)).isTrue();
+
+            Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                    assertThat(counter(fixture, "argusgate.http.requests", "route", "demo", "method", "GET",
+                            "status", "-", "error_code", "CANCELLED", "outcome", "client_disconnected"))
+                            .isEqualTo(1.0));
+        }
+        try (Fixture fixture = new Fixture(route(), Duration.ofSeconds(2))) {
+            fixture.exchanges.add(new CompletableFuture<>());
+            CompletableFuture<GatewayResponse> result = fixture.processor.process(request(TEST_KEY));
+            fixture.inFlight.beginShutdown();
+            fixture.inFlight.cancelAll();
+
+            Awaitility.await().atMost(Duration.ofSeconds(2)).untilAsserted(() ->
+                    assertThat(counter(fixture, "argusgate.http.requests", "route", "demo", "method", "GET",
+                            "status", "-", "error_code", "CANCELLED", "outcome", "shutdown_cancelled"))
+                            .isEqualTo(1.0));
+            assertThat(result).isCancelled();
+        }
+    }
+
     private static void assertRequest(Fixture fixture, String status, String errorCode, String outcome) {
         assertThat(counter(fixture, "argusgate.http.requests", "status", status,
                 "error_code", errorCode, "outcome", outcome)).isEqualTo(1.0);
@@ -277,6 +305,7 @@ class RequestMetricsIntegrationTest {
         final SimpleMeterRegistry registry = new SimpleMeterRegistry();
         final Deque<CompletableFuture<HttpResponse<byte[]>>> exchanges = new ArrayDeque<>();
         final GatewayRequestProcessor processor;
+        final InFlightRequests inFlight = new InFlightRequests();
         final ServiceDirectory directory = new ServiceDirectory();
         boolean allow = true;
         boolean rateLimitFailure;
@@ -321,8 +350,7 @@ class RequestMetricsIntegrationTest {
                                 return CompletableFuture.completedFuture(new RateLimitDecision(
                                         allow, allow ? 2 : 0, allow ? 0 : 1000, 1234));
                             }, true, RateLimitFailureMode.FAIL_OPEN, metrics), new GrayRoutingFilter(metrics)),
-                    executor, new GatewayErrors(MAPPER), new com.pppp.argusgate.core.lifecycle.InFlightRequests(),
-                    metrics);
+                    executor, new GatewayErrors(MAPPER), inFlight, metrics);
         }
 
         @Override
