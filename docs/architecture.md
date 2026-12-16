@@ -453,7 +453,7 @@ SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不�
 - Nacos 读取失败是基础设施错误，不判定漂移；确定的外部语义漂移、非法内容或确认后删除进入 `CONFLICT`，不自动覆盖；
 - 达到尝试上限仍无法确认写入结果时，任务进入 `FAILED` 并保留 `recovery_required`、写入意图与执行位置；管理接口显示阻塞原因，显式重新发布只触发有界只读恢复；
 - 回滚创建新版本并走同一条发布流水线，同样受漂移保护；接管后不提供重新导入或强制覆盖接口，人工恢复已确认基线后再发布或回滚；
-- 管理 API 的数据库与事务基础设施异常（连接/访问失败、事务开启/提交失败或超时）由 `ApiExceptionHandler` 集中映射为 503 `INFRASTRUCTURE_UNAVAILABLE` 安全响应；读路径同样按基础设施不可用返回 503。校验、修订冲突、鉴权与安全业务错误保持原状态，写路径仍由既有事务与幂等边界保证失败无半写入、恢复后不重复发布。
+- 管理 API 的数据库与事务基础设施异常由 `ApiExceptionHandler` 集中映射为 503 `INFRASTRUCTURE_UNAVAILABLE` 安全响应：仅限资源不可用类 `DataAccessResourceFailureException`（含资源故障子类）、事务创建失败 `CannotCreateTransactionException`、事务超时 `TransactionTimedOutException`，以及原因或应用异常确认为上述基础设施异常的 `TransactionSystemException`；无法确认原因的 `TransactionSystemException` 保留 500 并记录异常类名。完整性冲突、数据校验与 SQL/映射类 `DataAccessException` 不映射 503，按既有冲突口径或 500 `INTERNAL_ERROR` 返回并继续脱敏；读路径同样遵循该口径。校验、修订冲突、鉴权与安全业务错误保持原状态，写路径仍由既有事务与幂等边界保证失败无半写入、恢复后不重复发布。
 
 ### 模块内部边界
 

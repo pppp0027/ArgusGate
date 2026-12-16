@@ -23,6 +23,8 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.TypeMismatchDataAccessException;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -32,6 +34,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -716,6 +720,40 @@ class CenterApiIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("CONFIG_VALIDATION_FAILED"));
         assertThat(versions.count()).isZero();
+    }
+
+    @Test
+    void integrityViolationDuringWriteReturnsInternalErrorWithoutPartialState() throws Exception {
+        doThrow(new DataIntegrityViolationException(
+                "password=FAKE_CONSTRAINT_PASSWORD jdbc:postgresql://private-host/private-db duplicate key"))
+                .when(audits).append(any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+        String response = command("/config-versions", createBody("draft", VALID_CONFIG), "integrity-key")
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(response).doesNotContain("FAKE_CONSTRAINT_PASSWORD", "jdbc:", "private-host", "duplicate key",
+                "DataIntegrityViolationException");
+        assertThat(versions.count()).isZero();
+        assertThat(rowCount("idempotency_record")).isZero();
+        assertThat(rowCount("audit_event")).isZero();
+        assertThat(rowCount("publish_outbox")).isZero();
+    }
+
+    @Test
+    void sqlMappingFailureDuringReadReturnsInternalErrorWithoutInternalDetails() throws Exception {
+        doThrow(new TypeMismatchDataAccessException(
+                "password=FAKE_SQL_PASSWORD jdbc:postgresql://private-host/private-db SQL SELECT"))
+                .when(audits).page(anyLong(), anyInt());
+
+        String response = mvc.perform(get("/api/v1/audit-events").header("Authorization", TOKEN))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(response).doesNotContain("FAKE_SQL_PASSWORD", "jdbc:", "private-host", "SQL SELECT",
+                "TypeMismatchDataAccessException");
     }
 
     @Test

@@ -15,7 +15,6 @@ import com.pppp.argusgate.center.audit.AuditEvent;
 import com.pppp.argusgate.center.audit.AuditService;
 import com.pppp.argusgate.center.config.CenterProperties;
 import com.pppp.argusgate.model.config.GatewayConfigDocument;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -79,19 +78,12 @@ public class VersionService {
             audit.recordRejected(properties.getActor(), AuditEvent.CREATE_DRAFT, null, null,
                     requestId, exception.code());
             throw exception;
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
         }
     }
 
     public StoredResponse validateVersion(UUID versionId, String requestId) {
-        ConfigVersion version;
-        try {
-            version = versions.findById(versionId)
-                    .orElseThrow(() -> ApiException.notFound("VERSION_NOT_FOUND"));
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        ConfigVersion version = versions.findById(versionId)
+                .orElseThrow(() -> ApiException.notFound("VERSION_NOT_FOUND"));
         try {
             validation.validate(version.content());
         } catch (ApiException exception) {
@@ -106,35 +98,19 @@ public class VersionService {
     }
 
     public List<ConfigVersionSummary> page(int page, int size) {
-        try {
-            return versions.page(RequestRules.offset(page, size), size);
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        return versions.page(RequestRules.offset(page, size), size);
     }
 
     public long count() {
-        try {
-            return versions.count();
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        return versions.count();
     }
 
     public ConfigVersionSummary summary(UUID versionId) {
-        try {
-            return versions.findSummary(versionId).orElseThrow(() -> ApiException.notFound("VERSION_NOT_FOUND"));
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        return versions.findSummary(versionId).orElseThrow(() -> ApiException.notFound("VERSION_NOT_FOUND"));
     }
 
     public ConfigVersion requireVersion(UUID versionId) {
-        try {
-            return versions.findById(versionId).orElseThrow(() -> ApiException.notFound("VERSION_NOT_FOUND"));
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        return versions.findById(versionId).orElseThrow(() -> ApiException.notFound("VERSION_NOT_FOUND"));
     }
 
     public ConfigVersion newVersion(GatewayConfigDocument document, UUID sourceVersionId, String reason) {

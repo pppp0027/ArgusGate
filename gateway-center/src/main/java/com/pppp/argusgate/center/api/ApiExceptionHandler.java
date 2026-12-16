@@ -1,11 +1,16 @@
 package com.pppp.argusgate.center.api;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.dao.DataAccessException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionSystemException;
@@ -58,10 +63,49 @@ public class ApiExceptionHandler {
     @ExceptionHandler({DataAccessException.class, CannotCreateTransactionException.class,
             TransactionSystemException.class, TransactionTimedOutException.class})
     public ResponseEntity<ApiError> infrastructure(Exception exception, HttpServletRequest request) {
+        if (!isInfrastructureFailure(exception)) {
+            return unexpected(exception, request);
+        }
         LOG.warn("Management request infrastructure unavailable: {}", exception.getClass().getSimpleName());
         ApiException safe = ApiException.infrastructure();
         return ResponseEntity.status(safe.status()).body(new ApiError(safe.code(), safe.getMessage(),
                 RequestContext.requestId(request), null));
+    }
+
+    private static boolean isInfrastructureFailure(Throwable failure) {
+        if (failure instanceof TransactionSystemException) {
+            return hasInfrastructureCause(failure, 0,
+                    Collections.newSetFromMap(new IdentityHashMap<>()));
+        }
+        return isInfrastructureType(failure);
+    }
+
+    private static boolean hasInfrastructureCause(Throwable failure, int depth, Set<Throwable> seen) {
+        if (failure == null || depth > 16 || !seen.add(failure)) {
+            return false;
+        }
+        if (isInfrastructureType(failure)) {
+            return true;
+        }
+        if (failure instanceof TransactionSystemException transaction
+                && hasInfrastructureCause(transaction.getApplicationException(), depth + 1, seen)) {
+            return true;
+        }
+        if (hasInfrastructureCause(failure.getCause(), depth + 1, seen)) {
+            return true;
+        }
+        for (Throwable suppressed : failure.getSuppressed()) {
+            if (hasInfrastructureCause(suppressed, depth + 1, seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isInfrastructureType(Throwable failure) {
+        return failure instanceof DataAccessResourceFailureException
+                || failure instanceof CannotCreateTransactionException
+                || failure instanceof TransactionTimedOutException;
     }
 
     @ExceptionHandler(Exception.class)

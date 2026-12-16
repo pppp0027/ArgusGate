@@ -6,7 +6,6 @@ import java.util.UUID;
 
 import com.pppp.argusgate.center.api.ApiException;
 import com.pppp.argusgate.center.api.RequestRules;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,18 +49,10 @@ public class AuditService {
     }
 
     public List<AuditEvent> page(int page, int size) {
-        try {
-            return repository.page(RequestRules.offset(page, size), size);
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        return repository.page(RequestRules.offset(page, size), size);
     }
 
     public long count() {
-        try {
-            return repository.count();
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
-        }
+        return repository.count();
     }
 }

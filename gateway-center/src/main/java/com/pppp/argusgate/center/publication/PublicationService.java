@@ -20,7 +20,6 @@ import com.pppp.argusgate.center.version.ConfigVersionSummary;
 import com.pppp.argusgate.center.version.ConfigurationValidationService;
 import com.pppp.argusgate.center.version.VersionService;
 import com.pppp.argusgate.model.config.GatewayConfigDocument;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -92,8 +91,6 @@ public class PublicationService {
             audit.recordRejected(properties.getActor(), AuditEvent.PUBLISH_REQUESTED, versionId, null,
                     requestId, exception.code());
             throw exception;
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
         }
     }
 
@@ -137,8 +134,6 @@ public class PublicationService {
             audit.recordRejected(properties.getActor(), AuditEvent.ROLLBACK_REQUESTED, targetVersionId, null,
                     requestId, exception.code());
             throw exception;
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
         }
     }
 
@@ -153,8 +148,6 @@ public class PublicationService {
             audit.recordRejected(properties.getActor(), AuditEvent.IMPORT_CURRENT, null, null,
                     requestId, exception.code());
             throw exception;
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
         }
         if (replay != null) {
             return replay;
@@ -211,8 +204,6 @@ public class PublicationService {
             audit.recordRejected(properties.getActor(), AuditEvent.IMPORT_CURRENT, null, null,
                     requestId, exception.code());
             throw exception;
-        } catch (DataAccessException exception) {
-            throw ApiException.infrastructure();
         }
     }
 

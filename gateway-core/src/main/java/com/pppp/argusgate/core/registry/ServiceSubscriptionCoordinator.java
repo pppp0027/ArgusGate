@@ -232,7 +232,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
                 subscription.event = null;
                 if (event != null && current(subscription) && event.generation() == subscription.generation
                         && event.sequence() == subscription.sequence) {
-                    publish(subscription, event.instances(), true);
+                    publish(subscription, event.instances());
                 }
             }
         }
@@ -400,8 +400,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
 
     private void applyFetched(Subscription subscription, List<UpstreamInstance> instances) {
         if (subscription.recoveryPending && instances.isEmpty()) {
-            if (!directory.instances(subscription.service).isEmpty()
-                    && subscription.emptyConfirmations < EMPTY_CONFIRMATIONS) {
+            if (subscription.emptyConfirmations < EMPTY_CONFIRMATIONS) {
                 subscription.emptyConfirmations++;
                 subscription.attempted = true;
                 if (subscription.emptyConfirmations == 1) {
@@ -411,29 +410,19 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
                 scheduleReconcileIfNeededLocked();
                 return;
             }
-            publish(subscription, instances, false, true);
-            return;
+            // Confirmed empty is a completed sync: publish the empty directory and clear recovery.
         }
-        publish(subscription, instances, false);
+        publish(subscription, instances);
     }
 
-    private void publish(Subscription subscription, List<UpstreamInstance> instances, boolean authoritativeEvent) {
-        publish(subscription, instances, authoritativeEvent, false);
-    }
-
-    private void publish(Subscription subscription, List<UpstreamInstance> instances,
-                         boolean authoritativeEvent, boolean keepRecoveryPending) {
+    private void publish(Subscription subscription, List<UpstreamInstance> instances) {
         boolean hadFailure = subscription.failure != null;
         boolean wasRecoveryPending = subscription.recoveryPending;
-        if (!keepRecoveryPending) {
-            if (authoritativeEvent || !instances.isEmpty() || !wasRecoveryPending) {
-                subscription.recoveryPending = false;
-                subscription.emptyConfirmations = 0;
-            }
-        }
+        subscription.recoveryPending = false;
+        subscription.emptyConfirmations = 0;
         directory.replace(subscription.service, instances);
         lastSuccessfulSync = clock.instant();
-        boolean recovered = !keepRecoveryPending && (hadFailure || wasRecoveryPending);
+        boolean recovered = hadFailure || wasRecoveryPending;
         subscription.attempted = true;
         if (recovered) {
             LOG.info("discovery sync=recovered service={} instances={} lastSuccessfulSync={}",
