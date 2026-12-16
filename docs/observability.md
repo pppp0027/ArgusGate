@@ -90,7 +90,7 @@
 - 服务名缺失或为空白时使用 `service="unknown"`（正常配置不会出现；不要复用路由的 `unmatched` 语义）；
 - HTTP method 只保留 `GET`、`HEAD`、`POST`、`PUT`、`DELETE`、`PATCH`、`OPTIONS`、`CONNECT`、`TRACE`，其他归一为 `OTHER`；
 - 路由 ID 和服务名只保留字母、数字、点、下划线、连字符，其余替换为 `_`，最长 128 字符；
-- `status` 是三位状态码字符串；取消使用 `outcome="cancelled"`、`status="-"`，不伪造 HTTP 状态码；
+- `status` 是三位状态码字符串；取消使用 `status="-"`，`outcome` 区分 `shutdown_cancelled`、`client_disconnected` 与 `cancelled`，不伪造 HTTP 状态码；
 - 路由或服务删除后，对应 gauge 被移除；counter 历史序列保留到进程重启。
 
 ### 3.2 指标清单
@@ -124,7 +124,7 @@ Prometheus 输出还包含 Micrometer / Actuator 提供的 JVM、进程、GC 和
 
 请求结果：
 
-- `outcome`：`success`（最终状态码 `< 400`）、`failure`（`>= 400`）、`cancelled`；
+- `outcome`：`success`（最终状态码 `< 400`）、`failure`（`>= 400`）、`shutdown_cancelled`（停机超时取消）、`client_disconnected`（客户端断开或写出失败）、`cancelled`（其他无法归类的取消）；
 - `error_code`：网关错误码；下游自身错误为 `none`；取消为 `CANCELLED`。
 
 单次上游尝试：
@@ -210,6 +210,7 @@ access traceId={} configVersion={} method={} path={} routeId={} upstreamService=
 upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={}
 durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={}
 rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={}
+outcome={}
 ```
 
 | 字段 | 类型 / 取值 | 缺失值 | 说明 |
@@ -237,12 +238,13 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 | `grayCohort` | `none`、`baseline`、`candidate` | `none` | 非灰度路由为 `none`；回退请求仍保留原始 `candidate` 归属 |
 | `grayVersion` | 版本字符串 | `-` | 最后一次实际派发的版本。未派发或非灰度路由为 `-` |
 | `grayFallback` | `true` / `false` | `false` | 候选不可用且已实际向基线派发时为 `true` |
+| `outcome` | `success`、`failure`、`cancelled`、`shutdown_cancelled`、`client_disconnected` | - | 请求最终结果口径；取消来源首次确定后不再被后续断开或停机回调覆盖。`shutdown_cancelled` 与 `client_disconnected` 不得再混入通用 `cancelled` |
 
 `traceId`、`method`、`path`、`routeId`、`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner`、`grayVersion` 在输出前把空白和控制字符替换为 `_`，最长 512 字符，保证单行可解析。日志不记录查询参数、请求头值、请求体、响应体、API Key 明文、Authorization、完整哈希、Redis Key、完整上游 URL、分流键值或分桶结果。灰度为 `API_KEY_ID`/`OWNER` 时，`apiKeyId`、`owner` 沿用既有认证成功后的日志字段，不新增原始 Key、完整哈希或请求头值。
 
 控制台日志在输出前对 `accessToken`、`refreshToken`、独立字段 `token`、`password`、`secret`/`secretKey`、`clientSecret`、API Key 字段值和 `Bearer` 凭据做 `<redacted>` 替换，覆盖日志消息和异常文本。字段名边界避免把 `Client-RequestToken` 等关联标识误判为凭据。该规则定义在两个可部署模块的 `logging.pattern.console` 中，`LogRedactionTest` 读取真实配置验证；替换只作用于字段值，不改变访问日志字段顺序。
 
-普通请求取消时，访问日志使用 `status=499`，指标使用 `outcome="cancelled"`、`status="-"`。已提交的 SSE 取消时保留 `status=200`，通过 `streamResult` 和 `outcome` 识别。
+普通请求取消时，访问日志使用 `status=499`，指标使用 `status="-"`；两者 `outcome` 都按首次取消来源记录：停机超时取消为 `shutdown_cancelled`，客户端主动断开或写出失败为 `client_disconnected`，其他无法归类的取消为 `cancelled`。关闭超时或客户端断开导致取消时，客户端观察连接直接关闭而不是 HTTP 500/499 响应；已提交的 SSE 取消保留 `status=200`，通过 `streamResult=cancelled` 与 `outcome` 识别，未提交的流日志 `status=-`。LLM 指标和 `streamResult` 保持既有 `cancelled` 枚举，不因区分取消来源而新增取值。新增 `outcome` 字段与指标标签值属于兼容扩展：沿用 `status=499` 或 `outcome="cancelled"` 的旧查询仍可匹配历史取消，但如需区分两类取消应更新为精确值或包含新值。
 
 关停期间被拒绝的新请求不会进入过滤器链、执行器或客户端，但仍输出一行访问日志并计入请求指标：`status=503`、`errorCode=SERVICE_UNAVAILABLE`、`routeId=-`，`upstreamService`、`upstreamInstance`、`apiKeyId`、`owner` 等均为 `-`。
 
@@ -310,11 +312,11 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 1. liveness/readiness 转为非 `UP`；
 2. 进入 `STOPPING`，拒绝新逻辑请求，停止接受新连接；
 3. 在 `argusgate.lifecycle.shutdown-timeout`（默认 `10s`，范围 `1s`～`60s`）内等待在途请求；
-4. 超时后取消剩余 Future，并再等待最多 1 秒；
+4. 超时后取消剩余 Future，并再等待最多 1 秒；尚未写出响应的请求直接关闭连接、不写 HTTP 响应，已开始写出的响应或已提交 SSE 事件同样直接关闭，不拼接完整响应；
 5. 关闭启用的 Dubbo 任务、Reference 清理订阅与缓存、业务线程池；
 6. 关闭 Nacos、Redis，最后释放连接与 Netty EventLoop；延迟调度器随 Bean 销毁关闭。
 
-关闭期间新请求不会进入已关闭的执行器或重建客户端。实际关闭耗时受超时上界与有限资源关闭步骤约束，不无限等待。
+关闭期间新请求不会进入已关闭的执行器或重建客户端。实际关闭耗时受超时上界与有限资源关闭步骤约束，不无限等待。停机超时取消的请求指标和访问日志 `outcome=shutdown_cancelled`，客户端断开或写出失败的取消为 `outcome=client_disconnected`；两类来源首次写入后不被后续回调覆盖，流和配额仍只结算一次。
 
 ## 7. 常见故障定位
 
@@ -324,7 +326,8 @@ rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFal
 | 灰度流量异常 | `argusgate_gray_decisions_total`、`argusgate_gray_outcomes_total`、请求/尝试指标的 `cohort` 与 `fallback`、访问日志 `grayCohort` / `grayVersion` / `grayFallback` | 先看分桶原因是否大量 `key_missing`/`identity_missing`；`fallback=true` 表示候选不可用，检查候选版本的实例元数据和健康状态 |
 | 限流 429 | `argusgate_rate_limit_decisions_total{outcome="rejected"}`、访问日志 `rateLimitDimension` / `rateLimitRemaining` | 确认维度是否符合预期；`degraded` 是 Redis 故障，不是超限 |
 | 熔断 503 | `argusgate_circuit_state{state="open"}`、`argusgate_circuit_transitions_total`、`argusgate_circuit_rejections_total`、访问日志 `circuitState` / `circuitOutcome` | 先看打开原因和是否已到半开探测时间；拒绝不代表重试过 |
-| Nacos 断连 | `argusgate_dependency_state{dependency=~"nacos_.*"}`、`argusgate_dependency_events_total`、readiness 组件详情 `lastSuccess` | readiness 仍可能为 `UP`；使用旧配置和旧实例目录，`configVersion` 不再前进 |
+| Nacos 断连 | `argusgate_dependency_state{dependency=~"nacos_.*"}`、`argusgate_dependency_events_total`、readiness 组件详情 `lastSuccess`、发现恢复日志 `discovery sync=recovered` | 断连时 readiness 可能仍为 `UP`；使用旧配置和旧实例目录，`configVersion` 不再前进。恢复后连接为 true 但发现通道失败或待确认时依赖保持 `degraded`，由事件或降级兜底对账确认实例后恢复 `up`；单次对账受 Nacos 命名请求 3 秒超时约束 |
+| 请求取消 | `argusgate_http_requests_total{outcome=~"shutdown_cancelled\|client_disconnected\|cancelled"}`、访问日志 `status` / `outcome` / `streamResult` | 停机超时与客户端断开分别使用 `shutdown_cancelled`、`client_disconnected`；日志 `status=499` 只是取消标记，客户端不会收到 499/500 响应 |
 | Redis 降级 | `argusgate_dependency_state{dependency="redis"}`、`argusgate_dependency_events_total`、访问日志 `rateLimitOutcome=degraded` | `FAIL_OPEN` 放行未受限路由；`FAIL_CLOSED` 使带限流路由返回 503 |
 | 配置未生效 | `/actuator/configsnapshot` 的 `configVersion`、`sourceRevision`、`loadedAt`，`argusgate_config_updates_total`，`argusgate_config_last_success_timestamp_seconds` | 比较进程快照与 Nacos 内容；失败更新不消耗版本号，非法候选保留旧快照 |
 | 关闭异常 | `/actuator/health/liveness`、`readiness` 与关闭日志 | readiness 应先在关闭时转非 `UP`；超时后由强制取消释放剩余请求 |
@@ -348,7 +351,7 @@ counter 历史在进程重启后清零；gauge 在路由/服务删除后被清�
 | `argusgate_llm_failover_total` | `reason=connect/before_body/first_byte_timeout/http_状态码`，仅实际切换时计数 |
 | `argusgate_llm_accounting_total` | `result=usage_missing/conservative/inconsistent/overflow`，带 `deployment`、`stream`。同请求可有多项异常 |
 
-所有流只在终态记一次访问日志。追加 `llmModel`、`llmDeployment`、`llmStream`、`promptTokens`、`completionTokens`、`totalTokens`、`costMicrounits`、`quotaResult`、`failover`、`streamResult`。`streamResult` 取 `none`、`completed`、`aborted`、`cancelled`、`idle_timeout`、`max_duration`。没有 `[DONE]` 的上游结束记为 `aborted`，网关 HTTP 指标使用 `STREAM_ABORTED`。不要单靠 200 判断流成功。
+所有流只在终态记一次访问日志。追加 `llmModel`、`llmDeployment`、`llmStream`、`promptTokens`、`completionTokens`、`totalTokens`、`costMicrounits`、`quotaResult`、`failover`、`streamResult`。`streamResult` 取 `none`、`completed`、`aborted`、`cancelled`、`idle_timeout`、`max_duration`。没有 `[DONE]` 的上游结束记为 `aborted`，网关 HTTP 指标使用 `STREAM_ABORTED`。不要单靠 200 判断流成功。流取消时 `streamResult` 保持 `cancelled`，访问日志 `outcome` 与请求指标区分 `shutdown_cancelled` 和 `client_disconnected`；已提交部分事件被取消时只直接关闭连接，配额只按唯一流终态结算一次。
 
 `upstreamService` 为最终 provider ID，`providerStatus` 只记录状态类别。未知用量和成本显示 `-`。`usage_unknown=true` 也可能表示主部署是否计费未知而备用已成功，需结合 `failover` 和实际用量排查。`usageMismatch` 表示总数不一致，`costOverflow` 表示整数计量饱和。日志不含提示词、工具参数、输出、凭据或预扣 ID。既有可信身份只出现在访问日志，不作为指标标签。
 
@@ -361,3 +364,11 @@ counter 历史在进程重启后清零；gauge 在路由/服务删除后被清�
 - **配置与指标：** 014A 观察到 `argusgate_service_instances` 在演示实例停止后 2→1、恢复后回到 2；人工漂移使中心进入 `CONFLICT` 且确认版本不变；发布/回滚后网关 `configVersion` 与 `sourceRevision` 前进并写入访问日志与快照。Prometheus 抓取 target 为 `up`。**已知偏差：** Nacos 重启后 `nacos_discovery` 依赖恢复但 `argusgate_service_instances{state="available"}` 保持 0，需重启网关才恢复，故障演练已记录复现与影响。
 - **限流与 LLM 指标：** 014A 中 `argusgate_rate_limit_decisions_total` 的 `allowed/rejected` 增量与实际成功/429 数一致，Redis 故障时访问日志 `rateLimitOutcome=degraded`、`FAIL_CLOSED` 返回 503 `RATE_LIMIT_UNAVAILABLE` 且 `upstreamAttempts=0`；LLM 非流式日志/指标记录 `costMicrounits`、`usage_unknown`、`failover`、`quotaResult`，SSE 日志 `streamResult` 覆盖 `completed`/`aborted`/`cancelled`/`idle_timeout`/`max_duration`，`argusgate_llm_streams_active` 结束后回到 0。014B 中 `argusgate_llm_tokens_total{prompt,completion}`、成本累计和 `argusgate_llm_failover_total`（`http_503`/`first_byte_timeout`/`before_body`/`connect`）与客户端计数一致；`argusgate_llm_quota_total` 大量为 `reserved` 是异步结算窗口下的既有契约，`argusgate_llm_quota_errors_total` 无增长不代表每个请求已完成同步结算，排障时需结合终态日志与后续窗口。
 - **压测指标一致性：** 014B 原始 JSON 保存每轮 Prometheus 指标增量、容器 cgroup 资源、JVM/GC/线程和连接观测；HTTP 请求总量与客户端完成数一致，限流决策与成功/拒绝数一致，SSE 2/8/16 并发期间活跃流 gauge 精确对应并在结束后归零。共享 4 vCPU 同机结果仅作相对基线，不能解读为生产容量或 SLA。
+
+## 10. 014.1 复跑观测同步（2026-12-16）
+
+本节只追加 014.1 缺陷修复后的真实复跑观测，不修改前文冻结契约与 014A 历史记录。操作、根因与完整检查见[故障演练](fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16)与[脱敏复跑结果](evidence/fault-drill-2026-12-16.json)。
+
+- **发现恢复可观测性：** Nacos 重启后，在 Nacos 自身健康且 `demo-provider`、`demo-dubbo-provider` 均可查询到完整 v1/v2 实例后开始计时，本次约 `292.4ms` 内两项 `argusgate_service_instances{state="available"}` gauge 均恢复为 2，HTTP/Dubbo/灰度路由返回 200；`nacos_discovery` 在目录确认后恢复 `up`，后续配置发布同步成功。降级兜底对账只在连接已恢复且发现通道失败或待确认时运行（默认 15s、±20% 抖动、单飞、单次命名请求 3s 超时），恢复后停止；该单次耗时只作本次环境观测。
+- **配置中心基础设施错误：** PostgreSQL 停止时网关流量不受影响；中心写请求返回 HTTP `503`、错误码 `INFRASTRUCTURE_UNAVAILABLE`、固定安全消息 `service is temporarily unavailable`，响应体不含凭据、异常类名或堆栈；PostgreSQL 重启后版本、审计与确认版本计数保持一致。读路径与发布/回滚/导入等写路径使用同一映射，业务校验与冲突错误不误映射为 503。
+- **取消观测：** 优雅关闭超时取消在途长请求时，客户端观察到连接关闭且无 HTTP 响应（`bodyBytes=0`），不再出现 500 响应；访问日志 `status=499 errorCode=- outcome=shutdown_cancelled`，短请求日志 `status=200 outcome=success`。请求指标 `argusgate.http.requests` 的 `outcome` 标签区分 `shutdown_cancelled` 与 `client_disconnected`；LLM `streamResult` 与 LLM 指标仍使用既有 `cancelled`，SSE 部分响应取消和配额单次结算未改变。本次演练实际断言停机超时路径，`client_disconnected` 由回归测试覆盖。

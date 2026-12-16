@@ -5,9 +5,13 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -17,9 +21,13 @@ import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
+import com.pppp.argusgate.core.filter.GatewayFilter;
 import com.pppp.argusgate.core.gray.GrayRoutingFilter;
 import com.pppp.argusgate.core.invoker.HttpHeaderPolicy;
 import com.pppp.argusgate.core.invoker.HttpUpstreamInvoker;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.observability.GatewayMetrics;
+import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.RequestContext;
 import com.pppp.argusgate.core.route.RouteFilter;
@@ -223,6 +231,63 @@ class GatewayHttpHandlerTest {
             assertThat(store.current().version()).isEqualTo(2);
         } finally {
             resume.complete(null);
+            channel.finishAndReleaseAll();
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    @Test
+    void clientDisconnectCancelsInFlightRequestWithoutWritingHttpResponse() throws Exception {
+        CompletableFuture<GatewayResponse> pending = new CompletableFuture<>();
+        CountDownLatch entered = new CountDownLatch(1);
+        InFlightRequests inFlight = new InFlightRequests();
+        AtomicReference<String> status = new AtomicReference<>();
+        AtomicReference<String> error = new AtomicReference<>();
+        AtomicReference<String> outcome = new AtomicReference<>();
+        GatewayMetrics metrics = new GatewayMetrics() {
+            @Override
+            public void request(String route, String method, String metricStatus, String errorCode,
+                                String metricOutcome, String cohort, boolean fallback, long durationNanos) {
+                status.set(metricStatus);
+                error.set(errorCode);
+                outcome.set(metricOutcome);
+            }
+        };
+        GatewayConfigStore store = new GatewayConfigStore(new GatewayConfigCandidate(List.of(new Route("slow",
+                "/slow", Set.of("GET"), URI.create("http://localhost"), 0, AuthPolicy.NONE)), List.of()),
+                Clock.systemUTC());
+        List<GatewayFilter> filters = List.of(new AccessLogFilter(), new RouteFilter());
+        Function<RequestContext, CompletableFuture<GatewayResponse>> terminal = context -> {
+            entered.countDown();
+            return pending;
+        };
+        GatewayRequestProcessor processor = new GatewayRequestProcessor(store, filters, terminal,
+                new GatewayErrors(new ObjectMapper()), inFlight, metrics);
+        Logger logger = (Logger) LoggerFactory.getLogger(AccessLogFilter.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        EmbeddedChannel channel = new EmbeddedChannel(new GatewayHttpHandler(processor));
+        try {
+            channel.writeInbound(request(HttpMethod.GET, "/slow"));
+            channel.runPendingTasks();
+            assertThat(entered.await(1, TimeUnit.SECONDS)).isTrue();
+
+            channel.close();
+            channel.runPendingTasks();
+
+            assertThat(pending).isCancelled();
+            assertThat(channel.isActive()).isFalse();
+            Object outbound = channel.readOutbound();
+            assertThat(outbound).isNull();
+            assertThat(inFlight.size()).isZero();
+            assertThat(status.get()).isEqualTo("-");
+            assertThat(error.get()).isEqualTo("CANCELLED");
+            assertThat(outcome.get()).isEqualTo("client_disconnected");
+            assertThat(logs.list).singleElement().satisfies(event -> assertThat(event.getFormattedMessage())
+                    .contains("status=499", "errorCode=-", "outcome=client_disconnected"));
+        } finally {
             channel.finishAndReleaseAll();
             logger.detachAppender(logs);
             logs.stop();

@@ -176,13 +176,14 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 | `discovery.group` | string | `DEFAULT_GROUP` | 服务实例分组；启用 demo 注册时 `DEMO_NACOS_GROUP` 必须与此值相同 |
 | `discovery.initial-retry-delay` | Duration | `1s` | 订阅或实例同步失败后的首次退避，范围 `1ms`～`5m` |
 | `discovery.max-retry-delay` | Duration | `30s` | 退避上限，必须不小于初始值，范围 `1ms`～`5m` |
-| `discovery.jitter` | double | `0.2` | 退避抖动比例，范围 `0`～`1`；实际延迟不超过最大间隔 |
+| `discovery.jitter` | double | `0.2` | 退避与降级对账抖动比例，范围 `0`～`1`；默认 0.2 表示实际延迟在基准值的 ±20% 范围内 |
+| `discovery.reconcile-interval` | Duration | `15s` | 发现通道降级时的兜底对账基准间隔，范围 `1ms`～`5m`；实际延迟按 `discovery.jitter` 抖动（默认 ±20%，即 12～18 秒），连接恢复但发现仍失败或待确认时单飞执行，恢复后停止 |
 
 `discovery.group` 同时决定 `lb://` 订阅的实例分组。启用 `demo-provider` 的可选注册时，其注册分组 `DEMO_NACOS_GROUP`（默认 `DEFAULT_GROUP`）必须与网关的 `argusgate.nacos.discovery.group` 相同；只改一侧会导致网关订阅不到实例并返回 503。
 
 启用后首次读取直接查询 Nacos 服务端，不使用普通配置查询的 failover/本地快照回退。Nacos 不可达、配置缺失、内容为空、JSON 非法或编译失败都会使网关启动失败，不会退回 YAML 或 SDK 磁盘缓存。启动成功后才激活变更通知；启动失败会释放已创建的监听与客户端。
 
-服务发现订阅与配置发布分开：成功发布的路由快照决定订阅哪些 `lb://` 服务。订阅失败或实例拉取失败按上述退避重试，单个服务同时最多一个待执行重试；连接恢复只表示可以重新尝试，不表示数据已经同步。实例列表全部为空是合法结果，会清空该服务目录；断连或拉取失败保留最后一次成功列表。退出时先停止 Netty，再拒绝配置发布，随后取消订阅与重试并关闭客户端。
+服务发现订阅与配置发布分开：成功发布的路由快照决定订阅哪些 `lb://` 服务。订阅失败或实例拉取失败按上述退避重试，单个服务同时最多一个待执行重试；连接恢复只表示可以重新尝试，不表示数据已经同步。恢复以 Nacos 推送事件为主路径：重连后订阅进入待确认状态，空表在本地目录非空时前两次仅延迟确认、第三次才发布并保持待确认，非空结果或权威事件确认后清除；连接已恢复但仍有失败或待确认时按 `discovery.reconcile-interval` 带抖动单飞兜底对账，单次 Nacos 命名请求超时固定为 3 秒。实例列表全部为空最终是合法结果，会清空该服务目录；断连或拉取失败保留最后一次成功列表。退出时先停止 Netty，再拒绝配置发布，随后取消订阅、重试与待执行对账并关闭客户端。
 
 ## argusgate.center（配置中心）
 
@@ -257,6 +258,8 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 版本和审计列表统一要求 `page >= 0`、`1 <= size <= 100`，以 `long` 计算 offset；合法极大页码无数据时返回空列表及正确总数。非法参数返回 `400 INVALID_REQUEST`，字段为 `$.page` 或 `$.size`，分页响应结构与排序不变。
 
 成功业务变更的期望状态、Outbox、审计和幂等结果同事务提交，审计失败导致业务回滚；校验失败、修订冲突等拒绝审计在业务回滚后通过独立事务尽力记录。拒绝审计的事务开启、写入或提交失败只记录动作、请求 ID 和异常类型，保留原业务错误及状态码；鉴权仍返回 401，原基础设施错误仍返回安全的 503。错误响应只含安全 `code`、`message`、`requestId` 与 `field`，不回显配置、Key 哈希、令牌或外部异常原文。
+
+数据库访问失败或事务开启、提交、超时等基础设施异常在全部管理 API（包括创建草稿、发布、回滚、导入、校验与读接口）统一返回 503 `INFRASTRUCTURE_UNAVAILABLE`，响应体只含安全 `message`、`requestId` 与空 `field`，日志仅记录异常简单类名；配置校验、修订冲突、幂等冲突、参数校验与鉴权错误保持原有状态，不会被泛化为 503。写路径事务失败时版本、审计、幂等记录、Outbox 与发布状态不出现半写入，恢复后可继续正常发布与回滚。
 
 ### 摘要、CAS 与漂移
 
@@ -866,7 +869,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 ## 访问日志
 
-按请求记录字段 `traceId`、`configVersion`、`method`、无查询参数的 `path`、`routeId`、`upstreamService`、`upstreamInstance`、`upstreamAttempts`、`circuitState`、`circuitOutcome`、`status`、`durationMs`、`apiKeyId`、`owner`、`errorCode`、`authFailure`、`rateLimitOutcome`、`rateLimitDimension` 和 `rateLimitRemaining`；缺失值使用 `-`。
+按请求记录字段 `traceId`、`configVersion`、`method`、无查询参数的 `path`、`routeId`、`upstreamService`、`upstreamInstance`、`upstreamAttempts`、`circuitState`、`circuitOutcome`、`status`、`durationMs`、`apiKeyId`、`owner`、`errorCode`、`authFailure`、`rateLimitOutcome`、`rateLimitDimension`、`rateLimitRemaining`、`grayCohort`、`grayVersion`、`grayFallback` 和 `outcome`；缺失值使用 `-`。
 
 容错字段约定：
 
@@ -889,9 +892,9 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 
 日志不记录完整上游 URL、请求头、查询参数、请求体、响应体、实例列表、API Key 或完整哈希。鉴权失败（包括 403）只记录失败类别，不记录 `apiKeyId`、`owner`；未认证时也不会记录客户端伪造的身份。失败类别仅为 `missing`、`invalid`、`disabled`、`expired`、`forbidden`。下游自身错误的 `errorCode` 为 `-`。
 
-请求在处理期间取消时，访问日志以 `status=499` 标记取消，不向客户端生成 HTTP 499 响应。
+请求在处理期间取消时，访问日志以 `status=499` 标记取消（已提交 SSE 保留 `200`、未提交流为 `-`），不向客户端生成 HTTP 499 或 500 响应。`outcome` 按首次取消来源记录 `shutdown_cancelled`（优雅关闭超时取消）、`client_disconnected`（客户端断开或写出失败）或 `cancelled`（其他无法归类的取消）；取消来源首次确定后不被后续回调覆盖。请求指标同名标签 `outcome` 使用同一组值，既有按 `status=499` 或 `outcome="cancelled"` 的查询仍能匹配历史通用取消，但需区分两类来源时应使用新值；LLM `streamResult` 仍固定为 `cancelled`，配额与流终态仍只结算一次。
 
-配置更新日志在成功时记录旧版本、新版本、路由数量和 Key 数量，Nacos 模式还记录来源和修订摘要短前缀；在失败时记录当前版本和安全的失败原因，不记录完整配置或凭据。服务发现日志只在连接状态变化、同步失败和恢复时记录，避免按请求或按轮询刷屏；日志不含 Nacos 地址、凭据或完整实例列表。
+配置更新日志在成功时记录旧版本、新版本、路由数量和 Key 数量，Nacos 模式还记录来源和修订摘要短前缀；在失败时记录当前版本和安全的失败原因，不记录完整配置或凭据。服务发现日志只在连接状态变化、同步失败和恢复时记录，恢复日志包含脱敏实例数量 `instances`，避免按请求或按轮询刷屏；日志不含 Nacos 地址、凭据或完整实例列表。
 
 ## 待后续任务补充
 

@@ -24,6 +24,7 @@ import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.core.route.RouteFilter;
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
@@ -122,7 +123,25 @@ class AccessLogFilterTest {
         chain.execute(context(Map.of())).cancel(true);
         assertThat(upstream.isCancelled()).isTrue();
         assertThat(appender.list).hasSize(1);
-        assertThat(appender.list.get(0).getFormattedMessage()).contains("status=499", "errorCode=-", "configVersion=7");
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("status=499", "errorCode=-", "outcome=cancelled", "configVersion=7");
+    }
+
+    @Test
+    void cancelledRequestLogKeepsFirstCancellationSource() throws Exception {
+        CompletableFuture<GatewayResponse> upstream = new CompletableFuture<>();
+        FilterChain chain = new FilterChain(List.of(new AccessLogFilter()), context -> upstream,
+                new GatewayErrors(new ObjectMapper()));
+        RequestContext context = context(Map.of());
+        synchronized (context) {
+            context.claimCancel(CancellationSource.SHUTDOWN);
+            context.claimCancel(CancellationSource.CLIENT_DISCONNECTED);
+        }
+        chain.execute(context).cancel(true);
+        assertThat(upstream.isCancelled()).isTrue();
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("status=499", "outcome=shutdown_cancelled");
     }
 
     @Test

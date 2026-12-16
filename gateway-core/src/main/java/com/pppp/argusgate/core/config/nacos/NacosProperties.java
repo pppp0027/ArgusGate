@@ -39,6 +39,7 @@ public class NacosProperties {
         duration(config.timeout, "config.timeout");
         duration(discovery.initialRetryDelay, "discovery.initial-retry-delay");
         duration(discovery.maxRetryDelay, "discovery.max-retry-delay");
+        duration(discovery.reconcileInterval, "discovery.reconcile-interval");
         if (discovery.initialRetryDelay.compareTo(discovery.maxRetryDelay) > 0) {
             throw new IllegalArgumentException("argusgate.nacos.discovery.max-retry-delay must be at least initial-retry-delay");
         }
@@ -72,6 +73,8 @@ public class NacosProperties {
         result.setProperty("password", password);
         result.setProperty("namingLoadCacheAtStart", "false");
         result.setProperty("namingPushEmptyProtection", "false");
+        // Bound every naming query (including degraded reconciliation) to at most three seconds.
+        result.setProperty("namingRequestTimeout", "3000");
         return result;
     }
 
@@ -104,6 +107,7 @@ public class NacosProperties {
         private String group = "DEFAULT_GROUP";
         private Duration initialRetryDelay = Duration.ofSeconds(1);
         private Duration maxRetryDelay = Duration.ofSeconds(30);
+        private Duration reconcileInterval = Duration.ofSeconds(15);
         private double jitter = 0.2;
         public String getGroup() { return group; }
         public void setGroup(String value) { group = value; }
@@ -111,6 +115,8 @@ public class NacosProperties {
         public void setInitialRetryDelay(Duration value) { initialRetryDelay = value; }
         public Duration getMaxRetryDelay() { return maxRetryDelay; }
         public void setMaxRetryDelay(Duration value) { maxRetryDelay = value; }
+        public Duration getReconcileInterval() { return reconcileInterval; }
+        public void setReconcileInterval(Duration value) { reconcileInterval = value; }
         public double getJitter() { return jitter; }
         public void setJitter(double value) { jitter = value; }
     }

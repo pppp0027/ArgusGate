@@ -6,20 +6,20 @@ ArgusGate 是一个独立设计和实现的 Java API / LLM 网关，目标是把
 
 **它不是什么：** 不是生产级高可用网关产品，不替代 Spring Cloud Gateway、Kong 或 APISIX；没有插件市场、TLS 终结、Kubernetes 控制器、JWT/管理端前端、计费系统或跨主机高可用部署；默认不调用任何真实收费模型。定位差异见 [架构文档](docs/architecture.md#与成熟网关的定位差异)。
 
-## 当前状态（2026-12-15）
+## 当前状态（2026-12-16）
 
 | 范围 | 状态与证据 |
 |---|---|
 | 任务 001～013 功能实现 | 已完成代码与本地自动化测试，覆盖 HTTP、鉴权、配置快照、限流、容错、Dubbo、SDK 注册、配置中心、灰度和 LLM/SSE |
-| 014A 真实组件综合演练 | 已在隔离 Compose `argusgate-drill` 中执行 145 项检查：**142 PASS / 3 FAIL**；失败项是已记录的产品缺陷/契约偏差，不是自动化测试替代品，详见 [故障演练](docs/fault-drills.md#任务-014a-真实-compose-综合演练记录2026-12-15) |
+| 014A 真实组件综合演练 | 初跑 145 项检查 **142 PASS / 3 FAIL**；任务 014.1 修复三项缺陷后于 2026-12-16 在隔离 Compose `argusgate-drill` 复跑 **146 项全部 PASS**（146/146），详见 [故障演练](docs/fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16) 与[脱敏复跑证据](docs/evidence/fault-drill-2026-12-16.json) |
 | 014B 压测基线 | 8 类场景 × 3 轮有效（直连 HTTP、网关 HTTP、Redis 限流、限流拒绝、Dubbo echo、LLM 非流式、SSE 2/8/16 并发、配置热更新）；同机 4 vCPU 共享主机，仅作相对基线，详见 [压测记录](docs/benchmark.md) 与[脱敏原始结果](docs/evidence/benchmark-2026-12-15.json) |
 | 014C 文档收口 | 本文件、路线图、架构、观测、部署、LLM、故障、压测和任务 013 后续边界已同步；**项目作者口述理解验收尚未完成**，见下文清单 |
-| 演练缺陷修复 | 不在 014 中顺手改生产代码，Nacos 发现恢复、中心 503 错误码、优雅关闭取消状态三项另拆 014.1 等后续任务 |
+| 014.1 演练缺陷修复 | 三项缺陷已修复并补回归测试：Nacos 发现恢复、配置中心数据库不可用返回 503 `INFRASTRUCTURE_UNAVAILABLE`、优雅关闭取消直接断连并区分 `outcome`；全量复跑 146/146 PASS，详见 [任务 014.1](docs/tasks/014.1-drill-defect-fixes.md) 与[故障演练](docs/fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16) |
 
 ### 已验证与限制
 
-- **已在真实隔离 Compose 中验证：** Nacos 与 SDK 的 HTTP/Dubbo 注册注销、Dubbo 泛化与线程隔离、Redis 真实 Lua 限流（含 fail-open/fail-closed 与恢复）、PostgreSQL 配置中心发布/回滚/漂移冲突/审计/重启持久化、灰度分桶/回退、fake provider 下 LLM 配额/成本/主备切换/SSE 取消/背压/超时/保守结算、演示实例/全部 demo/Redis/Nacos/PostgreSQL/中心/provider/网关关闭等故障注入。
-- **已知失败项（详见故障演练）：** (1) Nacos 重启后网关发现目录不重新同步，需重启网关才恢复；(2) PostgreSQL 停止时配置中心写入返回 `500 INTERNAL_ERROR`，未按契约返回 `503 INFRASTRUCTURE_UNAVAILABLE`（响应体安全）；(3) 网关优雅关闭超时取消长请求时客户端收到 `500`，访问日志记录 `499`，与取消语义不一致。
+- **已在真实隔离 Compose 中验证：** Nacos 与 SDK 的 HTTP/Dubbo 注册注销、Dubbo 泛化与线程隔离、Redis 真实 Lua 限流（含 fail-open/fail-closed 与恢复）、PostgreSQL 配置中心发布/回滚/漂移冲突/审计/重启持久化、灰度分桶/回退、fake provider 下 LLM 配额/成本/主备切换/SSE 取消/背压/超时/保守结算、演示实例/全部 demo/Redis/Nacos/PostgreSQL/中心/provider/网关关闭等故障注入；014.1 复跑还验证了 Nacos 重启后 30 秒窗口内自动恢复、数据库故障 503 安全响应和优雅关闭取消口径。
+- **原三项演练缺陷（014.1 已修复）：** (1) Nacos 重启后发现目录不能同步的问题，通过重连确认与降级兜底对账修复，复跑恢复耗时约 `292.4ms`（单次观测）；(2) PostgreSQL 停止时配置中心写入已返回 `503 INFRASTRUCTURE_UNAVAILABLE` 安全响应，版本/审计/确认状态恢复后一致；(3) 优雅关闭超时取消已改为直接关闭连接且不写响应，访问日志与请求指标区分 `shutdown_cancelled`/`client_disconnected`。
 - **未验证项：** 真实收费模型/真实第三方 provider、实际账单与费用、生产多实例/多中心租约竞争与 PostgreSQL 行锁交接、TLS/备份/高可用/Kubernetes、长时间 soak、16 条以上 SSE 极限和各路径生产容量。单机演练与压测结果不能外推生产，也不能把“看过文档/测试数量”当作理解验收。
 
 ## 核心链路理解验收清单（待项目作者完成）
@@ -160,6 +160,7 @@ nvim --headless -u NONE -i NONE -l gateway-core/src/test/lua/token-quota-contrac
 - [压测记录](docs/benchmark.md)
 - [014B 压测原始聚合结果](docs/evidence/benchmark-2026-12-15.json)
 - [014A 故障演练脱敏结果](docs/evidence/fault-drill-2026-12-15.json)
+- [014.1 故障演练脱敏复跑结果](docs/evidence/fault-drill-2026-12-16.json)
 - [本地 Compose 环境](deploy/README.md)
 - [014 隔离演练说明](deploy/drill/README.md)
 - [LLM 部署示例](deploy/llm/README.md)
@@ -181,3 +182,4 @@ nvim --headless -u NONE -i NONE -l gateway-core/src/test/lua/token-quota-contrac
   - [012 灰度路由](docs/tasks/012-gray-routing.md)
   - [013 LLM 网关扩展](docs/tasks/013-llm-gateway-extension.md)
   - [014 真实演练、压测基线与文档收口](docs/tasks/014-benchmark-fault-drill-closeout.md)
+  - [014.1 演练缺陷修复](docs/tasks/014.1-drill-defect-fixes.md)

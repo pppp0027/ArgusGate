@@ -4,6 +4,7 @@ import java.util.concurrent.Flow;
 import java.util.concurrent.RejectedExecutionException;
 
 import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.core.stream.ResponseStream;
 import com.pppp.argusgate.core.stream.StreamResult;
 import io.netty.buffer.Unpooled;
@@ -54,7 +55,7 @@ final class StreamWriter implements Flow.Subscriber<byte[]> {
     }
 
     void cancel() {
-        stream.finish(StreamResult.CANCELLED);
+        stream.finish(StreamResult.CANCELLED, CancellationSource.CLIENT_DISCONNECTED);
     }
 
     void requestIfWritable() {
@@ -116,7 +117,8 @@ final class StreamWriter implements Flow.Subscriber<byte[]> {
     private void end() {
         if (!stream.isFinished()) {
             channel.writeAndFlush(LastHttpContent.EMPTY_LAST_CONTENT).addListener(write ->
-                    stream.finish(write.isSuccess() ? StreamResult.COMPLETED : StreamResult.CANCELLED));
+                    stream.finish(write.isSuccess() ? StreamResult.COMPLETED : StreamResult.CANCELLED,
+                            CancellationSource.CLIENT_DISCONNECTED));
         }
     }
 

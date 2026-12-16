@@ -7,6 +7,7 @@ import com.pppp.argusgate.core.resilience.CircuitOutcome;
 import com.pppp.argusgate.core.resilience.CircuitState;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.RequestContext;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.core.stream.StreamResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,10 +21,9 @@ public final class AccessLogFilter implements GatewayFilter {
         CompletableFuture<GatewayResponse> result = chain.next();
         result.whenComplete((response, failure) -> {
             if (response != null && response.stream() != null) {
-                response.stream().completion().thenAccept(terminal ->
-                        write(context, response, terminal == StreamResult.CANCELLED));
+                response.stream().completion().thenAccept(terminal -> write(context, response, terminal, false));
             } else {
-                write(context, response, result.isCancelled());
+                write(context, response, null, result.isCancelled());
             }
         });
         return result;
@@ -35,22 +35,43 @@ public final class AccessLogFilter implements GatewayFilter {
      */
     public static void logTerminal(RequestContext context, GatewayResponse response) {
         try {
-            write(context, response, false);
+            write(context, response, null, false);
         } catch (RuntimeException ignored) {
             // The response has already been produced; logging must not change it.
         }
     }
 
-    private static void write(RequestContext context, GatewayResponse response, boolean cancelled) {
+    private static void write(RequestContext context, GatewayResponse response, StreamResult terminal,
+                              boolean nonStreamCancelled) {
+        boolean cancelled = terminal == StreamResult.CANCELLED || (terminal == null && nonStreamCancelled);
+        String outcome;
+        if (terminal != null) {
+            outcome = switch (terminal) {
+                case COMPLETED -> "success";
+                case CANCELLED -> cancellationOutcome(context, response);
+                default -> "failure";
+            };
+        } else if (cancelled) {
+            outcome = context.cancellationSource().outcome();
+        } else {
+            outcome = response != null && response.status() < 400 ? "success" : "failure";
+        }
         var fields = context.llmLogFields();
         if (fields == null) {
-            write(context, response, cancelled, "");
+            write(context, response, cancelled, outcome, "");
         } else {
-            fields.thenAccept(llm -> write(context, response, cancelled, llm));
+            fields.thenAccept(llm -> write(context, response, cancelled, outcome, llm));
         }
     }
 
-    private static void write(RequestContext context, GatewayResponse response, boolean cancelled, String llm) {
+    private static String cancellationOutcome(RequestContext context, GatewayResponse response) {
+        CancellationSource source = response != null && response.stream() != null
+                ? response.stream().cancellationSource() : context.cancellationSource();
+        return source.outcome();
+    }
+
+    private static void write(RequestContext context, GatewayResponse response, boolean cancelled,
+                              String outcome, String llm) {
         String status = response == null ? (context.llmRoute() ? "-" : "499")
                 : response.stream() != null && !response.stream().committed() ? "-" : Integer.toString(response.status());
         if (context.llmRoute() && llm.isEmpty()) {
@@ -58,7 +79,7 @@ public final class AccessLogFilter implements GatewayFilter {
                     + " totalTokens=- costMicrounits=- quotaResult=unknown failover=false streamResult=none";
         }
         LOG.info(
-                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={}{}",
+                "access traceId={} configVersion={} method={} path={} routeId={} upstreamService={} upstreamInstance={} upstreamAttempts={} circuitState={} circuitOutcome={} status={} durationMs={} apiKeyId={} owner={} errorCode={} authFailure={} rateLimitOutcome={} rateLimitDimension={} rateLimitRemaining={} grayCohort={} grayVersion={} grayFallback={} outcome={}{}",
                 safe(context.traceId()), context.snapshot().version(), safe(context.request().method()),
                 safe(context.request().path()),
                 safe(context.routeMatch() == null ? null : context.routeMatch().route().routeId()),
@@ -75,7 +96,7 @@ public final class AccessLogFilter implements GatewayFilter {
                 context.rateLimitRemaining() == null ? "-" : context.rateLimitRemaining(),
                 context.grayCohort().logValue(),
                 context.grayVersion() == null ? "-" : safe(context.grayVersion()),
-                context.grayFallback(), llm);
+                context.grayFallback(), outcome, llm);
     }
 
     private static String identityField(RequestContext context, boolean keyId) {

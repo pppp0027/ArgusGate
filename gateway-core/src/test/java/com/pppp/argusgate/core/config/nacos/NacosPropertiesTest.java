@@ -23,9 +23,11 @@ class NacosPropertiesTest {
         assertThat(client.getProperty("username")).isEqualTo("nacos");
         assertThat(client.getProperty("namingLoadCacheAtStart")).isEqualTo("false");
         assertThat(client.getProperty("namingPushEmptyProtection")).isEqualTo("false");
+        assertThat(client.getProperty("namingRequestTimeout")).isEqualTo("3000");
         assertThat(properties.getConfig().getDataId()).isEqualTo("argusgate-gateway.json");
         assertThat(properties.getConfig().getGroup()).isEqualTo("ARGUSGATE");
         assertThat(properties.getDiscovery().getGroup()).isEqualTo("DEFAULT_GROUP");
+        assertThat(properties.getDiscovery().getReconcileInterval()).isEqualTo(Duration.ofSeconds(15));
     }
 
     @Test
@@ -55,6 +57,11 @@ class NacosPropertiesTest {
         tooLong.getDiscovery().setInitialRetryDelay(Duration.ofMinutes(6));
         assertThatIllegalArgumentException().isThrownBy(tooLong::validate)
                 .withMessageContaining("initial-retry-delay");
+
+        NacosProperties reconcileZero = credentials();
+        reconcileZero.getDiscovery().setReconcileInterval(Duration.ZERO);
+        assertThatIllegalArgumentException().isThrownBy(reconcileZero::validate)
+                .withMessageContaining("reconcile-interval");
     }
 
     private static void validate(String address, int initialSeconds, int maxSeconds, double jitter) {

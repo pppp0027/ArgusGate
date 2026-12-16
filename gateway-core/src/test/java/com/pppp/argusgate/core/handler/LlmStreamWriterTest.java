@@ -17,6 +17,7 @@ import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.request.GatewayResponse;
+import com.pppp.argusgate.core.stream.CancellationSource;
 import com.pppp.argusgate.core.stream.ResponseStream;
 import com.pppp.argusgate.core.stream.StreamResult;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
@@ -104,6 +105,7 @@ class LlmStreamWriterTest {
         stream.finish(StreamResult.MAX_DURATION);
         channel.runPendingTasks();
         assertThat(stream.completion().toCompletableFuture().join()).isEqualTo(StreamResult.CANCELLED);
+        assertThat(stream.cancellationSource()).isEqualTo(CancellationSource.SHUTDOWN);
         assertThat(inFlight.size()).isZero();
         assertThat(calls).hasValue(1);
         assertThat(cancellations).hasValue(1);
@@ -138,6 +140,7 @@ class LlmStreamWriterTest {
         assertThat(cancellations).hasValue(1);
         assertThat(terminals).hasValue(1);
         assertThat(stream.completion().toCompletableFuture().join()).isEqualTo(StreamResult.CANCELLED);
+        assertThat(stream.cancellationSource()).isEqualTo(CancellationSource.CLIENT_DISCONNECTED);
         channel.finishAndReleaseAll();
     }
 }

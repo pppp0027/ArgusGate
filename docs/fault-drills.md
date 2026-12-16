@@ -10,6 +10,8 @@
 
 **任务 014A 已于 2026-12-15 在隔离 Compose project `argusgate-drill` 中完成 009～013 综合真实组件演练：源码快照 `a603a77`，另叠加任务 014 工作分支的演练/压测脚本；最终复跑 145 项检查中 142 项通过、3 项失败，失败项为已确认的产品行为缺陷/契约偏差（Nacos 发现恢复、PostgreSQL 故障时中心错误码、优雅关闭取消响应状态），详见文末「任务 014A」章节。014B 的 8 类压测基线见 [压测记录](benchmark.md)。**
 
+**上述三项失败项已由任务 014.1 修复，并于 2026-12-16 在同一隔离 Compose 环境中复跑：146 项检查全部通过（146 PASS / 0 FAIL），包括 `nacos_discovery_recovery`、`postgres_write_failure`、`postgres_recovery`、`graceful_shutdown_inflight` 及其新增断言；详见文末「任务 014.1」章节与[脱敏演练证据](evidence/fault-drill-2026-12-16.json)。**
+
 第 1～6 节继续保留为可复现的操作步骤与预期观察，不与实际结果混写；自动化测试不替代真实环境演练。文末按时间顺序保留 2026-12-06 首轮受阻尝试（801 项）与后续优化自动化验收（824 项）的历史记录，不改写历史；本轮演练未直接覆盖的高并发竞态、慢响应 `504` 与请求取消边界，继续明确标注由确定性自动化测试证明。
 
 ## 1. 准备本地服务与安全证据目录
@@ -641,3 +643,56 @@ ARGUSGATE_DRILL_ENV_FILE=/opt/argusgate/drill-014/.env \
 - **未做长时间 soak/容量极限：** 未做小时级稳定性、SSE 16 流以上的并发/背压极限、Dubbo 线程池饱和梯度或跨主机压测；单机 4 vCPU 结果不能外推到生产。
 - **真实环境边界：** 服务器使用 Composer override/内存限制及临时停止原 10 个容器；生产 Java 与源码快照 `a603a77` 一致，但 `deploy/drill/` 脚本为工作分支改动，镜像由服务器侧 Maven 适配构建；本记录是单次环境观测与功能/缺陷证据，不是可复现构建或性能结论。
 - **清理与恢复（2026-12-15 23:37～23:41 CST 实际执行）：** `./deploy/drill/cleanup.sh --delete-credentials` 返回 `status=ok`、`composeDownRc=0`、`remaining={containers:0, networks:0, volumes:0}`、`credentialsDeleted=true`；随后删除运行时目录 `/opt/argusgate/drill-014`（含 `.env`、`secrets.json`、初始渲染配置、日志和临时结果）与服务器临时源目录 `/opt/argusgate/src-014`，仅保留脱敏证据在 `/opt/argusgate/evidence/014-20261215/`（权限 700/600）。按预演练清单恢复原 10 个容器：运行集合 `set_match=True`（expected=10/actual=10）；MySQL、Redis、pgvector 为 `healthy`；恢复后 HTTP 复核：`127.0.0.1:80=302`、`172.17.0.1:8081=200`、`172.17.0.1:8082=200`、`127.0.0.1:9999=401`、`127.0.0.1:8091=302`、`127.0.0.1:8083=200`（8081/8082 只绑定 `172.17.0.1`，通过回环访问不可达符合原配置）；`sshd`、`tailscaled` 为 `active`；`argusgate-drill` project 残留容器/网络/数据卷均为 0，未执行全局 prune。本记录只保留脱敏聚合状态、版本、traceId、耗时和日志字段，不含明文凭据或完整配置。
+
+## 任务 014.1 缺陷修复与隔离复跑记录（2026-12-16）
+
+### 环境、源码与复跑范围
+
+| 项目 | 本次记录 |
+|---|---|
+| 实施基线 | `main` 合并提交 `6c257f2f`（PR #28）；工作分支 `fix/task-014.1-drill-defects` |
+| 源码快照 | 基线 + 014.1 未提交工作树修改；复跑时 `git diff` 补丁快照 SHA-256 为 `4e8d00047721453fcbd731de72a0b0dd50c49f008f108715f921ad78b13395d1`，服务器临时源目录 `/opt/argusgate/src-014.1` 由该工作树复制（排除 `.git`、`target`、`deploy/.env`、本地 IDE/编码工具文件，并在服务器侧补充既有 Maven 镜像适配 `.mvn`，未进入仓库） |
+| 运行环境 | 腾讯云 OpenCloudOS 9.4，AMD EPYC 7K62（4 vCPU），约 3.6 GiB 内存，Docker 29.6.1 / Compose v5.3.0；沿用 014A 隔离 project `argusgate-drill`、独立数据卷、随机 `0600` 凭据与仅回环端口；演练前按授权停止原 10 个容器 |
+| 本次镜像 | 仅重新构建 `gateway-core` `4ba370ca187b`、`gateway-center` `fac7830171e9`（前 12 位镜像 ID）；`demo-provider` `d532b31a46a4` 与 `fake-llm` `c53aaff3cc89` 复用 014A 既有镜像；生产镜像内仅保留应用 jar，构建耗时/单次延迟不作性能结论 |
+| 复跑范围 | 全量 `verify.sh`（不是仅跑失败项）：9 组共 **146 项检查，146 PASS / 0 FAIL**；比 014A 的 145 项多出新增的恢复后灰度/依赖断言和取消日志细分断言 |
+| 证据归档 | 服务器 `/opt/argusgate/evidence/014.1-20261216/`（目录 `0700`、文件 `0600`）：`prepare.json`、`verify-results.json`、`verify-summary.json`、`verify.out`、`cleanup.json`、`restore-summary.txt`；仓库脱敏结果 [`docs/evidence/fault-drill-2026-12-16.json`](evidence/fault-drill-2026-12-16.json) |
+
+分组结果：`startup` 10/10、`http_dubbo` 19/19、`ratelimit` 12/12、`config_center` 23/23、`gray` 11/11、`llm_nonstream` 18/18、`llm_sse` 18/18、`fault_matrix` 34/34、`final` 1/1。`verify.sh` 退出码 `0`，`verify-summary.json` 记录 `failed=0`。
+
+### 缺陷一根因定位（回答任务 §5.2）
+
+1. **停止 Nacos 时目录不是被清空。** 断开期间网关保留旧目录和旧快照，HTTP、Dubbo 仍返回 `200`，目录实例数保持原值；`argusgate_service_instances{state="available"}` 变为 `0` 发生在网关重连 Nacos 之后，是重连时立即拉取到空结果并替换了目录，而不是指标口径错误。
+2. **重连订阅会触发，但空结果把目录覆盖为空，后续没有确认路径。** Nacos 重启后其内部注册表尚未包含重新注册的 demo 实例；网关重连时立即执行一次 fetch，拿到空实例列表并发布为空目录。旧实现只依赖这次重连 fetch 和后续推送事件补齐，未在空结果后继续确认或对账；服务端重启后监听/推送没有把后续注册事件补回，于是目录持续为空。`NacosGatewayRuntime` 又只按连接布尔值报告依赖状态，导致 `nacos_discovery` 显示 `up` 而目录实际为空。
+3. **配置通道与发现通道恢复路径不同。** 配置通道在恢复后由配置发布同步流程重新读取并发布完整候选；发现通道只有重连时的一次立即 fetch 和事件推送，没有“重连后目录仍需确认”的状态，也没有事件缺失时的兜底读取。
+4. **旧实现依赖推送和单次重连拉取，没有错过变更的兜底。** 断连期间或重连竞态中错过的注册变化，只能寄希望于下一条推送事件；事件未送达或早于订阅稳定到达时，目录无法自愈。
+
+**修复：** `ServiceSubscriptionCoordinator` 在重连后设置 `recoveryPending`，重连空结果先延迟确认（前两次保留旧非空目录，第三次才发布空目录但继续保持待确认）；推送事件仍为主路径并清除待确认。仅当连接已恢复且通道失败或待确认时，复用现有 `argusgate-discovery-control` 单线程调度器运行单飞低频对账：默认间隔 `15s`、`±20%` 抖动（12–18s），单次 Nacos 命名请求超时 `3000ms`，恢复后取消降级对账；`close` 取消任务并以代次丢弃迟到回调。未新增线程或监听器，重复订阅幂等。`NacosGatewayRuntime` 改为连接正常且 `!degraded()` 才报告 `up`；配置项 `argusgate.discovery.reconcile-interval` 默认 15s、范围 1ms–5m，已同步 `docs/config-reference.md`。
+
+### 缺陷二根因与修复
+
+旧实现中仓储方法内的 `DataAccessException` 已有安全映射，但事务代理在进入方法前创建事务失败时抛出 `CannotCreateTransactionException`，它不是 `DataAccessException`，落到通用异常处理并返回 `500 INTERNAL_ERROR`；读路径和发布/回滚/导入等写路径都缺少统一的事务基础设施异常映射。
+
+**修复：** `ApiExceptionHandler` 集中把 `DataAccessException`、`CannotCreateTransactionException`、`TransactionSystemException`、`TransactionTimedOutException` 映射为既有 `503 INFRASTRUCTURE_UNAVAILABLE`，响应体固定为 `service is temporarily unavailable`，日志只记录异常简单类名；校验、冲突、鉴权等既有异常映射保持不变。事务边界未改动，审计/Outbox/发布状态仍由原事务保证原子性；所有 API 读路径也走同一安全 503 口径，不把业务校验错误映射为 503。
+
+### 缺陷三取消口径与修复
+
+**选定口径：** 关闭超时取消在途请求时直接关闭连接、不写 HTTP 响应，日志保留 `status=499`。进程正在退出，写 503 既与关闭竞态，也容易让客户端误判“未处理”并重试可能已到达下游的非幂等请求；直接断连准确表达“结果未知”。已写出部分响应或 SSE 事件的请求同样直接关闭，不拼接或伪造完整响应；配额/流终态仍只结算一次。
+
+**修复：** 新增 `CancellationSource`（`shutdown_cancelled`、`client_disconnected`、默认 `cancelled`），`RequestContext` 首次写入后不被后续回调覆盖，`ResponseStream` 冻结唯一终态与来源。停机登记回调传 `SHUTDOWN`，Netty 断开/写失败传 `CLIENT_DISCONNECTED`；`GatewayHttpHandler` 取消分支直接 `ctx.close()`，不再写 500。访问日志追加 `outcome` 字段，请求指标 `argusgate.http.requests` 既有 `outcome` 标签扩展上述取值；LLM `streamResult` 与 LLM 指标保持既有 `cancelled` 枚举，配额仍由唯一终态结算。详细契约见 `docs/observability.md` 与 `docs/config-reference.md`。
+
+### 受影响场景复跑结果
+
+| 检查 | 实际结果 | 判定 |
+|---|---|---|
+| `fault_matrix.nacos_discovery_recovery` | Nacos 自身健康且 `demo-provider`/`demo-dubbo-provider` 目标实例可查询（各 2 个、v1/v2 齐全）后开始计时；**292.4 ms** 内两项目录 gauge 均恢复为 `2`，HTTP、Dubbo、灰度 HTTP/Dubbo 均返回 `200`；`withinWindow=true`（窗口上限 `30000ms`，脚本等待上限 `60000ms`）。该耗时是本次单次环境观测，不作性能结论 | **PASS** |
+| `fault_matrix.nacos_discovery_recovery_gray` | 恢复后灰度日志：HTTP Key A `v2/172.28.0.22:8082`、Key B `v1/172.28.0.21:8082`；Dubbo Key A `v2/172.28.0.22:20880`、Key B `v1/172.28.0.21:20880`，`grayFallback=false` | **PASS** |
+| `fault_matrix.nacos_discovery_dependency_recovery` 与 `nacos_recovery_sync` | `nacos_config`、`nacos_discovery` 均为 `up`；恢复后配置发布同步成功，网关 `sourceRevision=ec318e160ff4` | **PASS** |
+| `config_center.postgres_write_failure` 与 `postgres_write_safe_failure` | 停止 PostgreSQL 后网关 HTTP 仍 `200`；中心写接口返回 **HTTP 503 `INFRASTRUCTURE_UNAVAILABLE`**（该次写请求约 `44.2ms`，从网关探测到写失败的整体记录约 `57.5ms`，仅作单次观测）；响应体仅含固定消息与 requestId，不含凭据/异常/堆栈 | **PASS** |
+| `config_center.postgres_recovery` | PostgreSQL 重启后版本 `8/8`、审计 `27/27`、确认版本前后一致，中心可继续读取与发布 | **PASS** |
+| `fault_matrix.graceful_shutdown_inflight` | readiness 首次观测约 `31.7ms` 起返回 `503 DOWN`；短在途请求 `200`（约 `1511ms`）；长在途请求客户端观察到连接关闭且无 HTTP 响应（`status=null`、`error=RemoteDisconnected`、`bodyBytes=0`）；容器约 `10680ms` 有界退出并停止 | **PASS** |
+| `fault_matrix.graceful_shutdown_short_log` 与 `graceful_shutdown_long_cancel_log` | 短请求日志 `status=200 outcome=success`；长请求日志 `status=499 errorCode=- outcome=shutdown_cancelled durationMs=10409 routeId=demo-dubbo-drain upstreamAttempts=1`；不再出现 HTTP 500 与取消日志不一致 | **PASS** |
+| 其他全量组 | 启动/SDK、HTTP/Dubbo、限流、配置中心其余场景、灰度、LLM 非流式、LLM SSE、故障矩阵其余项与 final 恢复全部通过，共 146/146 | **PASS** |
+
+**未执行与边界：** 本次复跑未重新压测（014B 基线保留，仅作相对基线），未调用真实收费模型；`client_disconnected` 与 SSE 部分响应取消的单次结算由回归测试覆盖，本次演练断言的是停机超时取消路径。单机 4 vCPU、共享宿主机与单次恢复耗时不能外推生产 SLA。
+
+**清理与恢复（2026-12-16 13:45～13:47 CST 实际执行）：** `./deploy/drill/cleanup.sh --delete-credentials` 返回 `status=ok`、`composeDownRc=0`、`remaining={containers:0, networks:0, volumes:0}`、`credentialsDeleted=true`；随后删除临时运行时目录 `/opt/argusgate/drill-014.1`（含 `.env`、`secrets.json`、临时渲染配置与日志）和服务器临时源目录 `/opt/argusgate/src-014.1`，仅保留脱敏证据在 `/opt/argusgate/evidence/014.1-20261216/`（权限 700/600）。按预演练清单恢复原 10 个容器：运行容器数 `10/10` 与清单一致；MySQL、Redis、pgvector 为 `healthy`；恢复后 HTTP 复核：`127.0.0.1:80=302`、`172.17.0.1:8081=200`、`172.17.0.1:8082=200`、`127.0.0.1:9999=401`、`127.0.0.1:8091=302`、`127.0.0.1:8083=200`；`sshd`、`tailscaled` 为 `active`；`argusgate-drill` project 残留容器/网络/数据卷均为 0，未执行全局 prune。本记录只保留脱敏聚合状态、版本、traceId、耗时和日志字段，不含明文凭据或完整配置。

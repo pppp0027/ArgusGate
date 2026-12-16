@@ -1,6 +1,7 @@
 package com.pppp.argusgate.core.registry;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -31,10 +32,12 @@ import org.slf4j.LoggerFactory;
 public final class ServiceSubscriptionCoordinator implements AutoCloseable, DiscoveryReadiness {
 
     private static final Logger LOG = LoggerFactory.getLogger(ServiceSubscriptionCoordinator.class);
+    private static final int EMPTY_CONFIRMATIONS = 2;
     private final Object gate = new Object();
     private final ServiceDirectory directory;
     private final ServiceDiscoveryClient client;
     private final DiscoveryRetryPolicy retryPolicy;
+    private final Duration reconcileInterval;
     private final Clock clock;
     private final ScheduledExecutorService scheduler;
     private final DoubleSupplier random;
@@ -47,29 +50,56 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
     private boolean drainQueued;
     private boolean closed;
     private Boolean connected;
+    private ScheduledFuture<?> reconcileTask;
+    private long reconcileGeneration;
+    private boolean reconcileRunning;
     private volatile Instant lastSuccessfulSync;
 
     public ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
                                           DiscoveryRetryPolicy retryPolicy, Clock clock,
                                           DependencyStateRegistry dependencies) {
+        this(directory, client, retryPolicy, clock, dependencies, Duration.ofSeconds(15));
+    }
+
+    public ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
+                                          DiscoveryRetryPolicy retryPolicy, Clock clock,
+                                          DependencyStateRegistry dependencies, Duration reconcileInterval) {
         this(directory, client, retryPolicy, clock, newScheduler(),
-                () -> ThreadLocalRandom.current().nextDouble(), true, dependencies);
+                () -> ThreadLocalRandom.current().nextDouble(), true, dependencies, reconcileInterval);
     }
 
     public ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
                                           DiscoveryRetryPolicy retryPolicy, Clock clock,
                                           ScheduledExecutorService scheduler, DoubleSupplier random,
                                           DependencyStateRegistry dependencies) {
-        this(directory, client, retryPolicy, clock, scheduler, random, false, dependencies);
+        this(directory, client, retryPolicy, clock, scheduler, random, false, dependencies,
+                Duration.ofSeconds(15));
+    }
+
+    public ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
+                                          DiscoveryRetryPolicy retryPolicy, Clock clock,
+                                          ScheduledExecutorService scheduler, DoubleSupplier random,
+                                          DependencyStateRegistry dependencies, Duration reconcileInterval) {
+        this(directory, client, retryPolicy, clock, scheduler, random, false, dependencies, reconcileInterval);
     }
 
     private ServiceSubscriptionCoordinator(ServiceDirectory directory, ServiceDiscoveryClient client,
                                            DiscoveryRetryPolicy retryPolicy, Clock clock,
                                            ScheduledExecutorService scheduler, DoubleSupplier random,
-                                           boolean ownsScheduler, DependencyStateRegistry dependencies) {
+                                           boolean ownsScheduler, DependencyStateRegistry dependencies,
+                                           Duration reconcileInterval) {
         this.directory = Objects.requireNonNull(directory);
         this.client = Objects.requireNonNull(client);
         this.retryPolicy = Objects.requireNonNull(retryPolicy);
+        this.reconcileInterval = Objects.requireNonNull(reconcileInterval);
+        if (reconcileInterval.isZero() || reconcileInterval.isNegative()) {
+            throw new IllegalArgumentException("discovery reconcile interval must be positive");
+        }
+        try {
+            reconcileInterval.toNanos();
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("discovery reconcile interval is too large");
+        }
         this.clock = Objects.requireNonNull(clock);
         this.scheduler = Objects.requireNonNull(scheduler);
         this.random = Objects.requireNonNull(random);
@@ -123,6 +153,24 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
     public Boolean connected() {
         synchronized (gate) {
             return connected;
+        }
+    }
+
+    /** True while discovery is disconnected, failing, or waiting for a reconnect sync to confirm. */
+    public boolean degraded() {
+        synchronized (gate) {
+            if (closed) {
+                return false;
+            }
+            if (Boolean.FALSE.equals(connected)) {
+                return true;
+            }
+            for (Subscription subscription : subscriptions.values()) {
+                if (subscription.active && (subscription.failure != null || subscription.recoveryPending)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -184,7 +232,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
                 subscription.event = null;
                 if (event != null && current(subscription) && event.generation() == subscription.generation
                         && event.sequence() == subscription.sequence) {
-                    publish(subscription, event.instances());
+                    publish(subscription, event.instances(), true);
                 }
             }
         }
@@ -213,6 +261,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
                     added.add(subscription);
                 }
             });
+            scheduleReconcileIfNeededLocked();
         }
         removed.forEach(this::unsubscribe);
         added.forEach(this::attempt);
@@ -226,23 +275,39 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
             latest = false;
         }
         boolean recovered;
+        boolean becameConnected;
         synchronized (gate) {
             if (closed) {
                 return;
             }
             recovered = Boolean.FALSE.equals(connected) && latest;
+            becameConnected = !Boolean.TRUE.equals(connected) && latest;
             if (connected == null || connected != latest) {
                 connected = latest;
                 LOG.info("discovery connection={} lastSuccessfulSync={}", latest ? "connected" : "disconnected",
                         lastSuccessfulSync);
             }
+            if (recovered) {
+                for (Subscription subscription : subscriptions.values()) {
+                    if (subscription.active) {
+                        subscription.recoveryPending = true;
+                        subscription.emptyConfirmations = 0;
+                        cancelRetry(subscription);
+                    }
+                }
+            }
+            if (!latest) {
+                cancelReconcileLocked();
+            }
         }
         if (recovered) {
             for (Subscription subscription : activeSubscriptions()) {
-                synchronized (gate) {
-                    cancelRetry(subscription);
-                }
                 attempt(subscription);
+            }
+        }
+        if (becameConnected) {
+            synchronized (gate) {
+                scheduleReconcileIfNeededLocked();
             }
         }
     }
@@ -307,7 +372,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
             synchronized (gate) {
                 if (current(subscription) && generation == subscription.generation) {
                     if (!pendingEvent && sequence == subscription.sequence) {
-                        publish(subscription, instances);
+                        applyFetched(subscription, instances);
                     }
                 }
             }
@@ -333,14 +398,46 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
         }
     }
 
-    private void publish(Subscription subscription, List<UpstreamInstance> instances) {
+    private void applyFetched(Subscription subscription, List<UpstreamInstance> instances) {
+        if (subscription.recoveryPending && instances.isEmpty()) {
+            if (!directory.instances(subscription.service).isEmpty()
+                    && subscription.emptyConfirmations < EMPTY_CONFIRMATIONS) {
+                subscription.emptyConfirmations++;
+                subscription.attempted = true;
+                if (subscription.emptyConfirmations == 1) {
+                    LOG.info("discovery sync=deferred service={} reason=empty-recovery lastSuccessfulSync={}",
+                            subscription.service, lastSuccessfulSync);
+                }
+                scheduleReconcileIfNeededLocked();
+                return;
+            }
+            publish(subscription, instances, false, true);
+            return;
+        }
+        publish(subscription, instances, false);
+    }
+
+    private void publish(Subscription subscription, List<UpstreamInstance> instances, boolean authoritativeEvent) {
+        publish(subscription, instances, authoritativeEvent, false);
+    }
+
+    private void publish(Subscription subscription, List<UpstreamInstance> instances,
+                         boolean authoritativeEvent, boolean keepRecoveryPending) {
+        boolean hadFailure = subscription.failure != null;
+        boolean wasRecoveryPending = subscription.recoveryPending;
+        if (!keepRecoveryPending) {
+            if (authoritativeEvent || !instances.isEmpty() || !wasRecoveryPending) {
+                subscription.recoveryPending = false;
+                subscription.emptyConfirmations = 0;
+            }
+        }
         directory.replace(subscription.service, instances);
         lastSuccessfulSync = clock.instant();
-        boolean recovered = subscription.failure != null;
+        boolean recovered = !keepRecoveryPending && (hadFailure || wasRecoveryPending);
         subscription.attempted = true;
         if (recovered) {
-            LOG.info("discovery sync=recovered service={} lastSuccessfulSync={}",
-                    subscription.service, lastSuccessfulSync);
+            LOG.info("discovery sync=recovered service={} instances={} lastSuccessfulSync={}",
+                    subscription.service, instances.size(), lastSuccessfulSync);
         }
         subscription.failure = null;
         subscription.failures = 0;
@@ -348,6 +445,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
         if (recovered) {
             dependencies.recordEvent(Dependency.NACOS_DISCOVERY, "sync_recovered", "success");
         }
+        scheduleReconcileIfNeededLocked();
     }
 
     private void failed(Subscription subscription, String operation) {
@@ -371,6 +469,82 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
                 }
                 attempt(subscription);
             }, delay, TimeUnit.NANOSECONDS);
+        }
+        scheduleReconcileIfNeededLocked();
+    }
+
+    private boolean needsReconcileLocked() {
+        if (closed || !Boolean.TRUE.equals(connected)) {
+            return false;
+        }
+        for (Subscription subscription : subscriptions.values()) {
+            if (subscription.active && (subscription.failure != null || subscription.recoveryPending)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void scheduleReconcileIfNeededLocked() {
+        if (closed) {
+            return;
+        }
+        if (!needsReconcileLocked()) {
+            cancelReconcileLocked();
+            return;
+        }
+        if (reconcileTask != null || reconcileRunning) {
+            return;
+        }
+        long base = reconcileInterval.toNanos();
+        double jitter = retryPolicy.jitter();
+        long delay = Math.max(1, (long) (base * (1 + jitter * (2 * random.getAsDouble() - 1))));
+        long generation = ++reconcileGeneration;
+        try {
+            reconcileTask = scheduler.schedule(() -> reconcilePass(generation), delay, TimeUnit.NANOSECONDS);
+        } catch (RejectedExecutionException exception) {
+            reconcileTask = null;
+            LOG.warn("discovery control unavailable lastSuccessfulSync={}", lastSuccessfulSync);
+        }
+    }
+
+    private void cancelReconcileLocked() {
+        reconcileGeneration++;
+        if (reconcileTask != null) {
+            reconcileTask.cancel(false);
+            reconcileTask = null;
+        }
+    }
+
+    private void reconcilePass(long generation) {
+        List<Subscription> targets = new ArrayList<>();
+        synchronized (gate) {
+            if (closed || generation != reconcileGeneration) {
+                return;
+            }
+            reconcileTask = null;
+            reconcileRunning = true;
+            for (Subscription subscription : subscriptions.values()) {
+                if (subscription.active && (subscription.failure != null || subscription.recoveryPending)) {
+                    targets.add(subscription);
+                }
+            }
+        }
+        try {
+            for (Subscription subscription : targets) {
+                synchronized (gate) {
+                    if (!current(subscription)
+                            || (subscription.failure == null && !subscription.recoveryPending)) {
+                        continue;
+                    }
+                }
+                attempt(subscription);
+            }
+        } finally {
+            synchronized (gate) {
+                reconcileRunning = false;
+                scheduleReconcileIfNeededLocked();
+            }
         }
     }
 
@@ -421,6 +595,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
                 return;
             }
             closed = true;
+            cancelReconcileLocked();
             removed = List.copyOf(subscriptions.values());
             removed.forEach(this::invalidate);
             subscriptions.clear();
@@ -469,6 +644,8 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
         private long sequence;
         private int failures;
         private String failure;
+        private boolean recoveryPending;
+        private int emptyConfirmations;
         private Consumer<List<UpstreamInstance>> listener;
         private Event event;
         private ScheduledFuture<?> retry;

@@ -95,7 +95,7 @@ public final class NacosGatewayRuntime implements SmartLifecycle, AutoCloseable 
         Boolean connected = checkFailed ? Boolean.FALSE : subscriptions.connected();
         Instant lastSuccess = subscriptions.lastSuccessfulSync();
         DependencyState state;
-        if (Boolean.TRUE.equals(connected)) {
+        if (Boolean.TRUE.equals(connected) && !subscriptions.degraded()) {
             state = DependencyState.UP;
         } else if (lastSuccess == null) {
             state = DependencyState.DOWN;

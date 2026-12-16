@@ -5,7 +5,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.TransactionTimedOutException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -49,6 +53,15 @@ public class ApiExceptionHandler {
     public ResponseEntity<ApiError> method(HttpRequestMethodNotSupportedException exception,
                                            HttpServletRequest request) {
         return error(HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", "method not allowed", null, request);
+    }
+
+    @ExceptionHandler({DataAccessException.class, CannotCreateTransactionException.class,
+            TransactionSystemException.class, TransactionTimedOutException.class})
+    public ResponseEntity<ApiError> infrastructure(Exception exception, HttpServletRequest request) {
+        LOG.warn("Management request infrastructure unavailable: {}", exception.getClass().getSimpleName());
+        ApiException safe = ApiException.infrastructure();
+        return ResponseEntity.status(safe.status()).body(new ApiError(safe.code(), safe.getMessage(),
+                RequestContext.requestId(request), null));
     }
 
     @ExceptionHandler(Exception.class)

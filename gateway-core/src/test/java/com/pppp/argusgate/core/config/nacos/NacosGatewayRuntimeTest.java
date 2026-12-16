@@ -2,10 +2,13 @@ package com.pppp.argusgate.core.config.nacos;
 
 import java.net.URI;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.dependency.Dependency;
+import com.pppp.argusgate.core.dependency.DependencyState;
 import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import com.pppp.argusgate.model.config.GatewayConfigCandidate;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -70,6 +74,35 @@ class NacosGatewayRuntimeTest {
         }
         verify(source).close();
         verify(subscriptions).close();
+    }
+
+    @Test
+    void discoveryStaysDegradedUntilCoordinatorConfirmsRecovery() {
+        NacosConfigSource source = mock(NacosConfigSource.class);
+        ServiceSubscriptionCoordinator subscriptions = mock(ServiceSubscriptionCoordinator.class);
+        GatewayConfigStore store = new GatewayConfigStore(
+                candidate("first", "lb://demo-provider"), Clock.systemUTC(), true, null);
+        DependencyStateRegistry dependencies = new DependencyStateRegistry();
+        dependencies.configure(Dependency.NACOS_DISCOVERY, true);
+        NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions, dependencies);
+        try {
+            runtime.start();
+            verify(subscriptions).reconcile(1, Set.of("demo-provider"));
+
+            doReturn(true).when(subscriptions).connected();
+            doReturn(true).when(subscriptions).degraded();
+            doReturn(Instant.parse("2026-12-16T00:00:00Z")).when(subscriptions).lastSuccessfulSync();
+            runtime.checkConnectionsOnce();
+            assertThat(dependencies.status(Dependency.NACOS_DISCOVERY).state())
+                    .isEqualTo(DependencyState.DEGRADED);
+
+            doReturn(false).when(subscriptions).degraded();
+            runtime.checkConnectionsOnce();
+            assertThat(dependencies.status(Dependency.NACOS_DISCOVERY).state())
+                    .isEqualTo(DependencyState.UP);
+        } finally {
+            runtime.close();
+        }
     }
 
     private static GatewayConfigCandidate candidate(String id, String upstream) {

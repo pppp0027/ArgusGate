@@ -20,6 +20,7 @@ public final class ResponseStream {
     private volatile boolean committed;
     private volatile long firstWriteNanos;
     private volatile boolean finished;
+    private volatile CancellationSource cancellationSource = CancellationSource.UNSPECIFIED;
 
     public ResponseStream(Flow.Publisher<byte[]> publisher, Runnable cancelUpstream,
                           Consumer<StreamResult> onTerminal) {
@@ -69,14 +70,29 @@ public final class ResponseStream {
         }
     }
 
+    public CancellationSource cancellationSource() {
+        return cancellationSource;
+    }
+
     /** Deadlines and shutdown can win even before the body is subscribed. Never call out under lock. */
     public void finish(StreamResult result) {
+        finish(result, CancellationSource.UNSPECIFIED);
+    }
+
+    /**
+     * Terminal decision with the cancellation cause. Only the first terminal decision and its
+     * cause are accepted; later completions, deadlines, disconnects or shutdown calls are ignored.
+     */
+    public void finish(StreamResult result, CancellationSource source) {
         Objects.requireNonNull(result);
         synchronized (this) {
             if (finished) {
                 return;
             }
             finished = true;
+            if (result == StreamResult.CANCELLED) {
+                cancellationSource = source == null ? CancellationSource.UNSPECIFIED : source;
+            }
         }
         if (result != StreamResult.COMPLETED) {
             try {
