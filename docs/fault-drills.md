@@ -8,6 +8,8 @@
 
 任务 008 §12 的九项真实 Compose 演练已于 2026-12-08 完成，记录见文末；该次演练的源码快照为 `d8c9b68`，不含随后合并的 008.2.2 实现，版本关系与可复现性边界见对应章节。
 
+**任务 014A 已于 2026-12-15 在隔离 Compose project `argusgate-drill` 中完成 009～013 综合真实组件演练：源码快照 `a603a77`，另叠加任务 014 工作分支的演练/压测脚本；最终复跑 145 项检查中 142 项通过、3 项失败，失败项为已确认的产品行为缺陷/契约偏差（Nacos 发现恢复、PostgreSQL 故障时中心错误码、优雅关闭取消响应状态），详见文末「任务 014A」章节。014B 的 8 类压测基线见 [压测记录](benchmark.md)。**
+
 第 1～6 节继续保留为可复现的操作步骤与预期观察，不与实际结果混写；自动化测试不替代真实环境演练。文末按时间顺序保留 2026-12-06 首轮受阻尝试（801 项）与后续优化自动化验收（824 项）的历史记录，不改写历史；本轮演练未直接覆盖的高并发竞态、慢响应 `504` 与请求取消边界，继续明确标注由确定性自动化测试证明。
 
 ## 1. 准备本地服务与安全证据目录
@@ -492,3 +494,150 @@ docker rm -f -v argusgate-task007-nacos-47ydbv argusgate-task007-redis-47ydbv
 10. 检查日志、审计与 API 响应不含管理令牌、数据库/Nacos 密码、完整配置或 Key 哈希。
 
 演练记录必须写明源码提交、环境、命令、结果和未覆盖项。未执行前，任务 011 只能按“代码与本地集成测试完成”描述。
+
+## 任务 014A 真实 Compose 综合演练记录（2026-12-15）
+
+### 环境、源码与执行边界
+
+- **目的与范围：** 在隔离 Compose project `argusgate-drill` 中串联验证任务 009～013 的 HTTP、Dubbo 泛化、SDK 注册、真实 Redis 限流、配置中心/PostgreSQL/Nacos、灰度、假 LLM 非流式与 SSE，以及 8.8 故障与恢复矩阵。未调用任何真实收费模型或第三方 provider。
+- **宿主机：** 腾讯云 OpenCloudOS 9.4，Linux `6.6.119-49.22.oc9.x86_64`，AMD EPYC 7K62 **4 vCPU**，内存约 3.6 GiB（3,832,578,048 bytes）+ 4 GiB swap，磁盘约 40 GB；Docker 29.6.1、Compose v5.3.0。压测与演练客户端与容器同机，非独立压测机。
+- **源码快照：** 生产 Java 源码与 `a603a77` 一致；`deploy/drill/` 演练/压测脚本、`docs/` 与部署 override 为任务 014 工作分支改动（执行时未提交）。镜像 ID（前 12 位）：`gateway-core` `7d7a0e81f425`、`gateway-center` `c9ff23ee7dc3`、`demo-provider` `d532b31a46a4`、`fake-llm` `c53aaff3cc89`；`deploy/drill/bench_core.py` 与 `verify_core.py` 在服务器侧执行，文档记录的是最终修补后的脚本行为。
+- **隔离与安全：** 只启动本 project 的 10 个容器（Nacos、Redis、PostgreSQL、gateway-center、两个 demo、gateway-core、Prometheus、两个 fake LLM provider）；所有宿主机端口仅绑定 `127.0.0.1`，PostgreSQL 不发布宿主机端口；数据卷独立；`.env` 与 `secrets.json` 权限 `0600` 且不在仓库内；报告不含明文 Key、管理令牌、provider 凭据或完整配置。
+- **环境适配与授权：** 经用户当次授权临时停止原 10 个业务容器（记录在服务器 `/opt/argusgate/pre-drill-containers-014-20261215-221322.txt`，权限 600），演练结束后恢复并核对；服务器侧使用 `docker-compose.drill-limits.yml` 限制内存（gateway 640 MiB、demo 320 MiB×2、fake provider 128 MiB×2、Redis 160 MiB、PostgreSQL 256 MiB、center 384 MiB、Nacos 1 GiB、Prometheus 256 MiB，无 CPU 配额）。默认 `deploy/docker-compose.yml` 的启动行为未改。
+- **执行命令：**
+
+```bash
+cd /opt/argusgate/src-014
+ARGUSGATE_DRILL_RUNTIME_DIR=/opt/argusgate/drill-014 \
+ARGUSGATE_DRILL_ENV_FILE=/opt/argusgate/drill-014/.env \
+./deploy/drill/verify.sh
+```
+
+演练时最终输出为 `/opt/argusgate/drill-014/verify-final2.out`（清理后副本归档在 `/opt/argusgate/evidence/014-20261215/verify-final2.out`），逐项原始聚合证据归档在 [`docs/evidence/fault-drill-2026-12-15.json`](evidence/fault-drill-2026-12-15.json)（脱敏，145 条记录，含每项 check/expected/actual/occurredAt）；服务器证据目录为 `/opt/argusgate/evidence/014-20261215/`。
+
+### 总体结果
+
+最终干净复跑：**145 项检查，142 PASS，3 FAIL**。分组结果：
+
+| 组 | 检查数 | PASS | FAIL | 结论 |
+|---|---:|---:|---:|---|
+| `startup` | 10 | 10 | 0 | 启动、端口、readiness/快照、SDK 注册与 Prometheus 正常 |
+| `http_dubbo` | 19 | 19 | 0 | HTTP/Dubbo 正常路径、错误映射、重试边界、线程隔离正常 |
+| `ratelimit` | 12 | 12 | 0 | 令牌桶并发、维度隔离、429 头/日志/指标、热更新不重置正常 |
+| `config_center` | 23 | 22 | 1 | 发布/回滚/漂移/审计/重启持久化正常；`postgres_write_failure` 违反 503 契约 |
+| `gray` | 11 | 11 | 0 | 稳定分桶、单调性、协议/版本过滤、回退与基线不溢出正常 |
+| `llm_nonstream` | 18 | 18 | 0 | 用量/成本、并发配额、伪造字段拒绝、主备切换正常 |
+| `llm_sse` | 18 | 18 | 0 | 事件顺序、首事件前切换、已输出不拼接、取消/背压/超时/保守结算正常 |
+| `fault_matrix` | 33 | 31 | 2 | 多数故障恢复通过；Nacos 发现恢复与优雅关闭取消状态两项失败 |
+| `final` | 1 | 1 | 0 | 恢复基础配置与 fake provider 默认状态 |
+
+### 8.1 启动与 SDK 注册
+
+- **前置与操作：** `prepare.sh` 完成静态校验、镜像构建/启动与初始配置发布；检查 10 个容器健康与端口绑定；读取 readiness、配置快照与 Prometheus target；停止 demo B 等待 Nacos 收敛后再恢复。
+- **预期：** 10 个服务健康，端口仅 `127.0.0.1`，PostgreSQL 无宿主机端口；readiness `UP`；快照与中心一致；两个 demo 的 HTTP/Dubbo 实例元数据完整；停止 demo B 后实例注销，恢复后重新注册。
+- **实际（10/10 PASS）：**
+  - 10 个容器均为 `running/healthy`；发布端口仅绑定回环（gateway `8080/18081`、Nacos `8848/9848/18080`、Redis `6379`、center `8081`、demo A/B `18082/18083`、Prometheus `9090`、fake provider `18091/18092`）；PostgreSQL 仅显示内部 `5432/tcp`，无宿主机发布。
+  - readiness HTTP 200、`status=UP`，`nacos_config`/`nacos_discovery`/`redis` 均为 `up`；配置快照 `configVersion=2`、`routeCount=16`、`apiKeyCount=2`、`sourceRevision=0a77e7c9d619`，与中心确认内容摘要一致；访问日志 `configVersion=2`、`routeId=http-basic`、`status=200`；Prometheus target 为 `up`（值 `1`）。
+  - Nacos `demo-provider` 与 `demo-dubbo-provider` 各 2 个实例，服务/分组/端口正确：HTTP `8082`、Dubbo `20880`，权重 v1=`5.0`/v2=`1.0`，元数据 `scheme=http/dubbo`、`argusgate.sdk.version=1`、`argusgate.service.version=v1/v2`。停止 demo B 后仅剩 v1 实例（`172.28.0.21:8082`）；恢复后实例数回到 2，HTTP 探针 `200`。
+- **恢复与证据：** 恢复 demo B 后目录与流量正常；见 `startup.*`（`all_services`、`ports_loopback`、`postgres_no_port`、`gateway_readiness`、`config_snapshot`、`sdk_registration`、`sdk_deregister`、`sdk_reregister`、`access_log_config_version`、`prometheus_target`）与完整 JSON。
+
+### 8.2 HTTP 与 Dubbo
+
+- **前置与操作：** 基础配置包含 HTTP echo、Dubbo echo/add/fail/delay 与灰度路由；使用隔离随机 Key 调用，分别停止 v1 实例、停止实例后发 POST、阻塞 Dubbo 调用同时探测普通 HTTP。
+- **预期：** HTTP 正常转发且原始 Key 不到下游；Dubbo 泛化参数转换严格；业务失败 502、超时 504；POST 和非幂等 Dubbo 不重试；可重试 GET 按预算重试；停 v1 后流量走健康 v2；Dubbo 阻塞不占 EventLoop。
+- **实际（19/19 PASS）：**
+  - HTTP echo `200`，下游身份 `apiKeyId=drill-alpha-0003`、`owner=owner-a`、`keyLeaked=false`；访问日志含最终字段与 traceId。
+  - Dubbo echo `200` 返回 `"echo:hello-014"`，日志 `grayCohort=candidate`、`grayVersion=v2`，实际实例 `172.28.0.22:20880`；add `200` 返回 `5`，非法参数 `400 BAD_REQUEST`；fail `502 BAD_GATEWAY`；delay `504 GATEWAY_TIMEOUT`（约 `103.4 ms`，日志 `upstreamAttempts=1`）；无权限路由 `403 FORBIDDEN` 且不调用上游。
+  - POST 到已停止实例返回 `504 GATEWAY_TIMEOUT`（约 `2002.8 ms`），日志 attempts=1，不增加重试指标；静态 GET `max-attempts=3` 返回 `504`（约 `6002.5 ms`），日志 `attempts=3`。
+  - 停止 v1 后健康 v2 处理 GET `200`（约 `5.0 ms`）；阻塞 Dubbo 调用期间普通 HTTP 仍 `200`（约 `6.3 ms`）。
+- **恢复与证据：** 停止的实例在检查后恢复；见 `http_dubbo.*`（含 `*_log`、`post_retry_metric`、`dubbo_event_loop_isolation` 等）。
+
+### 8.3 Redis 限流
+
+- **前置与操作：** 基础配置含 `rate-key`（容量 3）、`rate-owner`（OWNER 维度）、`rate-bench`（高容量）等路由；并发突发、耗尽桶、验证 429 头/日志/指标、维度隔离、热更新容量到 5 再等待补充。
+- **预期：** 成功数不超过容量与补充量；不同 key/owner 互不影响；429 带限流头与 traceId；热更新不重置已有桶，新策略立即生效。
+- **实际（12/12 PASS）：**
+  - 并发突发状态 `[200,200,429,...,200,429...]`，成功/拒绝计数 `3/7`；`429` 带 `x-ratelimit-limit: 3`、`x-ratelimit-remaining: 0`、`retry-after: 1`、`x-ratelimit-reset`、`x-trace-id`；日志 `rateLimitOutcome=rejected`、`rateLimitDimension=API_KEY`、`upstreamAttempts=0`；指标 `allowedDelta=3`、`rejectedDelta=7`。
+  - 不同 Key/OWNER 隔离：key A 耗尽 `[200,200,429]` 时 key B 仍 `200`；热更新发布后 `configVersion=3`，观测应用时延约 `2584 ms`（单次环境观测，受心跳/轮询窗口影响）；耗尽后立即调用仍 `429` 且响应头 `x-ratelimit-limit: 5`、`remaining: 0`（桶未重置）；约 1 秒后按新策略补充，请求恢复 `200`；随后恢复基础策略。
+- **恢复与证据：** `ratelimit.*` 全通过，证据含每次状态、头、日志字段、指标增量和配置版本。
+
+### 8.4 配置中心、Nacos 与回滚
+
+- **前置与操作：** 中心已导入基线；依次创建非法草稿、发布新路由、在途慢请求期间发布灰度比例、回滚历史版本、人工修改 Nacos 制造语义漂移、恢复 Nacos 后重新发布并回滚；停止 PostgreSQL 验证写入失败与重启持久化。
+- **预期：** 非法草稿拒绝且无副作用；发布/回滚在中心、Nacos 和网关快照一致；在途请求固定旧快照；人工漂移进入 `CONFLICT` 且不覆盖；审计记录操作者/原因且不含密钥；PostgreSQL 停止时网关流量不受影响、中心写入返回约定安全错误，重启后版本/审计/确认状态可读。
+- **实际（22/23 PASS，1 项失败）：**
+  - 非法草稿/未知字段被拒且版本、发布状态、Nacos 内容不变；未发布路由 `404 ROUTE_NOT_FOUND`。
+  - 发布新路由后中心任务 `PUBLISHED`、Nacos 回读 `exact match`、网关 `configVersion=5`、`sourceRevision=10c4f36a5e2f`，新路由请求 `200` 且日志记录新版本；在途慢请求在发布到 `configVersion=6` 后仍使用旧快照约 `4017 ms` 后 `200`。
+  - 回滚复制历史内容生成新版本并应用到网关（`sourceRevision` 回到 `0a77e7c9d619`）；回滚后新增路由 `404`；审计包含 `CREATE_DRAFT`/`PUBLISH_FAILED`/`PUBLISH_REQUESTED`/`PUBLISH_SUCCEEDED`/`ROLLBACK_REQUESTED`、操作者 `drill-admin`、原因 `014A change gray basis points while request in flight`，敏感信息泄漏 `false`。
+  - 人工漂移后中心任务 `CONFLICT`、`lastErrorCode=REMOTE_DRIFT`、确认版本不变且未覆盖 Nacos；恢复 Nacos 后重新发布并回滚成功。
+  - PostgreSQL 停止时网关 HTTP 仍 `200`；中心写入失败实际返回 **HTTP 500 `INTERNAL_ERROR`**（本次最终运行约 `28 ms`，耗时受连接池状态影响），响应体安全（不含凭据/异常/堆栈）但**不符合预期的 `503 INFRASTRUCTURE_UNAVAILABLE` 契约**；PostgreSQL 重启后版本 `71/71`、审计 `223/223` 与确认版本一致（`postgres_recovery` PASS）。
+- **恢复与证据：** PostgreSQL 与中心在检查中恢复，基础配置由最终步骤恢复；失败项与证据见 `config_center.postgres_write_failure` 及完整 JSON。
+
+### 8.5 灰度路由
+
+- **前置与操作：** 配置 `demo-gray` 路由基线 v1/候选 v2、`API_KEY_ID` 分桶；Key A 与 Key B 分别验证 HTTP/Dubbo 归属、重复请求稳定性、提高候选比例、停止候选实例验证 `BASELINE` 与 `FAIL` 回退，以及停止基线实例验证不溢出。
+- **预期：** 同一分流键归属稳定；比例只增加候选集合；协议和版本过滤正确；候选不可用按策略回退基线或明确失败；基线失败不溢出候选；日志/指标/快照不泄漏分流键。
+- **实际（11/11 PASS）：**
+  - Key A HTTP 走 `candidate/v2` 实例 `172.28.0.22:8082`，Key B 走 `baseline/v1` 实例 `172.28.0.21:8082`；各重复 3 次归属稳定；Dubbo 同样按 `20880` 协议/版本分别选择 v2/v1；快照扫描无分流键/API Key/owner 泄漏。
+  - 灰度决策指标记录 `cohort=baseline,reason=bucket` 值 3 与 `candidate` 值 4；提高候选比例后 Key B 进入 candidate，Key A 不回退；停止候选后 Key A 仍 `200`，日志 `grayFallback=true, grayVersion=v1`、fallback 指标增量 1；`fallback=FAIL` 返回 `503 SERVICE_UNAVAILABLE` 且 `gray_failed_metric` 增长；基线实例全部停止时基线请求 `503`、不回溢，候选 Key 仍 `200`。
+- **恢复与证据：** 恢复演示实例与基础灰度比例；见 `gray.*`（`snapshot_no_split_key`、`gray_metrics` 等）。
+
+### 8.6 LLM 非流式与配额
+
+- **前置与操作：** 本地 fake primary/fallback 分别监听，配置逻辑模型 `chat-default`、部署模型 `model-a/model-b` 与有限每日配额；发送正常、变用量、伪造控制字段、并发/顺序耗尽、不同 owner 和主备切换请求。
+- **预期：** 返回逻辑名、provider 收部署模型名；控制字段被拒绝；实际 usage 结算且输入/输出价格分别计费；并发不超配额、耗尽不调用 provider；owner 隔离；可切换错误只调用 fallback 一次；已有 usage 的错误不重试。
+- **实际（18/18 PASS）：**
+  - 正常请求 `200`，响应 `model=chat-default`，primary 收到 `model-a` 仅 1 次，usage `10/5/15`，日志 `costMicrounits=5`、`quotaResult=settled`、`failover=false`、`usage_unknown=false`。
+  - 伪造 provider/地址/凭据控制字段返回 `400 BAD_REQUEST`，provider 请求增量 `0`；变用量 `100/20/120` 日志 `costMicrounits=27`（`ceil(100×150000/1e6)+ceil(20×600000/1e6)`）。
+  - 并发配额竞争状态 `[429,200]`，拒绝码 `LLM_QUOTA_EXCEEDED`、`retry-after=30723`，provider 仅调用 1 次；顺序耗尽 `[200,200,200,429]`，provider 3 次；不同 owner 请求 `200`。
+  - primary 503 切换：`deployment=fallback`，primary 1 次、fallback 1 次，成本 6，日志 `failover=true`，指标 `reason=http_503` 增量 1；primary 返回带 usage 的 503 时不切换：primary 1 次、fallback 0 次，响应 `503 SERVICE_UNAVAILABLE`，日志 `failover=false`、`costMicrounits=5`。
+- **恢复与证据：** fake provider 状态每项后重置；见 `llm_nonstream.*`。
+
+### 8.7 LLM SSE
+
+- **前置与操作：** fake provider 支持首字节延迟、首事件前断开、首事件后断开、慢客户端/无 `[DONE]` 等控制；设置较小空闲超时、总时长上限和保守结算条件，逐项发送 SSE 请求。
+- **预期：** 首完整事件先于流结束；心跳/usage/DONE 顺序正确；首事件前超时/断开只切换一次；已输出不拼接 fallback；客户端取消上游并只结算一次；慢客户端不无界缓存；空闲/总时长终止；usage 缺失保守结算并记录原因。
+- **实际（18/18 PASS）：**
+  - 正常流 `200`、`Content-Type: text/event-stream`，事件类型 `[content, heartbeat, content, usage, done]`，首内容约 `17.7 ms`、总时长约 `114.5 ms`；provider 只生成 1 次（`first_event_written=1`），日志 `streamResult=completed, costMicrounits=5`；结束后 `argusgate_llm_streams_active=0`。
+  - 首字节超时约 `1011 ms` 后切换 fallback（`deployment=fallback`，primary 1 次、fallback 1 次），指标 `reason=first_byte_timeout`；首事件前断开切换 fallback（primary `dropped_before_first_event=1`、fallback `first_event_written=1`，指标 `reason=before_body`）。
+  - 首事件输出后断开：fallback 请求 `0`，响应仅已收到事件，`streamResult=aborted`、`failover=false`、`usage_unknown=true`，保守结算增量 `1`、`usage_missing` 增量 `1`；客户端取消后 provider `cancelled=1`、fallback 0 次，日志 `streamResult=cancelled`，配额仅结算一次。
+  - 慢客户端背压期间活动流最多 1、provider 活跃 1、结束后 0（本轮堆内存增量约 1 MiB（GC/采样波动，不作容量结论））；空闲超时约 `2006.3 ms` 返回 `streamResult=idle_timeout`；总时长上限约 `5003.1 ms` 返回 `max_duration`（收到 25 个事件后终止）；缺少 usage 时日志 `usage_unknown=true`、`streamResult=completed`，指标 `usage_missing`/`conservative` 均增量 1。
+- **恢复与证据：** 每项重置 fake provider 状态并恢复默认；见 `llm_sse.*`。
+
+### 8.8 故障与恢复矩阵
+
+| 故障 | 前置/操作 | 预期 | 实际（HTTP/日志/指标/恢复） | 判定 |
+|---|---|---|---|---|
+| 单个 demo 停止 | 停止 demo B，查 Nacos 并恢复 | 实例注销，恢复后重新注册 | 目录 2→1（仅 v1），恢复后回到 2，探针 200 | PASS |
+| 全部 demo 停止 | 停止 A/B 后请求 HTTP 路由 | 503、无实例不误记熔断健康失败 | HTTP 503 `SERVICE_UNAVAILABLE`，`log upstreamAttempts=0`，`healthEventsDelta=0`，无上游调用 | PASS |
+| Redis 停止（FAIL_OPEN） | 停 Redis，访问限流路由、LLM 与普通 HTTP | 限流放行并记 degraded；LLM 配额 fail-closed；普通 HTTP 正常 | readiness HTTP200/整体 UP，组件 `redis=degraded`；限流 `200` 日志 `rateLimitOutcome=degraded`；LLM `503`（`SERVICE_UNAVAILABLE`）且 provider 0 次；普通 HTTP `200` | PASS |
+| Redis 恢复（FAIL_OPEN） | 重启 Redis，不重启网关 | 限流恢复且无需重启 | 连续请求状态 `[200,200,429,...]`，限流重新生效；LLM 配额恢复；随后切 FAIL_CLOSED 验证 `503 RATE_LIMIT_UNAVAILABLE`、`upstreamAttempts=0`、普通 HTTP 200，再恢复 FAIL_OPEN 并重建网关 | PASS |
+| Nacos 停止 | 停 Nacos，查 readiness 与业务 | 旧快照/目录继续服务，readiness 依赖降级 | HTTP 与 Dubbo 均 `200`，配置快照 `configVersion=1`、`sourceRevision=f8347c12660f` 不变；readiness HTTP200 但 `nacos_config`/`nacos_discovery` 均 `degraded` | PASS |
+| Nacos 恢复 | 重启 Nacos，等待同步并发布配置 | 配置发布同步恢复；服务目录恢复实例 | 配置发布同步到 `d893bc569be0` 成功；Nacos 实例数 2；但网关服务目录 gauge 仍 `0`，HTTP 返回 `503 SERVICE_UNAVAILABLE`、`upstreamAttempts=0`；仅重启网关后 gauge=2、HTTP 200 | **FAIL（发现恢复缺陷）** |
+| PostgreSQL 停止 | 停 PostgreSQL，访问网关与中心写入 | 网关流量不受影响；中心安全失败 | 网关 HTTP `200`；中心写入返回 `500 INTERNAL_ERROR`（约 28 ms），响应安全但错误码不符合契约；恢复 PostgreSQL 后版本/审计/确认状态不变 | **FAIL（错误码契约）** |
+| 中心停止 | 停 gateway-center，访问网关与恢复中心 | 网关继续使用 Nacos 当前配置 | 网关 HTTP `200`，快照 `sourceRevision=d893bc569be0` 不变；中心恢复后发布状态可读（确认版本/`stateRevision` 一致） | PASS |
+| primary provider 停止 | 停 primary 后发 LLM 请求，再恢复 | 首事件前切换 fallback，只生成一次 | HTTP `200`，`deployment=fallback`，primary 1 次、fallback 1 次；日志 `failover=true`，指标 `reason=connect` 增量 1；primary 重启后可重新直连 | PASS |
+| fallback 也失败 | primary/fallback 均故障后请求 | 统一错误、无第三次尝试、配额保守结算 | HTTP `503 SERVICE_UNAVAILABLE`，primary 1 次、fallback 1 次；`quotaTotalDelta=1`、`conservativeDelta=1`、`quotaErrorsDelta=0`，日志两侧字段完整 | PASS |
+| 网关优雅关闭 | 预热 Dubbo drain 路由；发起短/长在途请求并停止网关；轮询 readiness | readiness 先降级，短请求 200，长请求取消，退出有界 | readiness 在约 33 ms 起返回 `503 DOWN`，随后连接拒绝；短请求 `200`（约 1520 ms）；长请求客户端收到 **HTTP 500 `INTERNAL_ERROR`**，而访问日志记录 `status=499` 取消，存在响应与日志不一致；容器约 `10704 ms` 退出且停止，重启后加载当前配置 | **FAIL（取消响应状态）** |
+
+### 失败项、已知缺陷与脚本修正记录
+
+**产品行为缺陷/契约偏差（记录证据，修复另拆 014.1 等任务；本任务未重写生产模块）：**
+
+1. **Nacos 重启后网关服务发现不重新同步实例** — `fault_matrix.nacos_discovery_recovery`。Nacos 恢复且配置发布同步成功后，网关 discovery 依赖状态恢复，但服务目录 `argusgate_service_instances{state="available"}` gauge 保持 `0`，普通 HTTP 路由返回 `503 SERVICE_UNAVAILABLE`、`upstreamAttempts=0`；重启 gateway 后恢复为 2 且请求 `200`。影响：Nacos 重启后下游路由需重启网关才能恢复，不能接受为生产高可用行为。
+2. **PostgreSQL 故障时配置中心错误码偏离契约** — `config_center.postgres_write_failure`。数据库停止时创建草稿返回 HTTP `500 INTERNAL_ERROR`，而约定应为 `503 INFRASTRUCTURE_UNAVAILABLE`；最终运行约 28 ms 返回，响应体安全无凭据/堆栈。影响：调用方无法按约定错误码区分基础设施不可用，重试/告警语义不稳定。
+3. **网关优雅关闭取消的在途请求客户端收到 500，与访问日志 499 不一致** — `fault_matrix.graceful_shutdown_inflight`。关闭超时取消长请求时，客户端观察 HTTP `500 INTERNAL_ERROR`，访问日志记录 `status=499`（cancelled）；短请求 `200`，进程退出约 `10.70 s` 有界且 readiness 先降级。影响：客户端无法将取消识别为连接/请求取消，响应码与日志口径不一致。
+
+**演练脚本问题（非产品缺陷，已在最终复跑前修正）：**
+
+- `ratelimit.bucket_exhausted` 原固定最多 3 次 drain 请求，等待回满后可重新 `200`；改为最多 12 次连续请求直到首次 `429`，并记录 `drainStatuses`。
+- `config_center` PostgreSQL 重启等待原误取响应字典的 `"status"` 键导致 `KeyError` 超时；改为检查 `total` 字段。修正后最终复跑 `ratelimit.*` 12/12、`config_center.postgres_recovery` 通过；失败项只剩上述 3 个产品问题。
+
+### 未执行项与证据边界
+
+- **未调用任何真实收费模型或真实第三方 provider：** 未验证真实费用、账单一致性、真实首 token/生成延迟、第三方限流重试或模型返回差异；所有 LLM 证据来自本地 fake provider。
+- **未验证生产多实例与高可用：** 单网关、单中心、单 Nacos、单 Redis、单 PostgreSQL；未执行任务 011 中的双中心实例租约竞争、旧 `lease_token` 越权提交、真实 PostgreSQL 行锁等待交接等并发演练；PostgreSQL 仅验证单中心停止/重启后的持久化读取。
+- **未验证生产网络与安全边界：** 无 TLS、管理面鉴权、反向代理、Kubernetes、备份恢复、网络分区、跨主机延迟/容量。
+- **未做长时间 soak/容量极限：** 未做小时级稳定性、SSE 16 流以上的并发/背压极限、Dubbo 线程池饱和梯度或跨主机压测；单机 4 vCPU 结果不能外推到生产。
+- **真实环境边界：** 服务器使用 Composer override/内存限制及临时停止原 10 个容器；生产 Java 与源码快照 `a603a77` 一致，但 `deploy/drill/` 脚本为工作分支改动，镜像由服务器侧 Maven 适配构建；本记录是单次环境观测与功能/缺陷证据，不是可复现构建或性能结论。
+- **清理与恢复（2026-12-15 23:37～23:41 CST 实际执行）：** `./deploy/drill/cleanup.sh --delete-credentials` 返回 `status=ok`、`composeDownRc=0`、`remaining={containers:0, networks:0, volumes:0}`、`credentialsDeleted=true`；随后删除运行时目录 `/opt/argusgate/drill-014`（含 `.env`、`secrets.json`、初始渲染配置、日志和临时结果）与服务器临时源目录 `/opt/argusgate/src-014`，仅保留脱敏证据在 `/opt/argusgate/evidence/014-20261215/`（权限 700/600）。按预演练清单恢复原 10 个容器：运行集合 `set_match=True`（expected=10/actual=10）；MySQL、Redis、pgvector 为 `healthy`；恢复后 HTTP 复核：`127.0.0.1:80=302`、`172.17.0.1:8081=200`、`172.17.0.1:8082=200`、`127.0.0.1:9999=401`、`127.0.0.1:8091=302`、`127.0.0.1:8083=200`（8081/8082 只绑定 `172.17.0.1`，通过回环访问不可达符合原配置）；`sshd`、`tailscaled` 为 `active`；`argusgate-drill` project 残留容器/网络/数据卷均为 0，未执行全局 prune。本记录只保留脱敏聚合状态、版本、traceId、耗时和日志字段，不含明文凭据或完整配置。

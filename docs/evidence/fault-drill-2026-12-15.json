@@ -1,0 +1,3404 @@
+{
+  "failed": 3,
+  "results": [
+    {
+      "actual": [
+        {
+          "container": "6cf6b7513cf0",
+          "health": "healthy",
+          "service": "nacos",
+          "state": "running"
+        },
+        {
+          "container": "71009bfd2dc9",
+          "health": "healthy",
+          "service": "redis",
+          "state": "running"
+        },
+        {
+          "container": "3344129ee6bf",
+          "health": "healthy",
+          "service": "postgres",
+          "state": "running"
+        },
+        {
+          "container": "09245d31bb5a",
+          "health": "healthy",
+          "service": "gateway-center",
+          "state": "running"
+        },
+        {
+          "container": "2fbc21641691",
+          "health": "healthy",
+          "service": "demo-provider-a",
+          "state": "running"
+        },
+        {
+          "container": "ca5f19edfafd",
+          "health": "healthy",
+          "service": "demo-provider-b",
+          "state": "running"
+        },
+        {
+          "container": "bfd9bc25e543",
+          "health": "healthy",
+          "service": "gateway-core",
+          "state": "running"
+        },
+        {
+          "container": "526b0dde5bb3",
+          "health": "healthy",
+          "service": "prometheus",
+          "state": "running"
+        },
+        {
+          "container": "fa016fa0dc46",
+          "health": "running",
+          "service": "fake-llm-primary",
+          "state": "running"
+        },
+        {
+          "container": "0cfafbbd89fc",
+          "health": "running",
+          "service": "fake-llm-fallback",
+          "state": "running"
+        }
+      ],
+      "check": "all_services",
+      "description": "compose 全部服务健康且运行",
+      "expected": "all running and healthy",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "bad": [],
+        "published": [
+          {
+            "name": "argusgate-drill-gateway-core-1",
+            "ports": "127.0.0.1:8080->8080/tcp, 127.0.0.1:18081->18081/tcp"
+          },
+          {
+            "name": "argusgate-drill-prometheus-1",
+            "ports": "127.0.0.1:9090->9090/tcp"
+          },
+          {
+            "name": "argusgate-drill-fake-llm-primary-1",
+            "ports": "127.0.0.1:18091->8088/tcp"
+          },
+          {
+            "name": "argusgate-drill-demo-provider-b-1",
+            "ports": "127.0.0.1:18083->8082/tcp"
+          },
+          {
+            "name": "argusgate-drill-demo-provider-a-1",
+            "ports": "127.0.0.1:18082->8082/tcp"
+          },
+          {
+            "name": "argusgate-drill-fake-llm-fallback-1",
+            "ports": "127.0.0.1:18092->8088/tcp"
+          },
+          {
+            "name": "argusgate-drill-gateway-center-1",
+            "ports": "127.0.0.1:8081->8081/tcp"
+          },
+          {
+            "name": "argusgate-drill-postgres-1",
+            "ports": "5432/tcp"
+          },
+          {
+            "name": "argusgate-drill-redis-1",
+            "ports": "127.0.0.1:6379->6379/tcp"
+          },
+          {
+            "name": "argusgate-drill-nacos-1",
+            "ports": "5353/tcp, 127.0.0.1:8848->8848/tcp, 9080/tcp, 5353/udp, 127.0.0.1:9848->9848/tcp, 127.0.0.1:18080->8080/tcp"
+          }
+        ]
+      },
+      "check": "ports_loopback",
+      "description": "所有发布端口仅绑定 127.0.0.1",
+      "expected": "no non-loopback bindings",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:45+0800",
+      "passed": true
+    },
+    {
+      "actual": "5432/tcp",
+      "check": "postgres_no_port",
+      "description": "PostgreSQL 未发布宿主机端口",
+      "expected": "no published port",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "components": [
+          {
+            "dependency": "nacos_config",
+            "enabled": true,
+            "lastSuccess": "2026-12-15T15:31:33.846095972Z",
+            "state": "up"
+          },
+          {
+            "dependency": "nacos_discovery",
+            "enabled": true,
+            "lastSuccess": "2026-12-15T15:31:19.242577846Z",
+            "state": "up"
+          },
+          {
+            "dependency": "redis",
+            "enabled": true,
+            "lastSuccess": "2026-12-15T15:31:19.091102126Z",
+            "state": "up"
+          }
+        ],
+        "http": 200,
+        "status": "UP"
+      },
+      "check": "gateway_readiness",
+      "description": "网关 readiness UP 且依赖组件均为 up/disabled",
+      "expected": "HTTP 200 UP",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "apiKeyCount": 2,
+        "configVersion": 2,
+        "routeCount": 16,
+        "sourceRevision": "0a77e7c9d619"
+      },
+      "check": "config_snapshot",
+      "description": "配置快照 sourceRevision 与中心 confirm 内容摘要一致",
+      "expected": {
+        "sourceRevision": "0a77e7c9d619"
+      },
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "demo-dubbo-provider": {
+          "complete": true,
+          "instances": [
+            {
+              "enabled": true,
+              "healthy": true,
+              "ip": "172.28.0.21",
+              "metadata": {
+                "argusgate.sdk.version": "1",
+                "argusgate.service.version": "v1",
+                "scheme": "dubbo"
+              },
+              "port": 20880,
+              "weight": 5.0
+            },
+            {
+              "enabled": true,
+              "healthy": true,
+              "ip": "172.28.0.22",
+              "metadata": {
+                "argusgate.sdk.version": "1",
+                "argusgate.service.version": "v2",
+                "scheme": "dubbo"
+              },
+              "port": 20880,
+              "weight": 1.0
+            }
+          ]
+        },
+        "demo-provider": {
+          "complete": true,
+          "instances": [
+            {
+              "enabled": true,
+              "healthy": true,
+              "ip": "172.28.0.21",
+              "metadata": {
+                "argusgate.sdk.version": "1",
+                "argusgate.service.version": "v1",
+                "scheme": "http"
+              },
+              "port": 8082,
+              "weight": 5.0
+            },
+            {
+              "enabled": true,
+              "healthy": true,
+              "ip": "172.28.0.22",
+              "metadata": {
+                "argusgate.sdk.version": "1",
+                "argusgate.service.version": "v2",
+                "scheme": "http"
+              },
+              "port": 8082,
+              "weight": 1.0
+            }
+          ]
+        }
+      },
+      "check": "sdk_registration",
+      "description": "Nacos 中实例服务、分组、权重、协议和版本元数据正确",
+      "expected": {
+        "demo-dubbo-provider": [
+          [
+            "v1",
+            "20880",
+            5.0
+          ],
+          [
+            "v2",
+            "20880",
+            1.0
+          ]
+        ],
+        "demo-provider": [
+          [
+            "v1",
+            "8082",
+            5.0
+          ],
+          [
+            "v2",
+            "8082",
+            1.0
+          ]
+        ]
+      },
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:45+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        {
+          "healthy": true,
+          "port": 8082,
+          "version": "v1"
+        }
+      ],
+      "check": "sdk_deregister",
+      "description": "停止 demo B 后 Nacos 仅保留 v1 实例",
+      "expected": "1 instance v1",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:50+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "instances": 2,
+        "probeStatus": 200
+      },
+      "check": "sdk_reregister",
+      "description": "恢复 demo B 后重新注册且网关流量正常",
+      "expected": "2 instances and HTTP 200",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:57+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "configVersion": "2",
+          "routeId": "http-basic",
+          "status": "200"
+        },
+        "logFound": true,
+        "traceId": "36d5bc03-bf81-4e91-b576-0774cbb21461"
+      },
+      "check": "access_log_config_version",
+      "description": "访问日志 configVersion 与快照一致",
+      "expected": {
+        "configVersion": "2",
+        "routeId": "http-basic",
+        "status": "200"
+      },
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:57+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        1797348717.929,
+        "1"
+      ],
+      "check": "prometheus_target",
+      "description": "Prometheus 抓取 gateway-core 正常",
+      "expected": "up == 1",
+      "group": "startup",
+      "occurredAt": "2026-12-15T23:31:57+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "apiKeyId": "drill-alpha-0003",
+        "keyLeaked": false,
+        "owner": "owner-a",
+        "status": 200
+      },
+      "check": "http_echo",
+      "description": "HTTP echo 正常转发，身份头正确且原始 API Key 不到达下游",
+      "expected": "200, identity forwarded, no raw key",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:57+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "apiKeyId": "drill-alpha-0003",
+          "authFailure": "-",
+          "errorCode": "-",
+          "routeId": "http-basic",
+          "status": "200",
+          "upstreamAttempts": "1"
+        },
+        "logFound": true,
+        "traceId": "6575121b-cbe6-4839-965d-c63ef201bded"
+      },
+      "check": "http_echo_log",
+      "description": "HTTP 转发访问日志字段完整",
+      "expected": {
+        "apiKeyId": "drill-alpha-0003",
+        "authFailure": "-",
+        "errorCode": "-",
+        "routeId": "http-basic",
+        "status": "200",
+        "upstreamAttempts": "1"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "body": "\"echo:hello-014\"",
+        "status": 200
+      },
+      "check": "dubbo_echo",
+      "description": "Dubbo echo 泛化调用成功并按 API Key 分桶到 v2 候选",
+      "expected": "200 \"echo:hello-014\"",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "grayCohort": "candidate",
+          "grayFallback": "false",
+          "grayVersion": "v2",
+          "routeId": "demo-dubbo-echo",
+          "status": "200"
+        },
+        "logFound": true,
+        "traceId": "c30adf11-52fb-4622-81e9-18f0edca1f92"
+      },
+      "check": "dubbo_echo_log",
+      "description": "Dubbo echo 日志记录灰度候选与版本",
+      "expected": {
+        "grayCohort": "candidate",
+        "grayFallback": "false",
+        "grayVersion": "v2",
+        "routeId": "demo-dubbo-echo",
+        "status": "200"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "badCode": "BAD_REQUEST",
+        "badStatus": 400,
+        "okBody": "5",
+        "okStatus": 200
+      },
+      "check": "dubbo_add",
+      "description": "Dubbo add 泛化调用成功且参数类型转换严格",
+      "expected": {
+        "add": 5,
+        "badType": "400 BAD_REQUEST"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "routeId": "demo-dubbo-add",
+          "status": "200",
+          "upstreamAttempts": "1"
+        },
+        "logFound": true,
+        "traceId": "43493abf-58be-470c-aa05-fdc539b9bf8d"
+      },
+      "check": "dubbo_add_log",
+      "description": "Dubbo add 访问日志记录正常尝试",
+      "expected": {
+        "routeId": "demo-dubbo-add",
+        "status": "200",
+        "upstreamAttempts": "1"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "body": "{\"code\":\"BAD_GATEWAY\",\"message\":\"bad gateway\",\"traceId\":\"9744c06c-559b-431a-9475-a2823614de70\"}",
+        "code": "BAD_GATEWAY",
+        "status": 502
+      },
+      "check": "dubbo_fail",
+      "description": "Dubbo fail 返回统一安全错误",
+      "expected": "502 BAD_GATEWAY without internal detail",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "BAD_GATEWAY",
+          "routeId": "demo-dubbo-fail",
+          "status": "502",
+          "upstreamAttempts": "1"
+        },
+        "logFound": true,
+        "traceId": "9744c06c-559b-431a-9475-a2823614de70"
+      },
+      "check": "dubbo_fail_log",
+      "description": "Dubbo fail 日志 errorCode 与尝试次数",
+      "expected": {
+        "errorCode": "BAD_GATEWAY",
+        "routeId": "demo-dubbo-fail",
+        "status": "502",
+        "upstreamAttempts": "1"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "GATEWAY_TIMEOUT",
+        "elapsedMs": 104.391,
+        "status": 504
+      },
+      "check": "dubbo_delay",
+      "description": "Dubbo delay 超时返回 504 且非幂等不重试",
+      "expected": "504 GATEWAY_TIMEOUT",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "GATEWAY_TIMEOUT",
+          "routeId": "demo-dubbo-delay",
+          "status": "504",
+          "upstreamAttempts": "1"
+        },
+        "logFound": true,
+        "traceId": "38e38d58-b740-4d78-905e-1f216bf25330"
+      },
+      "check": "dubbo_delay_log",
+      "description": "Dubbo delay 超时日志记录单次尝试",
+      "expected": {
+        "errorCode": "GATEWAY_TIMEOUT",
+        "routeId": "demo-dubbo-delay",
+        "status": "504",
+        "upstreamAttempts": "1"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "FORBIDDEN",
+        "status": 403
+      },
+      "check": "forbidden_route",
+      "description": "key B 无权限路由返回 403 且不调用上游",
+      "expected": "403 FORBIDDEN",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "apiKeyId": "-",
+          "authFailure": "forbidden",
+          "errorCode": "FORBIDDEN",
+          "owner": "-",
+          "routeId": "demo-dubbo-add",
+          "status": "403",
+          "upstreamAttempts": "0"
+        },
+        "logFound": true,
+        "traceId": "01321f9d-d98e-451b-8c8c-de9c91d98fc6"
+      },
+      "check": "forbidden_log",
+      "description": "鉴权失败访问日志字段",
+      "expected": {
+        "apiKeyId": "-",
+        "authFailure": "forbidden",
+        "errorCode": "FORBIDDEN",
+        "owner": "-",
+        "routeId": "demo-dubbo-add",
+        "status": "403",
+        "upstreamAttempts": "0"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:31:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "GATEWAY_TIMEOUT",
+        "elapsedMs": 2004.997,
+        "status": 504
+      },
+      "check": "post_no_retry",
+      "description": "POST 到已停止实例返回确定超时错误且不自动重试",
+      "expected": "504 GATEWAY_TIMEOUT after route timeout",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:08+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "GATEWAY_TIMEOUT",
+          "routeId": "http-post-retry",
+          "status": "504",
+          "upstreamAttempts": "1"
+        },
+        "logFound": true,
+        "traceId": "f6b9c30c-8465-4648-b998-5f721732e590"
+      },
+      "check": "post_no_retry_log",
+      "description": "POST 请求上游尝试数为 1",
+      "expected": {
+        "errorCode": "GATEWAY_TIMEOUT",
+        "routeId": "http-post-retry",
+        "status": "504",
+        "upstreamAttempts": "1"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:08+0800",
+      "passed": true
+    },
+    {
+      "actual": 0.0,
+      "check": "post_retry_metric",
+      "description": "POST 不增加重试指标",
+      "expected": 0,
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:08+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "GATEWAY_TIMEOUT",
+        "elapsedMs": 6004.834,
+        "status": 504
+      },
+      "check": "get_static_retry",
+      "description": "静态 GET 路由按 max-attempts=3 重试后返回确定错误",
+      "expected": "504 GATEWAY_TIMEOUT after 3 attempts",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:14+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "GATEWAY_TIMEOUT",
+          "routeId": "http-get-retry-static",
+          "status": "504",
+          "upstreamAttempts": "3"
+        },
+        "logFound": true,
+        "traceId": "c85fd65f-240a-44d6-8bcf-4230d72c89cb"
+      },
+      "check": "get_static_retry_log",
+      "description": "静态 GET 重试访问日志 attempts=3",
+      "expected": {
+        "errorCode": "GATEWAY_TIMEOUT",
+        "routeId": "http-get-retry-static",
+        "status": "504",
+        "upstreamAttempts": "3"
+      },
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:14+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "elapsedMs": 7.528,
+        "status": 200
+      },
+      "check": "lb_failover_instance",
+      "description": "停止 v1 后安全 GET 由健康 v2 实例成功处理",
+      "expected": 200,
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:14+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "dubboStatus": 200,
+        "httpElapsedMs": 8.847,
+        "httpStatus": 200
+      },
+      "check": "dubbo_event_loop_isolation",
+      "description": "Dubbo 阻塞调用期间普通 HTTP 仍快速响应",
+      "expected": "both 200, HTTP < 800ms",
+      "group": "http_dubbo",
+      "occurredAt": "2026-12-15T23:32:23+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "accepted": 3,
+        "rejected": 7,
+        "statuses": [
+          429,
+          200,
+          200,
+          200,
+          429,
+          429,
+          429,
+          429,
+          429,
+          429
+        ]
+      },
+      "check": "burst_limit",
+      "description": "并发请求成功数不超过容量与补充量",
+      "expected": "accepted <= 4, rejected >= 1, statuses 200/429",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:26+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "RATE_LIMITED",
+        "headers": {
+          "retry-after": "1",
+          "x-ratelimit-limit": "3",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": "1797348749",
+          "x-trace-id": "a9db8447-b650-44d9-b279-a41c8f67175a"
+        },
+        "status": 429
+      },
+      "check": "429_headers",
+      "description": "429 带限流头、Retry-After 和 traceId",
+      "expected": "429 RATE_LIMITED + headers",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:26+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "RATE_LIMITED",
+          "rateLimitDimension": "API_KEY",
+          "rateLimitOutcome": "rejected",
+          "rateLimitRemaining": "0",
+          "routeId": "rate-key",
+          "status": "429",
+          "upstreamAttempts": "0"
+        },
+        "logFound": true,
+        "traceId": "a9db8447-b650-44d9-b279-a41c8f67175a"
+      },
+      "check": "429_log",
+      "description": "429 访问日志记录限流拒绝且未调用上游",
+      "expected": {
+        "errorCode": "RATE_LIMITED",
+        "rateLimitDimension": "API_KEY",
+        "rateLimitOutcome": "rejected",
+        "rateLimitRemaining": "0",
+        "routeId": "rate-key",
+        "status": "429",
+        "upstreamAttempts": "0"
+      },
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:26+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "allowedDelta": 3.0,
+        "rejectedDelta": 7.0
+      },
+      "check": "rate_metrics",
+      "description": "限流决策指标记录 allowed/rejected 变化",
+      "expected": {
+        "allowedDelta": 3,
+        "rejectedDelta": 7
+      },
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:26+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "limit": "3",
+        "status": 200
+      },
+      "check": "key_isolation",
+      "description": "不同 API Key 限流桶互不影响",
+      "expected": 200,
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:26+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "keyBRemaining": "2"
+      },
+      "check": "key_a_bucket",
+      "description": "key A 耗尽后 key B 响应头记录",
+      "expected": "record only",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:26+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "keyA": [
+          200,
+          200,
+          429
+        ],
+        "keyB": 200
+      },
+      "check": "owner_dimension",
+      "description": "OWNER 维度耗尽后同 owner 429、不同 owner 互不影响",
+      "expected": "[200,200,429] then keyB 200",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:28+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "drainStatuses": [
+          200,
+          200,
+          429
+        ],
+        "status": 429
+      },
+      "check": "bucket_exhausted",
+      "description": "热更新前 API Key 桶已耗尽",
+      "expected": 429,
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:28+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "applyLatencyMs": 2584.2,
+        "configVersion": 3,
+        "versionId": "a7cdb859-050b-4987-8887-aeb17ed12db0"
+      },
+      "check": "hot_update_latency",
+      "description": "配置热更新应用时延观测",
+      "expected": "record only",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:31+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "callDelayMs": 4.3,
+        "headers": {
+          "x-ratelimit-limit": "5",
+          "x-ratelimit-remaining": "0"
+        },
+        "status": 429
+      },
+      "check": "hot_update_no_reset",
+      "description": "热更新不重置已有令牌桶（耗尽后立即请求仍 429，但使用新容量）",
+      "expected": "429, limit=5, remaining=0",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:31+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "limit": "5",
+        "remaining": "0",
+        "status": 200
+      },
+      "check": "hot_update_refill",
+      "description": "约 1 秒后按新策略补充令牌并允许请求",
+      "expected": 200,
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:32+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "gatewaySourceRevision": "0a77e7c9d619"
+      },
+      "check": "restore_base",
+      "description": "恢复基础限流策略",
+      "expected": "record only",
+      "group": "ratelimit",
+      "occurredAt": "2026-12-15T23:32:35+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "CONFIG_VALIDATION_FAILED",
+        "field": "$.routes[8]",
+        "message": "{\"code\":\"CONFIG_VALIDATION_FAILED\",\"message\":\"configuration validation failed\",\"requestId\":\"a16d1741-01ce-45c6-94af-f6c2caa83d98\",\"field\":\"$.routes[8]\"}",
+        "status": 400
+      },
+      "check": "invalid_draft",
+      "description": "草稿校验拒绝未知字段且不创建版本",
+      "expected": "400 CONFIG_VALIDATION_FAILED with field",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:35+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "desiredVersion": "741dda60-935f-4a84-b695-7b21da6731e5",
+        "stateRevision": 67
+      },
+      "check": "invalid_no_side_effect",
+      "description": "非法草稿不改变版本、发布状态和 Nacos 内容",
+      "expected": {
+        "desiredVersion": "741dda60-935f-4a84-b695-7b21da6731e5",
+        "stateRevision": 67
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:35+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "ROUTE_NOT_FOUND",
+        "status": 404
+      },
+      "check": "route_before_publish",
+      "description": "发布新路由前请求返回 404 ROUTE_NOT_FOUND",
+      "expected": "404 ROUTE_NOT_FOUND",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:35+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "ROUTE_NOT_FOUND",
+          "routeId": "-",
+          "status": "404",
+          "upstreamAttempts": "0"
+        },
+        "logFound": true,
+        "traceId": "8961b344-7caa-4882-a691-cfe69e4d54a2"
+      },
+      "check": "route_before_publish_log",
+      "description": "未匹配路由访问日志",
+      "expected": {
+        "errorCode": "ROUTE_NOT_FOUND",
+        "routeId": "-",
+        "status": "404",
+        "upstreamAttempts": "0"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:35+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "centerTask": "PUBLISHED",
+        "confirmedVersion": "63fb68b4-2196-4b3f-b383-46faf784139b",
+        "gatewayConfigVersion": 5,
+        "gatewaySourceRevision": "10c4f36a5e2f",
+        "nacosReadback": "exact match"
+      },
+      "check": "publish_v2",
+      "description": "发布新路由后中心、Nacos 与网关配置一致",
+      "expected": {
+        "confirmedVersion": "63fb68b4-2196-4b3f-b383-46faf784139b",
+        "gatewaySourceRevision": "10c4f36a5e2f"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:37+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "configVersion": 5,
+        "status": 200
+      },
+      "check": "new_route_active",
+      "description": "发布新路由后新请求成功使用新快照",
+      "expected": 200,
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:37+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "configVersion": "5",
+          "routeId": "http-hot",
+          "status": "200"
+        },
+        "logFound": true,
+        "traceId": "78058835-252c-4c0d-ba64-52a85a60d0dd"
+      },
+      "check": "new_route_log",
+      "description": "新路由访问日志记录新 configVersion",
+      "expected": {
+        "configVersion": "5",
+        "routeId": "http-hot",
+        "status": "200"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:37+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "elapsedMs": 4017.5,
+        "publishedConfigVersion": 6,
+        "status": 200
+      },
+      "check": "inflight_old_snapshot",
+      "description": "在途慢请求继续使用旧快照并成功完成",
+      "expected": 200,
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:41+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "configVersion": "5",
+          "routeId": "demo-dubbo-slow",
+          "status": "200"
+        },
+        "logFound": true,
+        "traceId": "ac7610b8-795c-4bc7-a80f-179cb4f46273"
+      },
+      "check": "inflight_old_log",
+      "description": "在途请求日志 configVersion 仍为进入时快照",
+      "expected": {
+        "configVersion": "5",
+        "routeId": "demo-dubbo-slow",
+        "status": "200"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:41+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "gatewaySourceRevision": "0a77e7c9d619",
+        "sha256": "0a77e7c9d6199e4fe8d2c9513337edb48d4e0fb6d2b5524f4dc4fb3480dd5357",
+        "sourceVersionId": "6d954a35-0517-4041-986b-f8080d81461b",
+        "versionId": "838f16fe-a26e-445c-91b1-a8d65b0d7a41"
+      },
+      "check": "rollback_copy",
+      "description": "回滚复制历史内容创建新版本并应用到网关",
+      "expected": {
+        "sha256": "0a77e7c9d6199e4fe8d2c9513337edb48d4e0fb6d2b5524f4dc4fb3480dd5357",
+        "sourceVersionId": "6d954a35-0517-4041-986b-f8080d81461b"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "ROUTE_NOT_FOUND",
+        "status": 404
+      },
+      "check": "rollback_route_removed",
+      "description": "回滚后新增路由再次返回 404",
+      "expected": "404 ROUTE_NOT_FOUND",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "actions": [
+          "CREATE_DRAFT",
+          "PUBLISH_FAILED",
+          "PUBLISH_REQUESTED",
+          "PUBLISH_SUCCEEDED",
+          "ROLLBACK_REQUESTED"
+        ],
+        "actors": [
+          "drill-admin"
+        ],
+        "changeReason": "014A change gray basis points while request in flight",
+        "sensitiveLeak": false
+      },
+      "check": "audit",
+      "description": "审计包含操作者、版本、动作和结果，版本详情记录原因且不含密钥",
+      "expected": "actions/actor/changeReason/result present, no secret",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "gatewaySourceRevision": "5cb9bcc5d240",
+        "gatewayStatus": 200,
+        "nacosReadback": true,
+        "nacosSha256": "5cb9bcc5d240c2daeaaaa4152f4a14d987d582ea997723c121e9e95a7ad2219e"
+      },
+      "check": "manual_drift_applied",
+      "description": "直接写 Nacos 制造语义漂移",
+      "expected": "record only",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "status": 202
+      },
+      "check": "drift_publish_accepted",
+      "description": "漂移后发布请求被异步接受",
+      "expected": 202,
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "blockingReason": null,
+        "blockingTaskStatus": null,
+        "confirmedUnchanged": true,
+        "lastErrorCode": "REMOTE_DRIFT",
+        "nacosStillDrifted": true,
+        "taskStatus": "CONFLICT"
+      },
+      "check": "drift_conflict",
+      "description": "人工漂移后中心进入 CONFLICT 且不强制覆盖 Nacos",
+      "expected": {
+        "lastErrorCode": "REMOTE_DRIFT",
+        "nacosStillDrifted": true,
+        "taskStatus": "CONFLICT"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "stateRevision": 71,
+        "status": 202
+      },
+      "check": "drift_recovery_publish_accepted",
+      "description": "手工恢复 Nacos 后可重新发布",
+      "expected": 202,
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "confirmedVersion": "cfb508c4-70bf-4c41-9db3-48ab9138cc78",
+        "taskStatus": "PUBLISHED"
+      },
+      "check": "drift_recovery_publish",
+      "description": "恢复后的发布任务完成且网关应用",
+      "expected": {
+        "confirmedVersion": "cfb508c4-70bf-4c41-9db3-48ab9138cc78",
+        "taskStatus": "PUBLISHED"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:47+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "gatewaySourceRevision": "0a77e7c9d619",
+        "sourceVersionId": "6d954a35-0517-4041-986b-f8080d81461b",
+        "versionId": "aec77aaa-72a6-4f07-81ce-bc5c620c9a4b"
+      },
+      "check": "drift_recovery_rollback",
+      "description": "恢复后回滚到基础内容",
+      "expected": {
+        "sha256": "0a77e7c9d6199e4fe8d2c9513337edb48d4e0fb6d2b5524f4dc4fb3480dd5357"
+      },
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:50+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "elapsedMs": 7.858,
+        "status": 200
+      },
+      "check": "postgres_down_gateway",
+      "description": "PostgreSQL 停止时已有网关流量不受影响",
+      "expected": 200,
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:51+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "body": "{\"code\":\"INTERNAL_ERROR\",\"message\":\"internal server error\",\"requestId\":\"59a31a09-f5c1-4a84-89c8-31a0c3969ffa\",\"field\":null}",
+        "code": "INTERNAL_ERROR",
+        "elapsedMs": 28.265,
+        "error": null,
+        "status": 500
+      },
+      "check": "postgres_write_failure",
+      "description": "PostgreSQL 停止时中心写入失败且返回安全错误",
+      "expected": "503 INFRASTRUCTURE_UNAVAILABLE",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:51+0800",
+      "passed": false
+    },
+    {
+      "actual": {
+        "body": "{\"code\":\"INTERNAL_ERROR\",\"message\":\"internal server error\",\"requestId\":\"59a31a09-f5c1-4a84-89c8-31a0c3969ffa\",\"field\":null}",
+        "code": "INTERNAL_ERROR",
+        "status": 500
+      },
+      "check": "postgres_write_safe_failure",
+      "description": "PostgreSQL 停止时中心写失败响应安全且不含连接/异常细节",
+      "expected": "safe 5xx body, no credentials or stack",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:51+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "elapsedMs": 42.8
+      },
+      "check": "postgres_write_timing",
+      "description": "PostgreSQL 故障写入失败耗时",
+      "expected": "record only",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:32:51+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "auditAfter": 223,
+        "auditBefore": 223,
+        "confirmedAfter": "aec77aaa-72a6-4f07-81ce-bc5c620c9a4b",
+        "confirmedBefore": "aec77aaa-72a6-4f07-81ce-bc5c620c9a4b",
+        "versionsAfter": 71,
+        "versionsBefore": 71
+      },
+      "check": "postgres_recovery",
+      "description": "PostgreSQL 重启后版本、审计和发布状态仍可读且一致",
+      "expected": "counts and confirmed version unchanged",
+      "group": "config_center",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "grayCohort": "candidate",
+        "grayFallback": "false",
+        "grayVersion": "v2",
+        "status": "200",
+        "upstreamInstance": "172.28.0.22#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+      },
+      "check": "gray_http_key_a",
+      "description": "key A HTTP 灰度首请求日志",
+      "expected": "record only",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "grayCohort": "baseline",
+        "grayFallback": "false",
+        "grayVersion": "v1",
+        "status": "200",
+        "upstreamInstance": "172.28.0.21#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+      },
+      "check": "gray_http_key_b",
+      "description": "key B HTTP 灰度首请求日志",
+      "expected": "record only",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "keyA": [
+          {
+            "grayCohort": "candidate",
+            "grayFallback": "false",
+            "grayVersion": "v2",
+            "upstreamInstance": "172.28.0.22#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+          },
+          {
+            "grayCohort": "candidate",
+            "grayFallback": "false",
+            "grayVersion": "v2",
+            "upstreamInstance": "172.28.0.22#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+          },
+          {
+            "grayCohort": "candidate",
+            "grayFallback": "false",
+            "grayVersion": "v2",
+            "upstreamInstance": "172.28.0.22#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+          }
+        ],
+        "keyB": [
+          {
+            "grayCohort": "baseline",
+            "grayFallback": "false",
+            "grayVersion": "v1",
+            "upstreamInstance": "172.28.0.21#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+          },
+          {
+            "grayCohort": "baseline",
+            "grayFallback": "false",
+            "grayVersion": "v1",
+            "upstreamInstance": "172.28.0.21#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+          },
+          {
+            "grayCohort": "baseline",
+            "grayFallback": "false",
+            "grayVersion": "v1",
+            "upstreamInstance": "172.28.0.21#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+          }
+        ]
+      },
+      "check": "gray_http_stable",
+      "description": "同一分流键多次请求稳定进入固定版本（HTTP）",
+      "expected": "keyA candidate v2, keyB baseline v1",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "keyA": {
+          "grayCohort": "candidate",
+          "grayVersion": "v2",
+          "upstreamInstance": "172.28.0.22#20880#DEFAULT#DEFAULT_GROUP@@demo-dubbo-provider"
+        },
+        "keyB": {
+          "grayCohort": "baseline",
+          "grayVersion": "v1",
+          "upstreamInstance": "172.28.0.21#20880#DEFAULT#DEFAULT_GROUP@@demo-dubbo-provider"
+        }
+      },
+      "check": "gray_dubbo_protocol_version",
+      "description": "Dubbo 按协议和版本过滤实例且分桶与 HTTP 一致",
+      "expected": "keyA candidate v2/.22, keyB baseline v1/.21",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "leaks": []
+      },
+      "check": "snapshot_no_split_key",
+      "description": "配置快照不记录 API Key ID、owner 或原始分流键",
+      "expected": "no split key identifiers",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        {
+          "labels": {
+            "cohort": "baseline",
+            "reason": "bucket",
+            "route": "demo-gray"
+          },
+          "line": "argusgate_gray_decisions_total{cohort=\"baseline\",reason=\"bucket\",route=\"demo-gray\"}",
+          "value": 3.0
+        },
+        {
+          "labels": {
+            "cohort": "candidate",
+            "reason": "bucket",
+            "route": "demo-gray"
+          },
+          "line": "argusgate_gray_decisions_total{cohort=\"candidate\",reason=\"bucket\",route=\"demo-gray\"}",
+          "value": 4.0
+        }
+      ],
+      "check": "gray_metrics",
+      "description": "灰度决策指标按 cohort 区分",
+      "expected": "candidate and baseline counters",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:01+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "keyA": {
+          "grayCohort": "candidate",
+          "grayVersion": "v2"
+        },
+        "keyB": {
+          "grayCohort": "candidate",
+          "grayVersion": "v2"
+        }
+      },
+      "check": "gray_ratio_monotonic",
+      "description": "提高候选比例只增加候选集合，不把已有候选打回基线",
+      "expected": "both candidate v2",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:04+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "log": {
+          "grayCohort": "candidate",
+          "grayFallback": "true",
+          "grayVersion": "v1",
+          "upstreamInstance": "172.28.0.21#8082#DEFAULT#DEFAULT_GROUP@@demo-provider"
+        },
+        "metricFallbackDelta": 1.0,
+        "status": 200
+      },
+      "check": "candidate_fallback_baseline",
+      "description": "候选实例全停时按 BASELINE 回退且日志/指标记录 fallback",
+      "expected": "200 baseline v1 with grayFallback=true",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:14+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "SERVICE_UNAVAILABLE",
+        "elapsedMs": 2.907,
+        "status": 503
+      },
+      "check": "candidate_fallback_fail",
+      "description": "候选实例全停且 fallback=FAIL 时明确失败",
+      "expected": "503 SERVICE_UNAVAILABLE",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:16+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "failedMetricAfter": 1.0,
+        "failedMetricBefore": 1.0
+      },
+      "check": "gray_failed_metric",
+      "description": "fallback=FAIL 指标观测",
+      "expected": "record only",
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:16+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "baselineCode": "SERVICE_UNAVAILABLE",
+        "baselineLogCohort": "baseline",
+        "baselineStatus": 503,
+        "candidateStatus": 200
+      },
+      "check": "baseline_no_overflow",
+      "description": "基线实例失败不溢出到候选，候选请求仍可成功",
+      "expected": {
+        "baseline": "503 SERVICE_UNAVAILABLE",
+        "candidate": 200
+      },
+      "group": "gray",
+      "occurredAt": "2026-12-15T23:33:31+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "deployment": "primary",
+        "fallbackRequests": 0,
+        "model": "chat-default",
+        "primaryModels": [
+          "model-a"
+        ],
+        "primaryRequests": 1,
+        "status": 200,
+        "usage": {
+          "completion_tokens": 5,
+          "prompt_tokens": 10,
+          "total_tokens": 15
+        }
+      },
+      "check": "normal_primary",
+      "description": "正常请求返回逻辑模型名，provider 收到部署模型名",
+      "expected": {
+        "deployment": "primary",
+        "model": "chat-default",
+        "primaryModels": [
+          "model-a"
+        ],
+        "status": 200
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:38+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "completion_tokens": 5,
+        "prompt_tokens": 10,
+        "total_tokens": 15
+      },
+      "check": "normal_usage",
+      "description": "usage 10/5/15 按实际值返回",
+      "expected": {
+        "completion_tokens": 5,
+        "prompt_tokens": 10,
+        "total_tokens": 15
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:38+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "completionTokens": "5",
+          "costMicrounits": "5",
+          "failover": "false",
+          "llmDeployment": "primary",
+          "llmModel": "chat-default",
+          "llmStream": "false",
+          "promptTokens": "10",
+          "quotaResult": "settled",
+          "routeId": "chat",
+          "status": "200",
+          "streamResult": "none",
+          "totalTokens": "15",
+          "usage_unknown": "false"
+        },
+        "logFound": true,
+        "traceId": "5387b07f-2500-4991-bd34-4d680b9f7ca0"
+      },
+      "check": "normal_log",
+      "description": "非流式 LLM 访问日志字段与成本结算",
+      "expected": {
+        "completionTokens": "5",
+        "costMicrounits": "5",
+        "failover": "false",
+        "llmDeployment": "primary",
+        "llmModel": "chat-default",
+        "llmStream": "false",
+        "promptTokens": "10",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "routeId": "chat",
+        "status": "200",
+        "streamResult": "none",
+        "totalTokens": "15",
+        "usage_unknown": "false"
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:38+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "BAD_REQUEST",
+        "providerRequestsDelta": 0,
+        "status": 400
+      },
+      "check": "forged_control_fields",
+      "description": "客户端伪造 provider/地址/凭据控制字段被拒绝且不调用 provider",
+      "expected": "400 BAD_REQUEST, delta 0",
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:38+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "status": 200,
+        "usage": {
+          "completion_tokens": 20,
+          "prompt_tokens": 100,
+          "total_tokens": 120
+        }
+      },
+      "check": "varied_usage",
+      "description": "usage 按实际值结算且分别按输入/输出价格计算成本",
+      "expected": {
+        "completion": 20,
+        "prompt": 100
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:38+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "completionTokens": "20",
+          "costMicrounits": "27",
+          "llmDeployment": "primary",
+          "promptTokens": "100",
+          "quotaResult": "reserved",
+          "status": "200",
+          "totalTokens": "120"
+        },
+        "logFound": true,
+        "traceId": "e87c319e-6036-4039-8974-cb7711d899ab"
+      },
+      "check": "varied_cost_log",
+      "description": "成本 27 = ceil(100*150000/1e6)+ceil(20*600000/1e6)",
+      "expected": {
+        "completionTokens": "20",
+        "costMicrounits": "27",
+        "llmDeployment": "primary",
+        "promptTokens": "100",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200",
+        "totalTokens": "120"
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:38+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "providerRequests": 1,
+        "quotaRejectedDelta": 1.0,
+        "rejectedCode": "LLM_QUOTA_EXCEEDED",
+        "rejectedRetryAfter": "30382",
+        "statuses": [
+          429,
+          200
+        ]
+      },
+      "check": "concurrent_quota",
+      "description": "并发请求不能突破每日 Token 配额且配额不足不调用 provider",
+      "expected": {
+        "providerRequests": 1,
+        "statuses": [
+          200,
+          429
+        ]
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:39+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "errorCode": "LLM_QUOTA_EXCEEDED",
+          "quotaResult": "rejected",
+          "routeId": "chat",
+          "status": "429",
+          "upstreamAttempts": "0"
+        },
+        "logFound": true,
+        "traceId": "30257f79-801f-4570-b3e2-7a8a885ab657"
+      },
+      "check": "quota_rejected_log",
+      "description": "配额拒绝访问日志记录拒绝且未调用上游",
+      "expected": {
+        "errorCode": "LLM_QUOTA_EXCEEDED",
+        "quotaResult": "rejected",
+        "routeId": "chat",
+        "status": "429",
+        "upstreamAttempts": "0"
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:39+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "allowed": 3,
+        "providerRequests": 3,
+        "statuses": [
+          200,
+          200,
+          200,
+          429
+        ]
+      },
+      "check": "sequential_exhaustion",
+      "description": "配额耗尽返回 LLM_QUOTA_EXCEEDED 且最后一次不调用 provider",
+      "expected": "eventual 429 with providerRequests == allowed",
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:39+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "model": "chat-default",
+        "status": 200
+      },
+      "check": "owner_isolation",
+      "description": "不同 owner 配额桶互不影响",
+      "expected": 200,
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:39+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "configVersion": 16,
+        "versionId": "fe84f9ea-0de3-4112-a015-f4b4f1840a3f"
+      },
+      "check": "quota_config_published",
+      "description": "发布高配额配置供后续 LLM 场景使用",
+      "expected": "record only",
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "deployment": "fallback",
+        "fallback": {
+          "cancelled": 0,
+          "completed": 1,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 1,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "model": "chat-default",
+        "primary": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 1,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "status": 200,
+        "usage": {
+          "completion_tokens": 5,
+          "prompt_tokens": 10,
+          "total_tokens": 15
+        }
+      },
+      "check": "failover_http_503",
+      "description": "primary 返回可切换状态时只调用 fallback 一次并结算 fallback 成本",
+      "expected": {
+        "deployment": "fallback",
+        "fallbackRequests": 1,
+        "primaryRequests": 1,
+        "status": 200
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "completionTokens": "5",
+          "costMicrounits": "6",
+          "failover": "true",
+          "llmDeployment": "fallback",
+          "llmStream": "false",
+          "promptTokens": "10",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "none",
+          "totalTokens": "15"
+        },
+        "logFound": true,
+        "traceId": "7e695b6b-5dcd-446b-8225-2cf60102cc24"
+      },
+      "check": "failover_log",
+      "description": "fallback 日志记录部署、成本 6 与 failover=true",
+      "expected": {
+        "completionTokens": "5",
+        "costMicrounits": "6",
+        "failover": "true",
+        "llmDeployment": "fallback",
+        "llmStream": "false",
+        "promptTokens": "10",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200",
+        "streamResult": "none",
+        "totalTokens": "15"
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        {
+          "labels": {
+            "model": "chat-default",
+            "reason": "http_503",
+            "route": "chat"
+          },
+          "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"http_503\",route=\"chat\"}",
+          "value": 1.0
+        }
+      ],
+      "check": "failover_metric",
+      "description": "failover 指标记录 http_503 原因",
+      "expected": "reason=http_503",
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "SERVICE_UNAVAILABLE",
+        "fallback": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 0
+        },
+        "primary": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 1,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "status": 503
+      },
+      "check": "error_with_usage_no_retry",
+      "description": "已返回 usage 的错误不触发第二次生成而是直接报错",
+      "expected": {
+        "code": "SERVICE_UNAVAILABLE",
+        "fallbackRequests": 0,
+        "status": 503
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "completionTokens": "5",
+          "costMicrounits": "5",
+          "failover": "false",
+          "llmDeployment": "primary",
+          "promptTokens": "10",
+          "quotaResult": "reserved",
+          "status": "503",
+          "totalTokens": "15"
+        },
+        "logFound": true,
+        "traceId": "3f9a828d-0525-427d-9fc1-b69a0f11b7ef"
+      },
+      "check": "error_with_usage_log",
+      "description": "错误响应 usage 按 primary 成本结算且 failover=false",
+      "expected": {
+        "completionTokens": "5",
+        "costMicrounits": "5",
+        "failover": "false",
+        "llmDeployment": "primary",
+        "promptTokens": "10",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "503",
+        "totalTokens": "15"
+      },
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "metricRows": [
+          {
+            "labels": {
+              "model": "chat-default",
+              "reason": "http_503",
+              "route": "chat"
+            },
+            "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"http_503\",route=\"chat\"}",
+            "value": 1.0
+          }
+        ]
+      },
+      "check": "error_with_usage_metrics",
+      "description": "错误响应 usage 后的 failover 指标",
+      "expected": "record only",
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "errorCode": "SERVICE_UNAVAILABLE",
+        "streamResult": "none",
+        "usageMismatch": "false",
+        "usage_unknown": "false"
+      },
+      "check": "error_with_usage_log_fields",
+      "description": "错误响应 usage 关键日志补充",
+      "expected": "record only",
+      "group": "llm_nonstream",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "contentType": "text/event-stream",
+        "deployment": "primary",
+        "firstContentMs": 17.7,
+        "status": 200,
+        "totalMs": 114.5,
+        "types": [
+          "content",
+          "heartbeat",
+          "content",
+          "usage",
+          "done"
+        ],
+        "usage": {
+          "completion_tokens": 5,
+          "prompt_tokens": 10,
+          "total_tokens": 15
+        }
+      },
+      "check": "normal_order",
+      "description": "SSE 首个内容事件早于流结束，心跳/usage/DONE 顺序正确",
+      "expected": {
+        "types": [
+          "content",
+          "heartbeat",
+          "content",
+          "usage",
+          "done"
+        ]
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "provider": {
+          "cancelled": 0,
+          "completed": 1,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 1,
+          "requests": 1
+        },
+        "usage": {
+          "completion_tokens": 5,
+          "prompt_tokens": 10,
+          "total_tokens": 15
+        }
+      },
+      "check": "normal_provider",
+      "description": "正常 SSE provider 只生成一次且 usage 10/5/15",
+      "expected": "completed 1, usage 10/5/15",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "completionTokens": "5",
+          "costMicrounits": "5",
+          "failover": "false",
+          "llmDeployment": "primary",
+          "llmStream": "true",
+          "promptTokens": "10",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "completed",
+          "totalTokens": "15",
+          "usage_unknown": "false"
+        },
+        "logFound": true,
+        "traceId": "c4bcc87f-f29a-4205-9948-23e0327d088d"
+      },
+      "check": "normal_log",
+      "description": "SSE 完成日志字段与成本结算",
+      "expected": {
+        "completionTokens": "5",
+        "costMicrounits": "5",
+        "failover": "false",
+        "llmDeployment": "primary",
+        "llmStream": "true",
+        "promptTokens": "10",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200",
+        "streamResult": "completed",
+        "totalTokens": "15",
+        "usage_unknown": "false"
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": 0.0,
+      "check": "normal_active_released",
+      "description": "SSE 结束后活动流计数归零",
+      "expected": 0,
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "deployment": "fallback",
+        "elapsedMs": 1011.4,
+        "fallback": {
+          "cancelled": 0,
+          "completed": 1,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 1,
+          "requests": 1
+        },
+        "primary": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "status": 200,
+        "types": [
+          "content",
+          "content",
+          "usage",
+          "done"
+        ]
+      },
+      "check": "first_byte_timeout_failover",
+      "description": "primary 首字节超时后切换 fallback 且只生成一次",
+      "expected": {
+        "deployment": "fallback",
+        "fallbackCompleted": 1,
+        "primaryFirstEvents": 0
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "failover": "true",
+          "llmDeployment": "fallback",
+          "llmStream": "true",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "completed"
+        },
+        "logFound": true,
+        "traceId": "4a130eeb-676e-483c-85e6-e35cb1a91b41"
+      },
+      "check": "first_byte_timeout_log",
+      "description": "首字节超时切换日志记录 fallback 与 failover=true",
+      "expected": {
+        "failover": "true",
+        "llmDeployment": "fallback",
+        "llmStream": "true",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200",
+        "streamResult": "completed"
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:44+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        {
+          "labels": {
+            "model": "chat-default",
+            "reason": "first_byte_timeout",
+            "route": "chat"
+          },
+          "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"first_byte_timeout\",route=\"chat\"}",
+          "value": 1.0
+        }
+      ],
+      "check": "first_byte_timeout_metric",
+      "description": "failover 指标记录 first_byte_timeout",
+      "expected": "first_byte_timeout counter present",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "deployment": "fallback",
+        "fallback": {
+          "cancelled": 0,
+          "completed": 1,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 1,
+          "requests": 1
+        },
+        "primary": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 1,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "status": 200,
+        "types": [
+          "content",
+          "content",
+          "usage",
+          "done"
+        ]
+      },
+      "check": "disconnect_before_event_failover",
+      "description": "primary 首事件前断开后切换 fallback",
+      "expected": {
+        "deployment": "fallback",
+        "droppedBeforeFirstEvent": 1,
+        "fallbackCompleted": 1
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "failover": "true",
+          "llmDeployment": "fallback",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "completed"
+        },
+        "logFound": true,
+        "traceId": "00e03c5c-f4d1-45fd-ad8a-89b4309f0e96"
+      },
+      "check": "disconnect_before_event_log",
+      "description": "首事件前断开切换日志",
+      "expected": {
+        "failover": "true",
+        "llmDeployment": "fallback",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200",
+        "streamResult": "completed"
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:44+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        {
+          "labels": {
+            "model": "chat-default",
+            "reason": "before_body",
+            "route": "chat"
+          },
+          "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"before_body\",route=\"chat\"}",
+          "value": 1.0
+        },
+        {
+          "labels": {
+            "model": "chat-default",
+            "reason": "first_byte_timeout",
+            "route": "chat"
+          },
+          "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"first_byte_timeout\",route=\"chat\"}",
+          "value": 1.0
+        },
+        {
+          "labels": {
+            "model": "chat-default",
+            "reason": "http_503",
+            "route": "chat"
+          },
+          "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"http_503\",route=\"chat\"}",
+          "value": 1.0
+        }
+      ],
+      "check": "disconnect_before_event_metric",
+      "description": "首事件前断开 failover 指标",
+      "expected": "record only",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:44+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "conservativeDelta": 1.0,
+        "elapsedMs": 109.4,
+        "fallback": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 0
+        },
+        "types": [
+          "content",
+          "content"
+        ],
+        "usageMissingDelta": 1.0
+      },
+      "check": "after_event_disconnect_no_fallback",
+      "description": "已输出事件后 provider 断开不拼接 fallback",
+      "expected": {
+        "conservativeDelta >= 1": true,
+        "fallbackRequests": 0,
+        "no done/usage": true
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "failover": "false",
+          "llmDeployment": "primary",
+          "llmStream": "true",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "aborted",
+          "usage_unknown": "true"
+        },
+        "logFound": true,
+        "traceId": "a9d88b40-cefd-418f-ae04-aa6e99d3322a"
+      },
+      "check": "after_event_disconnect_log",
+      "description": "已输出事件后断开记录 aborted/usage_unknown 并保守结算",
+      "expected": {
+        "failover": "false",
+        "llmDeployment": "primary",
+        "llmStream": "true",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200",
+        "streamResult": "aborted",
+        "usage_unknown": "true"
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "completionTokens": "-",
+        "conservative": null,
+        "costMicrounits": "-",
+        "errorCode": "-",
+        "promptTokens": "-",
+        "totalTokens": "-"
+      },
+      "check": "after_event_disconnect_fields",
+      "description": "已输出事件后断开日志补充",
+      "expected": "record only",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fallback": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 0
+        },
+        "firstContent": true,
+        "log": {
+          "errorCode": "-",
+          "failover": "false",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "cancelled"
+        },
+        "provider": {
+          "cancelled": 1,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 0,
+          "first_event_written": 1,
+          "requests": 1
+        },
+        "quotaErrorsDelta": 0.0,
+        "quotaTotalDelta": 1.0
+      },
+      "check": "client_cancel",
+      "description": "客户端取消后 provider 被取消，配额只结算一次",
+      "expected": {
+        "cancelled >= 1": true,
+        "quotaErrorsDelta": 0,
+        "quotaTotalDelta": 1,
+        "streamResult": "cancelled"
+      },
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:45+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "firstContent": true,
+        "heapDeltaBytes": 1048320,
+        "providerActiveDuring": 1,
+        "providerStats": {
+          "active_requests": 0,
+          "model": "model-a",
+          "models": {
+            "model-a": {
+              "cancelled": 1,
+              "completed": 0,
+              "disconnected_after_events": 0,
+              "dropped_before_first_event": 0,
+              "failed_status": 0,
+              "first_byte_written": 0,
+              "first_event_written": 1,
+              "requests": 1
+            }
+          },
+          "provider": "primary",
+          "requests": 1,
+          "unauthorized_requests": 0
+        },
+        "streamsActiveDuring": 1.0
+      },
+      "check": "slow_client_backpressure",
+      "description": "慢客户端背压期间活动流受限且不无界缓存事件",
+      "expected": "active=1 during pause, heap delta < 96MiB, released after close",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:47+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "elapsedMs": 2006.3,
+        "fallbackRequests": 0,
+        "log": {
+          "errorCode": "-",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "idle_timeout"
+        },
+        "types": [
+          "content"
+        ]
+      },
+      "check": "idle_timeout",
+      "description": "空闲超时终止流并释放连接",
+      "expected": "streamResult=idle_timeout ~2s, released",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:49+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "elapsedMs": 5003.1,
+        "eventsReceived": 25,
+        "fallbackRequests": 0,
+        "log": {
+          "errorCode": "-",
+          "quotaResult": "reserved",
+          "status": "200",
+          "streamResult": "max_duration"
+        }
+      },
+      "check": "max_duration",
+      "description": "总时长上限终止流并释放连接",
+      "expected": "streamResult=max_duration ~5s, released",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:54+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "accountingDelta": {
+          "conservative": 1.0,
+          "usage_missing": 1.0
+        },
+        "log": {
+          "completionTokens": "-",
+          "conservative": null,
+          "costMicrounits": "-",
+          "errorCode": "-",
+          "promptTokens": "-",
+          "quotaResult": "reserved",
+          "streamResult": "completed",
+          "usage_unknown": "true"
+        },
+        "types": [
+          "content",
+          "content",
+          "done"
+        ]
+      },
+      "check": "missing_usage_conservative",
+      "description": "usage 缺失时保守结算并在日志/指标记录终止原因",
+      "expected": "usage_unknown=true, conservative settlement, no token/cost values",
+      "group": "llm_sse",
+      "occurredAt": "2026-12-15T23:33:54+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "SERVICE_UNAVAILABLE",
+        "healthEventsDelta": 0.0,
+        "logAttempts": "0",
+        "status": 503
+      },
+      "check": "all_demos_down",
+      "description": "全部 demo 停止后返回 503 且不误记实例健康失败",
+      "expected": {
+        "attempts": 0,
+        "healthEventsDelta": 0,
+        "status": 503
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:04+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "component": {
+          "dependency": "redis",
+          "enabled": true,
+          "lastSuccess": "2026-12-15T15:33:54.811009900Z",
+          "state": "up"
+        },
+        "mode": "FAIL_OPEN"
+      },
+      "check": "redis_mode_precondition",
+      "description": "Redis 故障演练开始前模式",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:16+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "bodyStatus": "UP",
+        "component": {
+          "dependency": "redis",
+          "enabled": true,
+          "lastSuccess": "2026-12-15T15:33:54.811009900Z",
+          "state": "degraded"
+        },
+        "http": 200
+      },
+      "check": "redis_down_readiness",
+      "description": "Redis 停止后 readiness 组件状态",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:17+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "log": {
+          "rateLimitDimension": "API_KEY",
+          "rateLimitOutcome": "degraded",
+          "rateLimitRemaining": "-"
+        },
+        "rateLimitHeader": null,
+        "status": 200
+      },
+      "check": "redis_fail_open",
+      "description": "Redis 停止时限流按 FAIL_OPEN 放行且日志记录 degraded",
+      "expected": "200 allowed degraded, no rate-limit headers",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:17+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "llmCode": "SERVICE_UNAVAILABLE",
+        "llmStatus": 503,
+        "plainStatus": 200,
+        "providerRequests": 0
+      },
+      "check": "redis_llm_fail_closed",
+      "description": "Redis 停止时 LLM 配额预扣 fail-closed 且普通 HTTP 不受影响",
+      "expected": {
+        "llmStatus": 503,
+        "plainStatus": 200,
+        "providerRequests": 0
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:17+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "statuses": [
+          200,
+          200,
+          429,
+          429,
+          429,
+          429,
+          429,
+          429
+        ]
+      },
+      "check": "redis_recovery_no_restart",
+      "description": "Redis 恢复后限流重新生效且无需重启网关",
+      "expected": "200 and 429 observed",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:23+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "status": 200
+      },
+      "check": "redis_recovery_llm",
+      "description": "Redis 恢复后 LLM 配额预扣恢复正常",
+      "expected": 200,
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:23+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "component": {
+          "dependency": "redis",
+          "enabled": true,
+          "lastSuccess": "2026-12-15T15:34:30.971747825Z",
+          "state": "degraded"
+        },
+        "llmStatus": 503,
+        "log": {
+          "errorCode": "RATE_LIMIT_UNAVAILABLE",
+          "rateLimitDimension": "API_KEY",
+          "rateLimitOutcome": "degraded",
+          "upstreamAttempts": "0"
+        },
+        "plainStatus": 200,
+        "rateCode": "RATE_LIMIT_UNAVAILABLE",
+        "rateStatus": 503
+      },
+      "check": "redis_fail_closed",
+      "description": "FAIL_CLOSED 下限流返回 503 RATE_LIMIT_UNAVAILABLE，普通 HTTP 仍可用",
+      "expected": {
+        "llm": 503,
+        "plain": 200,
+        "rate": "503 RATE_LIMIT_UNAVAILABLE"
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:37+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "statuses": [
+          200,
+          200,
+          429,
+          429,
+          429,
+          429,
+          429,
+          429
+        ]
+      },
+      "check": "redis_fail_closed_recovery",
+      "description": "FAIL_CLOSED 下 Redis 恢复后限流再次生效",
+      "expected": "200 and 429 observed",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:43+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "ready": 200,
+        "snapshotSourceRevision": "f8347c12660f"
+      },
+      "check": "gateway_recreated_fail_open",
+      "description": "恢复 FAIL_OPEN 并重建网关",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:55+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "plainStatus": 200
+      },
+      "check": "fail_open_restored",
+      "description": "恢复 FAIL_OPEN 后普通流量与限流路由正常",
+      "expected": "plain 200",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:55+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "bodyStatus": "UP",
+        "components": [
+          {
+            "dependency": "nacos_config",
+            "enabled": true,
+            "lastSuccess": "2026-12-15T15:34:48.421976104Z",
+            "state": "degraded"
+          },
+          {
+            "dependency": "nacos_discovery",
+            "enabled": true,
+            "lastSuccess": "2026-12-15T15:34:50.277030531Z",
+            "state": "degraded"
+          }
+        ],
+        "http": 200,
+        "reason": null
+      },
+      "check": "nacos_readiness",
+      "description": "Nacos 停止后 readiness HTTP 与组件详情",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:57+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "dubboStatus": 200,
+        "httpStatus": 200,
+        "snapshotBefore": {
+          "configVersion": 1,
+          "sourceRevision": "f8347c12660f"
+        },
+        "snapshotDuring": {
+          "configVersion": 1,
+          "sourceRevision": "f8347c12660f"
+        }
+      },
+      "check": "nacos_stop_cached_service",
+      "description": "Nacos 停止后旧快照和目录继续服务且配置快照不变",
+      "expected": "HTTP/Dubbo 200, snapshot unchanged",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:34:58+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "count": 2
+      },
+      "check": "nacos_instances_after_restart",
+      "description": "Nacos 重启后实例目录",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:19+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "expected": "d893bc569be0",
+        "gatewaySourceRevision": "d893bc569be0",
+        "versionId": "96a802fd-3ceb-4818-b02a-17b9449eaf11"
+      },
+      "check": "nacos_recovery_sync",
+      "description": "Nacos 恢复后配置发布同步重新生效",
+      "expected": {
+        "gatewaySourceRevision": "d893bc569be0"
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:20+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "errorCode": "SERVICE_UNAVAILABLE",
+        "gauge": 0.0,
+        "httpStatus": 503,
+        "log": {
+          "errorCode": "SERVICE_UNAVAILABLE",
+          "status": "503",
+          "upstreamAttempts": "0",
+          "upstreamInstance": "-"
+        }
+      },
+      "check": "nacos_discovery_recovery",
+      "description": "Nacos 恢复后网关服务目录重新同步实例",
+      "expected": {
+        "gauge": 2,
+        "httpStatus": 200
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:35+0800",
+      "passed": false
+    },
+    {
+      "actual": {
+        "gauge": 2.0,
+        "httpStatus": 200
+      },
+      "check": "nacos_discovery_recovery_after_gateway_restart",
+      "description": "网关重启后重新订阅 Nacos 并恢复服务目录",
+      "expected": {
+        "gauge": 2,
+        "httpStatus": 200
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:47+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "httpStatus": 200,
+        "snapshotSourceRevision": "d893bc569be0"
+      },
+      "check": "center_stop",
+      "description": "中心停止时网关继续使用当前配置服务",
+      "expected": "200, snapshot unchanged",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:48+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "confirmedVersion": "96a802fd-3ceb-4818-b02a-17b9449eaf11",
+        "stateRevision": 79
+      },
+      "check": "center_recovery",
+      "description": "中心恢复后发布状态可读",
+      "expected": "publication readable and HTTP 200",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:54+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "deployment": "fallback",
+        "fallback": {
+          "cancelled": 0,
+          "completed": 1,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 0,
+          "first_byte_written": 1,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "status": 200
+      },
+      "check": "primary_provider_stop",
+      "description": "primary provider 停止后切换 fallback 且只生成一次",
+      "expected": {
+        "deployment": "fallback",
+        "fallbackRequests": 1,
+        "status": 200
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:56+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "costMicrounits": "6",
+          "failover": "true",
+          "llmDeployment": "fallback",
+          "quotaResult": "reserved",
+          "status": "200"
+        },
+        "logFound": true,
+        "traceId": "99c24234-7699-4372-8763-c1206d387c9e"
+      },
+      "check": "primary_provider_stop_log",
+      "description": "primary 连接失败切换日志",
+      "expected": {
+        "costMicrounits": "6",
+        "failover": "true",
+        "llmDeployment": "fallback",
+        "quotaResult": "settled",
+        "quotaResultAllowed": [
+          "reserved",
+          "settled"
+        ],
+        "status": "200"
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:56+0800",
+      "passed": true
+    },
+    {
+      "actual": [
+        {
+          "labels": {
+            "model": "chat-default",
+            "reason": "connect",
+            "route": "chat"
+          },
+          "line": "argusgate_llm_failover_total{model=\"chat-default\",reason=\"connect\",route=\"chat\"}",
+          "value": 1.0
+        }
+      ],
+      "check": "primary_provider_stop_metric",
+      "description": "failover 指标记录 connect 原因",
+      "expected": "reason=connect counter",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:35:56+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "deployment": "primary",
+        "status": 200,
+        "waitMs": 9187.8
+      },
+      "check": "primary_provider_restart_reachable",
+      "description": "primary provider 重启后网关可重新直连成功",
+      "expected": {
+        "deployment": "primary",
+        "recoveredWithinMs": "<= 20000",
+        "status": 200
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:06+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "code": "SERVICE_UNAVAILABLE",
+        "conservativeDelta": 1.0,
+        "fallback": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 1,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "primary": {
+          "cancelled": 0,
+          "completed": 0,
+          "disconnected_after_events": 0,
+          "dropped_before_first_event": 0,
+          "failed_status": 1,
+          "first_byte_written": 0,
+          "first_event_written": 0,
+          "requests": 1
+        },
+        "quotaErrorsDelta": 0.0,
+        "quotaTotalDelta": 1.0,
+        "status": 503
+      },
+      "check": "both_providers_fail",
+      "description": "fallback 也失败时返回统一错误、无第三次尝试且配额保守结算",
+      "expected": {
+        "conservativeDelta >= 1": true,
+        "fallbackRequests": 1,
+        "primaryRequests": 1,
+        "quotaErrorsDelta": 0,
+        "quotaTotalDelta >= 1": true,
+        "status": 503
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:06+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "completionTokens": "-",
+        "conservative": null,
+        "costMicrounits": "-",
+        "errorCode": "SERVICE_UNAVAILABLE",
+        "failover": "true",
+        "llmDeployment": "fallback",
+        "promptTokens": "-",
+        "quotaResult": "reserved",
+        "status": "503",
+        "streamResult": "none",
+        "usage_unknown": "true"
+      },
+      "check": "both_providers_fail_log",
+      "description": "双侧失败日志字段",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:06+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "body": "1",
+        "status": 200
+      },
+      "check": "drain_route_warm",
+      "description": "优雅关闭前 Dubbo drain 路由已预热",
+      "expected": 200,
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:07+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "containerStopped": true,
+        "exitMs": 10704.4,
+        "long": {
+          "error": null,
+          "status": 500
+        },
+        "short": {
+          "elapsedMs": 1520.0,
+          "status": 200
+        }
+      },
+      "check": "graceful_shutdown_inflight",
+      "description": "优雅关闭期间在途短请求完成，超时请求被取消且有界退出",
+      "expected": {
+        "exitMs": "8.5-15s",
+        "long": "cancelled",
+        "short": 200
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:18+0800",
+      "passed": false
+    },
+    {
+      "actual": {
+        "observations": [
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 33.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 119.3,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 203.2,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 286.9,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 370.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 453.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 537.2,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 620.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 704.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 787.5,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 870.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 956.4,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1040.9,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1124.4,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1207.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1290.9,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1374.0,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1458.3,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1541.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1625.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          }
+        ]
+      },
+      "check": "graceful_shutdown_readiness",
+      "description": "优雅关闭期间 readiness 先降级再退出",
+      "expected": "degraded readiness observed before connection refused",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:18+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "exitMs": 10704.4,
+        "observations": [
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 33.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 119.3,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 203.2,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 286.9,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 370.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 453.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 537.2,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 620.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 704.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 787.5,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 870.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 956.4,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1040.9,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1124.4,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1207.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1290.9,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1374.0,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1458.3,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1541.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1625.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1708.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1792.3,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1876.0,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 1959.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 2043.5,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 2127.1,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 2210.3,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 2293.7,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 2378.4,
+            "error": null,
+            "reason": null,
+            "status": 503
+          },
+          {
+            "bodyStatus": "DOWN",
+            "elapsedMs": 2461.8,
+            "error": null,
+            "reason": null,
+            "status": 503
+          }
+        ],
+        "termAtMs": 374.3
+      },
+      "check": "graceful_shutdown_timeline",
+      "description": "优雅关闭 readiness 观测时间线",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:18+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "long": {
+          "durationMs": "10405",
+          "errorCode": "-",
+          "status": "499",
+          "streamResult": null
+        },
+        "short": {
+          "errorCode": "-",
+          "status": "200",
+          "streamResult": null
+        }
+      },
+      "check": "graceful_shutdown_logs",
+      "description": "优雅关闭请求日志（容器停止后读取）",
+      "expected": "record only",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:18+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "durationMs": "1516",
+        "errorCode": "-",
+        "status": "200"
+      },
+      "check": "graceful_shutdown_short_log",
+      "description": "在途短请求日志 status=200",
+      "expected": "status=200",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:18+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "fields": {
+          "durationMs": "10405",
+          "errorCode": "-",
+          "routeId": "demo-dubbo-drain",
+          "status": "499",
+          "upstreamAttempts": "1"
+        },
+        "found": true
+      },
+      "check": "graceful_shutdown_long_cancel_log",
+      "description": "超时取消的在途请求留下取消日志",
+      "expected": "status 499 or cancellation errorCode",
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:18+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "snapshotSourceRevision": "d893bc569be0"
+      },
+      "check": "graceful_shutdown_restart",
+      "description": "优雅关闭后重新启动网关并加载当前配置",
+      "expected": {
+        "sourceRevision": "d893bc569be0"
+      },
+      "group": "fault_matrix",
+      "occurredAt": "2026-12-15T23:36:31+0800",
+      "passed": true
+    },
+    {
+      "actual": {
+        "basePrefix": "0a77e7c9d619",
+        "gatewaySourceRevision": "0a77e7c9d619"
+      },
+      "check": "restore",
+      "description": "演练结束恢复基础配置与默认 mock 状态",
+      "expected": "record only",
+      "group": "final",
+      "occurredAt": "2026-12-15T23:36:42+0800",
+      "passed": true
+    }
+  ],
+  "startedAt": "2026-12-15T23:31:44+0800",
+  "total": 145,
+  "updatedAt": "2026-12-15T23:36:42+0800"
+}

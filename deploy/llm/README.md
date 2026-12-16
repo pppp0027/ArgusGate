@@ -1,5 +1,11 @@
 # Chat Completions 部署示例
 
+> 当前状态（2026-12-15）：任务 014A/014B 已在隔离 Compose 中使用本地可控
+> fake provider 和 Redis 实测非流式、配额、主备切换、SSE 取消/背压/超时与压测基线，
+> 未调用任何真实收费模型。实际结果、缺陷和限制见
+> [故障演练](../../docs/fault-drills.md)与[压测记录](../../docs/benchmark.md)；
+> 隔离环境见[演练说明](../drill/README.md)。
+
 [application-llm.yml](application-llm.yml) 用两个静态 provider 和一个逻辑模型演示配置。生产默认 HTTPS，占位域名使用 `.invalid`，部署时必须替换为获授权的服务。价格仅作示意，示例币种为美元，1 美元等于 1,000,000 微单位。单价按每百万 Token 的微单位填写。价格快照在启动时固定，可能与实际账单不同。
 
 ## 本地离线验收
@@ -34,4 +40,4 @@ argusgate:
 {"model":"chat-default","messages":[{"role":"user","content":"hello"}],"max_completion_tokens":8,"stream":true}
 ```
 
-真实调用可能产生费用。任务 013 未启动真实 Compose、执行真实 Redis 脚本、调用收费模型、发布 Nacos 配置或注册实例。执行[真实演练](../../docs/tasks/013-llm-gateway-extension.md#14-后续真实演练边界)前需当次明确批准，使用隔离配置和低额度凭据。回滚配置不会撤销已产生的费用。
+任务 013 收尾时未启动真实 Compose、执行真实 Redis 脚本、调用收费模型、发布 Nacos 配置或注册实例；该历史状态已由 2026-12-15 的 014A 隔离 Compose 演练部分推进：真实 Redis 脚本、Nacos 配置发布/回滚、中心能力白名单、fake provider 主备切换与 SSE 边界已有实际容器证据，但真实收费模型、真实第三方 provider、生产多实例配额并发和长时间 soak 仍未验证。执行[真实演练](../../docs/tasks/013-llm-gateway-extension.md#14-后续真实演练边界)前仍需当次明确批准，使用隔离配置和低额度凭据。回滚配置不会撤销已产生的费用。

@@ -10,3 +10,5 @@ target/
 /CLAUDE.local.md
 *.log
 logs/
+__pycache__/
+*.py[cod]

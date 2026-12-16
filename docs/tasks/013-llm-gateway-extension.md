@@ -537,3 +537,27 @@ streamResult=completed|aborted|cancelled|idle_timeout|max_duration|none
 - 配额与适配包括 `QuotaExceededException`、`RedisTokenQuota`、`Reservation`、`TokenQuota`、`LettuceScriptExecutor`、`RedisRateLimitConfiguration`、`RedisRateLimitRuntime`、`RedisScriptExecutor`、`src/main/resources/llm/token-quota-v1.lua`。
 - 核心测试包括 `LlmConfigurationTest`、`LlmStreamWriterTest`、`LlmGatewayIntegrationTest`、`LlmProtocolTest`、`LlmRedisQuotaTest`、`LlmTransportTest`、`src/test/lua/token-quota-contract.lua`。
 - 文档与部署包括本任务文件、`README.md`、`docs/architecture.md`、`docs/config-reference.md`、`docs/observability.md`、`docs/roadmap.md`、`deploy/README.md`、`deploy/llm/README.md`、`deploy/llm/application-llm.yml`。
+
+## 16. 014A/014B 后续真实环境演练结果（2026-12-15）
+
+本节只追加后续事实，不改写第 15 节任务 013 收尾时的本地验收记录。源码快照为
+`a603a77`，演练脚本和压测脚本为任务 014 工作分支改动；环境为隔离 Compose project
+`argusgate-drill`，本地 fake provider 不访问外网、未调用任何真实收费模型。每项完整
+证据、失败项和未执行项以[故障演练](../../docs/fault-drills.md)的 014A 章节为准，
+压测数值与限制以[压测记录](../../docs/benchmark.md)为准。
+
+| 014A/014B 场景 | 实际结果（2026-12-15） |
+|---|---|
+| 正常非流式 | 逻辑模型名/部署模型名隔离、usage 10/5/15、成本计算与日志字段通过；伪造 provider/地址/凭据控制字段被拒绝 |
+| 配额与隔离 | 真实 Redis Lua 并发预扣不超额、配额耗尽不调用 provider、不同 owner 隔离、主备切换只结算实际部署成本；Redis 故障 fail-closed 与恢复由故障矩阵验证（详见演练记录） |
+| 错误与 fallback | primary 503 只切换 fallback 一次；已返回 usage 的错误不触发第二次生成 |
+| SSE | 首事件先于结束、心跳/usage/DONE 顺序正确；首字节超时或首事件前断开切换 fallback；已输出事件后断开不拼接；客户端取消取消 provider 且只结算一次；慢客户端背压、空闲超时、总时长上限、usage 缺失保守结算均通过 |
+| 配置发布 | 真实中心/PostgreSQL/Nacos 发布、回滚、漂移冲突、审计和网关快照一致；PostgreSQL 重启持久化读取通过（脚本修复后复跑结果见 014A 记录） |
+| 压测 | 8 类场景 × 3 轮有效，LLM 非流式约 93.8 rps / P50 42.9 ms（受 fake provider 等待限制，不是生产模型容量），SSE 2/8/16 流全部成功且连接释放 |
+| 真实收费模型与第三方 provider | **未执行**；没有产生真实费用，也没有验证真实首字/生成延迟、限流重试和账单一致性 |
+| 生产多实例/高并发/长时 soak | **未执行**；单机 4 vCPU、单中心、单 Nacos/Redis/PostgreSQL，结果不能外推生产 |
+
+已知缺陷与契约偏差（修复另拆 014.1 等小任务，不在演练提交中重写生产模块）见
+[故障演练](../../docs/fault-drills.md)的失败清单；截至本节编写时，演练记录列出了
+Nacos 发现恢复、PostgreSQL 故障时中心错误码以及优雅关闭取消状态等偏差，后续以该文档
+实际记录为准。
