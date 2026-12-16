@@ -1,0 +1,364 @@
+{
+  "schemaVersion": 1,
+  "routes": [
+    {
+      "route-id": "http-basic",
+      "path-pattern": "/api/http/**",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY"
+    },
+    {
+      "route-id": "http-get-retry",
+      "path-pattern": "/api/retry-get/**",
+      "methods": [
+        "GET"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "resilience": {
+        "timeout-ms": 2000,
+        "retry": {
+          "max-attempts": 3,
+          "initial-backoff-ms": 0,
+          "max-backoff-ms": 0
+        }
+      }
+    },
+    {
+      "route-id": "http-post-retry",
+      "path-pattern": "/api/post-retry/**",
+      "methods": [
+        "POST"
+      ],
+      "upstream-uri": "http://172.28.0.21:8082",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "resilience": {
+        "timeout-ms": 2000,
+        "retry": {
+          "max-attempts": 3,
+          "initial-backoff-ms": 0,
+          "max-backoff-ms": 0
+        }
+      }
+    },
+    {
+      "route-id": "http-get-retry-static",
+      "path-pattern": "/api/retry-static/**",
+      "methods": [
+        "GET"
+      ],
+      "upstream-uri": "http://172.28.0.21:8082",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "resilience": {
+        "timeout-ms": 2000,
+        "retry": {
+          "max-attempts": 3,
+          "initial-backoff-ms": 0,
+          "max-backoff-ms": 0
+        }
+      }
+    },
+    {
+      "route-id": "demo-gray",
+      "path-pattern": "/api/gray/**",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "gray": {
+        "baseline-version": "v1",
+        "candidate-version": "v2",
+        "candidate-basis-points": 3000,
+        "key": "API_KEY_ID",
+        "fallback": "BASELINE"
+      }
+    },
+    {
+      "route-id": "demo-dubbo-echo",
+      "path-pattern": "/api/dubbo/echo",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "echo",
+        "parameter-types": [
+          "java.lang.String"
+        ]
+      },
+      "gray": {
+        "baseline-version": "v1",
+        "candidate-version": "v2",
+        "candidate-basis-points": 5000,
+        "key": "API_KEY_ID",
+        "fallback": "BASELINE"
+      }
+    },
+    {
+      "route-id": "demo-dubbo-add",
+      "path-pattern": "/api/dubbo/add",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "add",
+        "parameter-types": [
+          "int",
+          "int"
+        ]
+      }
+    },
+    {
+      "route-id": "demo-dubbo-fail",
+      "path-pattern": "/api/dubbo/fail",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "fail",
+        "parameter-types": []
+      }
+    },
+    {
+      "route-id": "demo-dubbo-delay",
+      "path-pattern": "/api/dubbo/delay",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "delay",
+        "parameter-types": [
+          "long"
+        ]
+      },
+      "resilience": {
+        "timeout-ms": 100,
+        "retry": {
+          "max-attempts": 3,
+          "initial-backoff-ms": 0,
+          "max-backoff-ms": 0
+        }
+      }
+    },
+    {
+      "route-id": "demo-dubbo-slow",
+      "path-pattern": "/api/dubbo/slow",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "delay",
+        "parameter-types": [
+          "long"
+        ]
+      },
+      "resilience": {
+        "timeout-ms": 5000
+      }
+    },
+    {
+      "route-id": "demo-dubbo-drain",
+      "path-pattern": "/api/dubbo/drain",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "delay",
+        "parameter-types": [
+          "long"
+        ]
+      },
+      "resilience": {
+        "timeout-ms": 30000
+      }
+    },
+    {
+      "route-id": "rate-key",
+      "path-pattern": "/api/rate-key/**",
+      "methods": [
+        "GET"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "rate-limit": {
+        "capacity": 3,
+        "refill-tokens": 1,
+        "refill-period-ms": 1000,
+        "dimension": "API_KEY"
+      }
+    },
+    {
+      "route-id": "rate-owner",
+      "path-pattern": "/api/rate-owner/**",
+      "methods": [
+        "GET"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "rate-limit": {
+        "capacity": 2,
+        "refill-tokens": 1,
+        "refill-period-ms": 1000,
+        "dimension": "OWNER"
+      }
+    },
+    {
+      "route-id": "rate-bench",
+      "path-pattern": "/api/rate-bench/**",
+      "methods": [
+        "GET"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "rate-limit": {
+        "capacity": 1000000,
+        "refill-tokens": 1000000,
+        "refill-period-ms": 1000,
+        "dimension": "API_KEY"
+      }
+    },
+    {
+      "route-id": "rate-reject",
+      "path-pattern": "/api/rate-reject/**",
+      "methods": [
+        "GET"
+      ],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "rate-limit": {
+        "capacity": 1,
+        "refill-tokens": 1,
+        "refill-period-ms": 3600000,
+        "dimension": "API_KEY"
+      }
+    },
+    {
+      "route-id": "chat",
+      "path-pattern": "/v1/chat/completions",
+      "methods": [
+        "POST"
+      ],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "llm": {
+        "models": [
+          {
+            "name": "chat-default",
+            "primary": {
+              "provider": "provider-a",
+              "model": "model-a"
+            },
+            "fallback": {
+              "provider": "provider-b",
+              "model": "model-b"
+            },
+            "quota": {
+              "dimension": "OWNER",
+              "window": "DAILY",
+              "token-limit": 300,
+              "max-output-tokens": 64
+            },
+            "failover": {
+              "enabled": true,
+              "statuses": [
+                408,
+                429,
+                500,
+                502,
+                503,
+                504
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "api-keys": [
+    {
+      "key-id": "drill-alpha-0003",
+      "owner": "owner-a",
+      "key-hash": "__API_KEY_A_HASH__",
+      "status": "ACTIVE",
+      "allowed-routes": [
+        "http-basic",
+        "http-get-retry",
+        "http-get-retry-static",
+        "http-post-retry",
+        "demo-gray",
+        "demo-dubbo-echo",
+        "demo-dubbo-add",
+        "demo-dubbo-fail",
+        "demo-dubbo-delay",
+        "demo-dubbo-slow",
+        "demo-dubbo-drain",
+        "rate-key",
+        "rate-owner",
+        "rate-bench",
+        "rate-reject",
+        "chat"
+      ]
+    },
+    {
+      "key-id": "drill-beta-0028",
+      "owner": "owner-b",
+      "key-hash": "__API_KEY_B_HASH__",
+      "status": "ACTIVE",
+      "allowed-routes": [
+        "http-basic",
+        "http-get-retry",
+        "http-get-retry-static",
+        "http-post-retry",
+        "demo-gray",
+        "demo-dubbo-echo",
+        "demo-dubbo-fail",
+        "demo-dubbo-delay",
+        "demo-dubbo-slow",
+        "demo-dubbo-drain",
+        "rate-key",
+        "rate-owner",
+        "rate-bench",
+        "rate-reject",
+        "chat"
+      ]
+    }
+  ]
+}

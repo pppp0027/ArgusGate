@@ -1,0 +1,43 @@
+# Resource caps for the shared 4 vCPU / 3.6 GiB drill host. This is a drill constraint,
+# not a production sizing recommendation. All limits are recorded in docs/benchmark.md.
+services:
+  nacos:
+    mem_limit: 1g
+    environment:
+      JVM_XMS: 512m
+      JVM_XMX: 512m
+      JVM_XMN: 256m
+  redis:
+    mem_limit: 160m
+  postgres:
+    mem_limit: 256m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+  gateway-center:
+    mem_limit: 384m
+    environment:
+      JAVA_OPTS: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8"
+  demo-provider-a:
+    mem_limit: 320m
+    environment:
+      JAVA_OPTS: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8"
+  demo-provider-b:
+    mem_limit: 320m
+    environment:
+      JAVA_OPTS: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8"
+  gateway-core:
+    mem_limit: 640m
+    environment:
+      JAVA_OPTS: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError -Dfile.encoding=UTF-8"
+  prometheus:
+    mem_limit: 256m
+  fake-llm-primary:
+    mem_limit: 128m
+  fake-llm-fallback:
+    mem_limit: 128m
