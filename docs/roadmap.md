@@ -50,12 +50,14 @@ JWT、请求头路由、Grafana 面板。管理端前端、Kubernetes、WebSocke
 | 012 | 灰度路由 | 稳定分流、比例热更新、版本指标 |
 | 013 | LLM 网关扩展 | 配额、成本、故障切换、SSE 取消 |
 | 014 | 压测、故障演练与文档收口 | 真实数据、复现步骤、结论边界 |
+| 014.1 | 014A 演练缺陷修复 | Nacos 发现恢复、数据库故障 503、优雅关闭取消口径与复跑 |
 
 任务编号表示当前计划顺序。每个任务开始前，以 `docs/tasks/` 下对应任务文件为唯一实施范围；后续任务可根据前一任务的验收结果拆分或调整。
 
-当前进度（2026-12-15）：任务 001～013 的代码与本地自动化测试均已完成；任务 014A 真实 Compose 综合演练、014B 八类压测基线（每类至少 3 轮）和 014C 文档收口已执行，详见[故障演练](fault-drills.md)、[压测记录](benchmark.md)和[演练说明](../deploy/drill/README.md)。
+当前进度（2026-12-16）：任务 001～013 的代码与本地自动化测试均已完成；任务 014A 真实 Compose 综合演练、014B 八类压测基线（每类至少 3 轮）和 014C 文档收口已执行；任务 014.1 已修复 014A 发现的三项缺陷并补回归测试，2026-12-16 隔离 Compose 全量复跑 **146/146 PASS**。详见[故障演练](fault-drills.md)、[压测记录](benchmark.md)和[演练说明](../deploy/drill/README.md)。
 
-- **014A 真实环境：** 在隔离 Compose project `argusgate-drill` 中验证了 HTTP、Dubbo 泛化、SDK 注册、真实 Redis 限流与 LLM 配额、PostgreSQL 配置中心/发布/回滚/漂移、灰度、假 LLM 非流式与 SSE，以及演示实例、全部 demo、Redis、Nacos、PostgreSQL、primary/fallback provider、网关优雅关闭等故障注入与恢复。演练暴露的缺陷、失败项、未执行项、环境适配与源码快照 `a603a77` 的证据边界以故障演练文档的 014A 实际记录为准；这些缺陷按任务规则另拆 014.1 等后续任务修复，不在演练提交中重写生产模块。
+- **014A 真实环境：** 在隔离 Compose project `argusgate-drill` 中验证了 HTTP、Dubbo 泛化、SDK 注册、真实 Redis 限流与 LLM 配额、PostgreSQL 配置中心/发布/回滚/漂移、灰度、假 LLM 非流式与 SSE，以及演示实例、全部 demo、Redis、Nacos、PostgreSQL、primary/fallback provider、网关优雅关闭等故障注入与恢复。演练初跑 145 项中 142 PASS / 3 FAIL；演练暴露的缺陷、未执行项、环境适配与源码快照 `a603a77` 的证据边界以故障演练文档的 014A 实际记录为准，历史记录不改写。
+- **014.1 缺陷修复：** Nacos 发现恢复、配置中心数据库不可用返回 503 `INFRASTRUCTURE_UNAVAILABLE`、优雅关闭取消直接断连并区分 `outcome` 三项缺陷已修复；全量测试通过，隔离 Compose 全量复跑 146/146 PASS（含 `nacos_discovery_recovery`、`postgres_write_failure`、`postgres_recovery`、`graceful_shutdown_inflight`），详见[故障演练 014.1 章节](fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16)与[任务 014.1](tasks/014.1-drill-defect-fixes.md)。
 - **014B 压测：** 8 类场景（直连、网关 HTTP、Redis 限流、限流拒绝、Dubbo、LLM 非流式、SSE 并发、配置热更新）每类三轮有效；同机共享 4 vCPU 的结果只作相对基线和瓶颈定位，**不能**当作可复现性能或生产容量。原始聚合结果与限制见[压测记录](benchmark.md)。
 - **014C 文档：** 架构、观测、部署、故障、压测、LLM 和任务 013 后续边界已同步。**项目作者的核心链路理解口述验收尚未完成**（清单见[任务 014 §11](tasks/014-benchmark-fault-drill-closeout.md#11-理解验收清单)），不能用测试数量或文档阅读替代。
 - **仍未验证：** 真实收费模型和真实第三方 provider、真实费用与账单一致性、生产多实例/多中心租约竞争、TLS/备份/高可用、长时间 soak、高并发 SSE 背压极限，以及跨主机生产容量；未执行项不能被本地自动化测试或单机微基准替代。

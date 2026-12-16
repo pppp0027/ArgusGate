@@ -461,3 +461,11 @@ git status --short
 
 若真实演练或压测未执行，只能关闭已完成的子阶段，不能把 014
 整体写成完成。
+
+## 15. 验收结果（2026-12-16）
+
+- **014A 初跑：** 2026-12-15 在隔离 Compose project `argusgate-drill` 中执行 145 项检查，**142 PASS / 3 FAIL**；失败项为 `fault_matrix.nacos_discovery_recovery`、`config_center.postgres_write_failure`、`fault_matrix.graceful_shutdown_inflight`，均确认是产品行为/契约缺陷，证据与根因见 [故障演练](../fault-drills.md) 与[014A 脱敏结果](../evidence/fault-drill-2026-12-15.json)。
+- **014B 压测摘要：** 8 类场景每类 3 轮有效（直连 demo HTTP、网关 HTTP、Redis 限流、限流拒绝、Dubbo echo、LLM 非流式、SSE 2/8/16 并发、配置热更新）；中位吞吐约直连 `4889.8 rps`、网关 HTTP `2823.1 rps`、Redis 限流 `2335.2 rps`、限流拒绝 `4389.7 rps`、Dubbo echo `3210.1 rps`、LLM 非流式 `93.8 rps`；SSE 2/8/16 并发成功率 100% 且活跃流归零。以上均为同机共享 4 vCPU 的相对基线，不是可复现性能或生产容量，方法/限制见 [压测记录](../benchmark.md)。
+- **014.1 修复与复跑：** 三项缺陷均已修复并补回归测试；2026-12-16 在隔离 Compose 全量复跑 **146 项全部 PASS（146/146）**，`nacos_discovery_recovery` 在 Nacos 恢复且目标实例可查询后约 `292.4ms`（单次观测）恢复目录和 HTTP/Dubbo/灰度路由，`postgres_write_failure` 返回 `503 INFRASTRUCTURE_UNAVAILABLE` 安全响应且恢复后版本/审计一致，`graceful_shutdown_inflight` 客户端直接断连无 HTTP 响应、日志 `status=499 outcome=shutdown_cancelled`、退出约 `10.68s` 有界。详见[故障演练 014.1 章节](../fault-drills.md#任务-0141-缺陷修复与隔离复跑记录2026-12-16)、[任务 014.1](014.1-drill-defect-fixes.md) 与[014.1 脱敏复跑结果](../evidence/fault-drill-2026-12-16.json)。
+- **状态判定：** 014A、014B、014C 文档同步与 014.1 缺陷修复均已完成，014 的真实演练与压测部分可关闭；**项目作者核心链路理解口述验收仍未完成**（§11），不能以测试数量、文档阅读或 AI 讲解替代，014 整体关闭仍保留该事项。
+- **清理与限制：** 演练后已清理独立 project 容器/网络/数据卷与凭据、删除临时运行/源目录，并恢复原 10 个容器；仍未验证真实收费模型/第三方 provider、生产多实例与高可用、TLS/备份、长时间 soak、16 条以上 SSE 极限和生产容量。

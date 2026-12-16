@@ -111,6 +111,9 @@ rm -f deploy/.env          # cleanup 只删除 secrets.json，.env 需自行移�
 
 - 014A 实际结果、每项前置/操作/预期/实际状态/恢复与失败清单：
   [`docs/fault-drills.md`](../../docs/fault-drills.md) 的「任务 014A」章节。
+- 014.1 三项缺陷修复、隔离 Compose 全量复跑（146/146 PASS）与清理恢复记录：
+  [`docs/fault-drills.md`](../../docs/fault-drills.md) 的「任务 014.1」章节；脱敏复跑证据：
+  [`docs/evidence/fault-drill-2026-12-16.json`](../../docs/evidence/fault-drill-2026-12-16.json)。
 - 014B 压测环境、方法、三轮结果、资源指标与瓶颈判断：
   [`docs/benchmark.md`](../../docs/benchmark.md)；原始脱敏聚合结果：
   [`docs/evidence/benchmark-2026-12-15.json`](../../docs/evidence/benchmark-2026-12-15.json)。
