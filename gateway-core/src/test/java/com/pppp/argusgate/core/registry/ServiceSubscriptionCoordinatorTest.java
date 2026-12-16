@@ -183,36 +183,113 @@ class ServiceSubscriptionCoordinatorTest {
     }
 
     @Test
-    void reconnectEmptyResultRetainsDirectoryUntilConfirmedTwiceThenClears() {
+    void reconnectEmptyResultRetainsOldDirectoryUntilConfirmedThenClearsRecovery() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ServiceSubscriptionCoordinator.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            client.values.put("demo", List.of(instance("A")));
+            coordinator.reconcile(1, Set.of("demo"));
+            runControl();
+            client.connected = false;
+            coordinator.checkConnection();
+            runControl();
+            assertThat(coordinator.degraded()).isTrue();
+            assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId)
+                    .containsExactly("A");
+
+            client.connected = true;
+            client.values.put("demo", List.of());
+            coordinator.checkConnection();
+            runControl();
+            assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId)
+                    .containsExactly("A");
+            assertThat(coordinator.degraded()).isTrue();
+            assertThat(reconcileDelays).hasSize(1);
+
+            runReconcile();
+            assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId)
+                    .containsExactly("A");
+            assertThat(coordinator.degraded()).isTrue();
+            assertThat(reconciles).hasSize(1);
+
+            runReconcile();
+            assertThat(directory.instances("demo")).isEmpty();
+            assertThat(coordinator.degraded()).isFalse();
+            assertThat(reconciles).isEmpty();
+            List<String> logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(logs).anySatisfy(log -> assertThat(log)
+                    .contains("sync=recovered", "service=demo", "instances=0"));
+            assertThat(client.subscribes).isEqualTo(1);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void reconnectWithAlreadyEmptyDirectoryExitsRecoveryAfterConfirmations() {
+        coordinator.reconcile(1, Set.of("demo"));
+        runControl();
+        assertThat(directory.instances("demo")).isEmpty();
+        assertThat(coordinator.degraded()).isFalse();
+
+        client.connected = false;
+        coordinator.checkConnection();
+        runControl();
+        assertThat(coordinator.degraded()).isTrue();
+
+        client.connected = true;
+        coordinator.checkConnection();
+        runControl();
+        assertThat(directory.instances("demo")).isEmpty();
+        assertThat(coordinator.degraded()).isTrue();
+        assertThat(reconcileDelays).hasSize(1);
+
+        runReconcile();
+        assertThat(coordinator.degraded()).isTrue();
+        assertThat(reconciles).hasSize(1);
+
+        runReconcile();
+        assertThat(directory.instances("demo")).isEmpty();
+        assertThat(coordinator.degraded()).isFalse();
+        assertThat(reconciles).isEmpty();
+
+        client.emit("demo", List.of(instance("B")));
+        runControl();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId)
+                .containsExactly("B");
+        assertThat(coordinator.degraded()).isFalse();
+        assertThat(reconciles).isEmpty();
+    }
+
+    @Test
+    void confirmedEmptyDirectoryRecoversWhenInstancesRegisterThroughPushEvent() {
         client.values.put("demo", List.of(instance("A")));
         coordinator.reconcile(1, Set.of("demo"));
         runControl();
         client.connected = false;
         coordinator.checkConnection();
         runControl();
-        assertThat(coordinator.degraded()).isTrue();
-        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
-
         client.connected = true;
         client.values.put("demo", List.of());
         coordinator.checkConnection();
         runControl();
-        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
-        assertThat(coordinator.degraded()).isTrue();
-        assertThat(reconcileDelays).hasSize(1);
-
         runReconcile();
-        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
-        assertThat(coordinator.degraded()).isTrue();
-
         runReconcile();
         assertThat(directory.instances("demo")).isEmpty();
-        assertThat(coordinator.degraded()).isTrue();
-
-        client.values.put("demo", List.of(instance("B")));
-        runReconcile();
-        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("B");
         assertThat(coordinator.degraded()).isFalse();
+        assertThat(reconciles).isEmpty();
+        int fetchesAfterConfirm = client.fetches;
+
+        client.emit("demo", List.of(instance("B")));
+        runControl();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId)
+                .containsExactly("B");
+        assertThat(coordinator.degraded()).isFalse();
+        assertThat(client.fetches).isEqualTo(fetchesAfterConfirm);
+        assertThat(reconciles).isEmpty();
         assertThat(client.subscribes).isEqualTo(1);
     }
 
