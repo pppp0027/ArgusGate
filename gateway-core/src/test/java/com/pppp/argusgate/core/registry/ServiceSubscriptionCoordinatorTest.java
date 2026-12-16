@@ -35,9 +35,12 @@ class ServiceSubscriptionCoordinatorTest {
     private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
     private final Queue<Runnable> control = new ArrayDeque<>();
     private final Queue<Runnable> retries = new ArrayDeque<>();
+    private final Queue<Runnable> reconciles = new ArrayDeque<>();
     private final List<Long> delays = new ArrayList<>();
+    private final List<Long> reconcileDelays = new ArrayList<>();
     private final FakeClient client = new FakeClient();
     private final ServiceDirectory directory = new ServiceDirectory();
+    private double randomValue = 0.5;
     private ServiceSubscriptionCoordinator coordinator;
 
     @BeforeEach
@@ -47,13 +50,24 @@ class ServiceSubscriptionCoordinatorTest {
             return null;
         }).when(scheduler).execute(any(Runnable.class));
         doAnswer(invocation -> {
-            retries.add(invocation.getArgument(0));
-            delays.add(invocation.getArgument(1));
+            long delay = invocation.getArgument(1);
+            if (delay >= Duration.ofSeconds(10).toNanos()) {
+                reconciles.add(invocation.getArgument(0));
+                reconcileDelays.add(delay);
+            } else {
+                retries.add(invocation.getArgument(0));
+                delays.add(delay);
+            }
             return mock(ScheduledFuture.class);
         }).when(scheduler).schedule(any(Runnable.class), anyLong(), any(TimeUnit.class));
-        coordinator = new ServiceSubscriptionCoordinator(directory, client,
+        coordinator = coordinator(Duration.ofSeconds(15));
+    }
+
+    private ServiceSubscriptionCoordinator coordinator(Duration reconcileInterval) {
+        return new ServiceSubscriptionCoordinator(directory, client,
                 new DiscoveryRetryPolicy(Duration.ofSeconds(1), Duration.ofSeconds(8), 0.2),
-                Clock.systemUTC(), scheduler, () -> 0.5, new DependencyStateRegistry());
+                Clock.systemUTC(), scheduler, () -> randomValue, new DependencyStateRegistry(),
+                reconcileInterval);
     }
 
     @Test
@@ -169,7 +183,41 @@ class ServiceSubscriptionCoordinatorTest {
     }
 
     @Test
-    void successfulEmptyListClearsTheDirectory() {
+    void reconnectEmptyResultRetainsDirectoryUntilConfirmedTwiceThenClears() {
+        client.values.put("demo", List.of(instance("A")));
+        coordinator.reconcile(1, Set.of("demo"));
+        runControl();
+        client.connected = false;
+        coordinator.checkConnection();
+        runControl();
+        assertThat(coordinator.degraded()).isTrue();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
+
+        client.connected = true;
+        client.values.put("demo", List.of());
+        coordinator.checkConnection();
+        runControl();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
+        assertThat(coordinator.degraded()).isTrue();
+        assertThat(reconcileDelays).hasSize(1);
+
+        runReconcile();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
+        assertThat(coordinator.degraded()).isTrue();
+
+        runReconcile();
+        assertThat(directory.instances("demo")).isEmpty();
+        assertThat(coordinator.degraded()).isTrue();
+
+        client.values.put("demo", List.of(instance("B")));
+        runReconcile();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("B");
+        assertThat(coordinator.degraded()).isFalse();
+        assertThat(client.subscribes).isEqualTo(1);
+    }
+
+    @Test
+    void reconnectEmptyRaceRecoversThroughFallbackReconcileWithoutNewEventOrResubscribe() {
         client.values.put("demo", List.of(instance("A")));
         coordinator.reconcile(1, Set.of("demo"));
         runControl();
@@ -180,7 +228,144 @@ class ServiceSubscriptionCoordinatorTest {
         client.values.put("demo", List.of());
         coordinator.checkConnection();
         runControl();
-        assertThat(directory.instances("demo")).isEmpty();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
+        assertThat(client.subscribes).isEqualTo(1);
+
+        client.values.put("demo", List.of(instance("B")));
+        runReconcile();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("B");
+        assertThat(coordinator.degraded()).isFalse();
+        assertThat(client.subscribes).isEqualTo(1);
+        assertThat(reconcileDelays).hasSize(1);
+        assertThat(client.fetches).isEqualTo(3);
+        assertThat(reconciles).isEmpty();
+    }
+
+    @Test
+    void repeatedReconnectsRecoverWithoutDuplicateSubscriptionsOrMetadataLoss() {
+        client.values.put("demo", List.of(versioned("A", "v2", 5)));
+        coordinator.reconcile(1, Set.of("demo"));
+        runControl();
+        assertThat(directory.instances("demo")).singleElement().satisfies(instance -> {
+            assertThat(instance.instanceId()).isEqualTo("A");
+            assertThat(instance.weight()).isEqualTo(5);
+            assertThat(instance.serviceVersion()).isEqualTo("v2");
+            assertThat(instance.versionStatus()).isEqualTo(ServiceVersionStatus.VALID);
+        });
+
+        String previous = "A";
+        for (String id : List.of("B", "C", "D")) {
+            client.connected = false;
+            coordinator.checkConnection();
+            runControl();
+            assertThat(coordinator.degraded()).isTrue();
+            assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId)
+                    .containsExactly(previous);
+
+            client.connected = true;
+            client.values.put("demo", List.of(versioned(id, "v2", 5)));
+            coordinator.checkConnection();
+            runControl();
+            assertThat(directory.instances("demo")).singleElement().satisfies(instance -> {
+                assertThat(instance.instanceId()).isEqualTo(id);
+                assertThat(instance.weight()).isEqualTo(5);
+                assertThat(instance.serviceVersion()).isEqualTo("v2");
+                assertThat(instance.versionStatus()).isEqualTo(ServiceVersionStatus.VALID);
+            });
+            assertThat(coordinator.degraded()).isFalse();
+            assertThat(client.subscribes).isEqualTo(1);
+            assertThat(client.unsubscribes).isZero();
+            previous = id;
+        }
+    }
+
+    @Test
+    void pushEventIsPrimaryAndStopsDegradedReconcile() {
+        client.values.put("demo", List.of(instance("A")));
+        coordinator.reconcile(1, Set.of("demo"));
+        runControl();
+        client.connected = false;
+        coordinator.checkConnection();
+        runControl();
+        client.connected = true;
+        client.values.put("demo", List.of());
+        coordinator.checkConnection();
+        runControl();
+        assertThat(reconcileDelays).hasSize(1);
+        assertThat(coordinator.degraded()).isTrue();
+
+        client.emit("demo", List.of(instance("B")));
+        runControl();
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("B");
+        assertThat(coordinator.degraded()).isFalse();
+        int fetchesAfterEvent = client.fetches;
+        runReconcile();
+        assertThat(client.fetches).isEqualTo(fetchesAfterEvent);
+        assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("B");
+    }
+
+    @Test
+    void fallbackReconcileUsesFifteenSecondsWithTwentyPercentJitter() {
+        client.values.put("demo", List.of(instance("A")));
+        coordinator.reconcile(1, Set.of("demo"));
+        runControl();
+        client.connected = false;
+        coordinator.checkConnection();
+        runControl();
+
+        randomValue = 0.0;
+        client.connected = true;
+        client.failFetch = true;
+        coordinator.checkConnection();
+        runControl();
+        assertThat(reconcileDelays).containsExactly(Duration.ofSeconds(12).toNanos());
+
+        client.failFetch = false;
+        client.values.put("demo", List.of(instance("B")));
+        runRetry();
+        assertThat(coordinator.degraded()).isFalse();
+        reconciles.clear();
+        reconcileDelays.clear();
+
+        client.connected = false;
+        coordinator.checkConnection();
+        runControl();
+        randomValue = 1.0;
+        client.connected = true;
+        client.failFetch = true;
+        coordinator.checkConnection();
+        runControl();
+        assertThat(reconcileDelays).containsExactly(Duration.ofSeconds(18).toNanos());
+    }
+
+    @Test
+    void degradedReconcileIsSingleFlightAndStopsAfterClose() {
+        client.values.put("demo", List.of(instance("A")));
+        coordinator.reconcile(1, Set.of("demo"));
+        runControl();
+        client.connected = false;
+        coordinator.checkConnection();
+        runControl();
+        client.connected = true;
+        client.failFetch = true;
+        coordinator.checkConnection();
+        runControl();
+        assertThat(reconcileDelays).hasSize(1);
+        assertThat(delays).hasSize(1);
+
+        runRetry();
+        assertThat(delays).hasSize(2);
+        assertThat(reconcileDelays).hasSize(1);
+
+        runReconcile();
+        assertThat(reconcileDelays).hasSize(2);
+        assertThat(delays).hasSize(2);
+
+        coordinator.close();
+        int fetchesAfterClose = client.fetches;
+        runReconcile();
+        assertThat(client.fetches).isEqualTo(fetchesAfterClose);
+        assertThat(reconcileDelays).hasSize(2);
     }
 
     @Test
@@ -253,8 +438,19 @@ class ServiceSubscriptionCoordinatorTest {
         task.run();
     }
 
+    private void runReconcile() {
+        Runnable task = reconciles.poll();
+        assertThat(task).as("queued reconcile task").isNotNull();
+        task.run();
+    }
+
     private static UpstreamInstance instance(String id) {
         return new UpstreamInstance("demo", id, "127.0.0.1", 8082, 1, true, true, "http");
+    }
+
+    private static UpstreamInstance versioned(String id, String version, double weight) {
+        return new UpstreamInstance("demo", id, "127.0.0.1", 8082, weight, true, true, "http",
+                ServiceVersionStatus.VALID, version);
     }
 
     private static final class FakeClient implements ServiceDiscoveryClient {

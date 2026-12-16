@@ -58,7 +58,7 @@ public class NacosGatewayConfiguration {
         var discovery = properties.getDiscovery();
         return new ServiceSubscriptionCoordinator(directory, client, new DiscoveryRetryPolicy(
                 discovery.getInitialRetryDelay(), discovery.getMaxRetryDelay(), discovery.getJitter()), authClock,
-                dependencies);
+                dependencies, discovery.getReconcileInterval());
     }
 
     @Bean(destroyMethod = "close")
