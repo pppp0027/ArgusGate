@@ -8,7 +8,6 @@
 
 [![Java 17](https://img.shields.io/badge/Java-17-orange)](https://openjdk.org/projects/jdk/17/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-brightgreen)](https://spring.io/projects/spring-boot)
-[![CI](https://github.com/pppp0027/ArgusGate/actions/workflows/ci.yml/badge.svg)](https://github.com/pppp0027/ArgusGate/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [快速开始](#快速开始) · [系统架构](#架构一览) · [功能特性](#功能特性) · [验证与证据](#验证与证据) · [文档](#文档)
