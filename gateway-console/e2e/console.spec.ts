@@ -22,7 +22,7 @@ async function loginCenter(page: Page) {
   await expect(workspace).toBeVisible()
 }
 
-test.describe.serial('ArgusGate 控制台主流程', () => {
+test.describe('ArgusGate 控制台主流程', () => {
   test('登录配置中心并检查总览真实数据', async ({ page }) => {
     await loginCenter(page)
 
@@ -33,7 +33,7 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await expect(page.getByText('Redis').first()).toBeVisible()
 
     await page.goto('/routes')
-    await expect(page.getByText('demo-http')).toBeVisible()
+    await expect(page.getByText('demo-http').first()).toBeVisible()
 
     await page.goto('/instances')
     await expect(page.getByText('demo-provider').first()).toBeVisible()
@@ -48,13 +48,27 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await page.goto('/playground')
     await page.getByPlaceholder('仅存浏览器内存，请求经网关业务面真实链路发送').fill(API_KEY)
 
-    // 单次请求
+    // 单次请求（若前一次连发刚耗尽令牌桶，等待 10s 周期补充 1 个令牌后返回 200）
     await page.getByPlaceholder('/api/demo/echo').fill('/api/demo/echo/hello')
-    await page.getByRole('button', { name: '发送', exact: true }).click()
-
+    const sendBtn = page.getByRole('button', { name: '发送', exact: true })
     const responseCard = page.getByRole('region', { name: '响应结果' })
-    await expect(responseCard).toBeVisible()
-    await expect(responseCard.getByText(/200/)).toBeVisible()
+    const statusTag = responseCard.locator('.summary .el-tag')
+
+    await expect
+      .poll(
+        async () => {
+          const responsePromise = page.waitForResponse((resp) =>
+            resp.url().includes('/gateway/api/demo/echo/hello'),
+          )
+          await sendBtn.click()
+          await responsePromise
+          await expect(responseCard).toBeVisible()
+          await expect(sendBtn).toBeEnabled()
+          return ((await statusTag.textContent()) ?? '').trim()
+        },
+        { timeout: 20_000, intervals: [2000] },
+      )
+      .toMatch(/^200\b/)
 
     // 点击“查日志”跳转至访问日志并按 traceId 定位
     await responseCard.getByRole('button', { name: '查日志' }).click()
@@ -69,6 +83,7 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
 
     const countInput = page.locator('.burst-controls input').first()
     await countInput.fill('10')
+    await countInput.blur()
     await page.getByRole('button', { name: '开始连发' }).click()
 
     await expect(page.getByRole('img', { name: /429 占比 [1-9]\d*/ })).toBeVisible({
@@ -97,88 +112,140 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await page.getByPlaceholder('仅存浏览器内存，请求经网关业务面真实链路发送').fill(API_KEY)
     await page.getByRole('tab', { name: 'LLM 流式试验台' }).click()
 
-    await page.getByRole('button', { name: '发送对话' }).click()
-    await expect(page.getByText('API 网关是系统的统一流量入口')).toBeVisible({ timeout: 20_000 })
-    await expect(page.getByText(/Prompt|prompt|Token/i).first()).toBeVisible()
+    const llmPanel = page.locator('.llm-playground')
+    await expect(llmPanel.getByText('chat-default').first()).toBeVisible()
+
+    const sendLlmBtn = llmPanel.getByRole('button', { name: '发送对话' })
+    await sendLlmBtn.click()
+    await expect(llmPanel.locator('.output')).toContainText('API 网关是系统的统一流量入口', {
+      timeout: 20_000,
+    })
+    await expect(llmPanel.locator('.usage')).toContainText('Prompt', { timeout: 20_000 })
 
     // 验证取消流（[slow] 触发 fake-llm 拉长事件间隔）
-    const messageBox = page.getByPlaceholder('输入消息内容').first()
+    const messageBox = llmPanel.getByPlaceholder('输入消息内容').first()
     await messageBox.fill('[slow] 请介绍网关')
-    await page.getByRole('button', { name: '发送对话' }).click()
-    const cancelBtn = page.getByRole('button', { name: '取消流' })
+    await sendLlmBtn.click()
+    const cancelBtn = llmPanel.getByRole('button', { name: '取消流' })
     await expect(cancelBtn).toBeVisible({ timeout: 5000 })
     await cancelBtn.click()
-    await expect(page.getByText(/已取消|cancelled/i).first()).toBeVisible({ timeout: 10_000 })
+    await expect(llmPanel.locator('.summary').getByText('已取消')).toBeVisible({ timeout: 10_000 })
   })
 
-  test('配置中心：基于确认版本建草稿 → 校验 → 保存 → 发布 → 回滚 → 审计', async ({ page }) => {
+  test('配置中心：基于确认版本建草稿 → 校验 → 保存 → 发布 → 回滚 → 审计', async ({
+    page,
+    context,
+  }) => {
     await loginCenter(page)
 
+    const versionPanel = page.locator('.center-panel')
+    const editorPanel = page.locator('.editor-panel')
+
     // 读取当前确认版本详情并基于此建草稿
-    await page.getByRole('button', { name: '详情' }).first().click()
-    await expect(page.getByRole('button', { name: '基于此版本建草稿' })).toBeVisible()
-    await page.getByRole('button', { name: '基于此版本建草稿' }).click()
+    const confirmedRow = versionPanel
+      .locator('tbody tr')
+      .filter({ has: page.locator('.tag.confirmed') })
+    await confirmedRow.getByRole('button', { name: '详情' }).click()
+    await expect(versionPanel.getByRole('button', { name: '基于此版本建草稿' })).toBeVisible()
+    await versionPanel.getByRole('button', { name: '基于此版本建草稿' }).click()
 
-    // 等待编辑器加载完毕后，通过 Monaco 内建替换将 candidate-basis-points 从 1000 改为 2000
-    const monacoTextbox = page.getByRole('textbox', { name: '配置 JSON 编辑器' })
+    // MonacoEditor 仅按需引入 editor.api（不含查找替换插件），通过剪贴板全选粘贴修改脱敏配置 JSON
+    const monacoTextbox = editorPanel.getByRole('textbox', { name: '配置 JSON 编辑器' })
     await expect(monacoTextbox).toBeVisible({ timeout: 15_000 })
-    await expect(page.locator('.monaco-editor .view-lines')).toContainText('candidate-basis-points')
-    await monacoTextbox.focus()
-    await page.keyboard.press('Control+h')
-    await page
-      .locator('.find-widget textarea[placeholder="Find"]')
-      .fill('"candidate-basis-points": 1000')
-    await page
-      .locator('.find-widget textarea[placeholder="Replace"]')
-      .fill('"candidate-basis-points": 2000')
-    await page.getByRole('button', { name: 'Replace All' }).click()
-    await page.keyboard.press('Escape')
+    await expect(editorPanel.locator('.monaco-editor .view-lines')).toContainText('schemaVersion')
 
-    await page.locator('#change-reason').fill('e2e bump gray basis points')
-    await page.getByRole('button', { name: '校验配置' }).click()
-    await expect(page.getByText(/校验通过/)).toBeVisible()
+    const pubResp = await page.request.get('/api/v1/publication', {
+      headers: { 'X-ArgusGate-Console': '1' },
+    })
+    expect(pubResp.ok()).toBeTruthy()
+    const pub = (await pubResp.json()) as {
+      confirmedVersion: { versionId: string; versionNumber: number }
+    }
+    const initialVersionNumber = pub.confirmedVersion.versionNumber
+    const previewResp = await page.request.get(
+      `/api/v1/config-versions/${pub.confirmedVersion.versionId}/preview`,
+      { headers: { 'X-ArgusGate-Console': '1' } },
+    )
+    expect(previewResp.ok()).toBeTruthy()
+    const preview = (await previewResp.json()) as {
+      configuration: { routes: Array<Record<string, unknown>> }
+    }
+    const demoHttp = preview.configuration.routes.find((r) => r['route-id'] === 'demo-http')
+    expect(demoHttp).toBeTruthy()
+    const gray = demoHttp!.gray as Record<string, unknown>
+    gray['candidate-basis-points'] = gray['candidate-basis-points'] === 2000 ? 3000 : 2000
+    const updatedJson = JSON.stringify(preview.configuration, null, 2) + '\n'
 
-    await page.getByRole('button', { name: '保存草稿' }).click()
-    await expect(page.getByText(/草稿已保存为 v/)).toBeVisible()
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.evaluate(async (text) => {
+      await navigator.clipboard.writeText(text)
+    }, updatedJson)
+    await editorPanel.locator('.monaco-editor .view-lines').click()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Control+v')
+    await expect(editorPanel.getByText('有未保存修改')).toBeVisible()
+
+    await editorPanel.locator('#change-reason').fill('e2e bump gray basis points')
+    await editorPanel.getByRole('button', { name: '校验配置' }).click()
+    await expect(
+      editorPanel.getByRole('status').filter({ hasText: /校验通过：/ }),
+    ).toBeVisible()
+
+    await editorPanel.getByRole('button', { name: '保存草稿' }).click()
+    await expect(
+      editorPanel.getByRole('status').filter({ hasText: /草稿已保存为 v/ }),
+    ).toBeVisible()
 
     // 发布草稿
-    await page.getByRole('button', { name: '发布', exact: true }).click()
-    await expect(page.getByRole('button', { name: '确认发布' })).toBeVisible()
-    await page.getByPlaceholder('说明本次发布').fill('e2e publish v2')
-    await page.getByRole('button', { name: '确认发布' }).click()
-    await expect(page.getByText(/已接受发布/)).toBeVisible()
+    await editorPanel.getByRole('button', { name: '发布', exact: true }).click()
+    const confirmPublishBtn = page.getByRole('button', { name: '确认发布' })
+    await expect(confirmPublishBtn).toBeVisible()
+    await expect(confirmPublishBtn).toBeEnabled()
+    await page.getByPlaceholder('说明本次发布').fill('e2e publish next version')
+    await confirmPublishBtn.click()
+    await expect(
+      editorPanel.getByRole('status').filter({ hasText: /已接受发布/ }),
+    ).toBeVisible()
 
     // 等待发布任务收敛为 confirmed
+    let publishedVersionNumber = 0
     await expect
       .poll(
         async () => {
           const resp = await page.request.get('/api/v1/publication', {
             headers: { 'X-ArgusGate-Console': '1' },
           })
-          if (!resp.ok()) return 'ERR'
+          if (!resp.ok()) return 0
           const data = (await resp.json()) as {
             confirmedVersion?: { versionNumber?: number } | null
             activeTask?: unknown
             task?: { status?: string } | null
           }
-          if (data.activeTask) return 'BUSY'
-          return `${data.task?.status ?? 'NONE'}:${data.confirmedVersion?.versionNumber ?? 0}`
+          if (data.activeTask || data.task?.status !== 'PUBLISHED') return 0
+          publishedVersionNumber = data.confirmedVersion?.versionNumber ?? 0
+          return publishedVersionNumber
         },
         { timeout: 30_000, intervals: [1000] },
       )
-      .toMatch(/^PUBLISHED:[2-9]/)
+      .toBeGreaterThan(initialVersionNumber)
 
-    // 回到版本列表，回滚到 v1
+    // 回到版本列表，立即刷新发布状态与列表，再回滚到 v1
     await page.getByRole('tab', { name: '版本列表与 Diff' }).click()
-    await page.getByRole('button', { name: '刷新列表' }).click()
-    const v1Row = page
+    await page.getByRole('button', { name: '立即刷新' }).click()
+    const v1Row = versionPanel
       .locator('tbody tr')
       .filter({ has: page.locator('strong', { hasText: /^v1$/ }) })
-    await v1Row.getByRole('button', { name: '回滚' }).click()
-    await expect(page.getByRole('button', { name: '确认回滚' })).toBeVisible()
+    const rollbackBtn = v1Row.getByRole('button', { name: '回滚' })
+    await expect(rollbackBtn).toBeEnabled()
+    await rollbackBtn.click()
+    const confirmRollbackBtn = page.getByRole('button', { name: '确认回滚' })
+    await expect(confirmRollbackBtn).toBeVisible()
+    await expect(confirmRollbackBtn).toBeEnabled()
     await page.getByPlaceholder('说明为什么回滚').fill('e2e rollback to v1')
-    await page.getByRole('button', { name: '确认回滚' }).click()
-    await expect(page.getByText(/已接受回滚/)).toBeVisible()
+    await confirmRollbackBtn.click()
+    await expect(
+      versionPanel.getByRole('status').filter({ hasText: /已接受回滚/ }),
+    ).toBeVisible()
 
     // 等待回滚发布完成并检查审计记录
     await expect
@@ -187,20 +254,23 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
           const resp = await page.request.get('/api/v1/publication', {
             headers: { 'X-ArgusGate-Console': '1' },
           })
-          if (!resp.ok()) return 'ERR'
+          if (!resp.ok()) return 0
           const data = (await resp.json()) as {
             confirmedVersion?: { versionNumber?: number } | null
             activeTask?: unknown
             task?: { status?: string } | null
           }
-          if (data.activeTask) return 'BUSY'
-          return `${data.task?.status ?? 'NONE'}:${data.confirmedVersion?.versionNumber ?? 0}`
+          if (data.activeTask || data.task?.status !== 'PUBLISHED') return 0
+          return data.confirmedVersion?.versionNumber ?? 0
         },
         { timeout: 30_000, intervals: [1000] },
       )
-      .toMatch(/^PUBLISHED:[3-9]/)
+      .toBeGreaterThan(publishedVersionNumber)
 
     await page.getByRole('tab', { name: '审计记录' }).click()
-    await expect(page.getByText(/ROLLBACK|PUBLISH/i).first()).toBeVisible()
+    await page.locator('.audit-panel').getByRole('button', { name: '刷新' }).click()
+    await expect(
+      page.locator('.audit-panel tbody').getByText(/ROLLBACK_REQUESTED|PUBLISH_SUCCEEDED/).first(),
+    ).toBeVisible()
   })
 })

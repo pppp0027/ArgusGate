@@ -233,8 +233,26 @@ class LlmGatewayIntegrationTest {
 
     private String log() {
         assertThat(inFlight.awaitZero(ofSeconds(3))).isTrue();
-        assertThat(logs.list).hasSize(1);
-        String line = logs.list.get(0).getFormattedMessage();
+        // AccessLogFilter and InFlightRequests release register sibling whenComplete callbacks,
+        // so inFlight can hit zero slightly before the access log line is appended.
+        long deadline = System.nanoTime() + ofSeconds(3).toNanos();
+        List<ILoggingEvent> snapshot;
+        while (true) {
+            synchronized (logs) {
+                snapshot = List.copyOf(logs.list);
+            }
+            if (!snapshot.isEmpty() || System.nanoTime() >= deadline) {
+                break;
+            }
+            try {
+                Thread.sleep(5);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        assertThat(snapshot).hasSize(1);
+        String line = snapshot.get(0).getFormattedMessage();
         assertThat(line).doesNotContain(clientSecret, upstreamSecret, prompt, "片段", "hidden");
         registry.forEachMeter(meter -> assertThat(meter.getId().toString())
                 .doesNotContain(clientSecret, upstreamSecret, prompt, "team", "client", "片段"));
