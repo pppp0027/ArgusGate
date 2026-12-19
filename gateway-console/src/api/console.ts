@@ -1,5 +1,14 @@
 import { client } from './client'
-import type { ConfigSnapshot, Directory, Health, Metrics, MetricsWindow } from './types'
+import type {
+  AccessLogPage,
+  AccessLogQuery,
+  ConfigSnapshot,
+  Directory,
+  Health,
+  LlmQuotaSnapshot,
+  Metrics,
+  MetricsWindow,
+} from './types'
 
 export async function getSnapshot(signal: AbortSignal) {
   const { data } = await client.get<ConfigSnapshot>('/configsnapshot', { signal })
@@ -26,5 +35,35 @@ export async function getHealth(signal: AbortSignal) {
 export async function getMetrics(window: MetricsWindow, signal: AbortSignal) {
   const { data } = await client.get<Metrics>('/console/metrics', { params: { window }, signal })
   if (data?.window !== window) throw new Error('Invalid metrics response')
+  return data
+}
+
+export async function getAccessLogs(query: AccessLogQuery, signal?: AbortSignal) {
+  const params: Record<string, string | number> = {}
+  if (query.traceId?.trim()) params.traceId = query.traceId.trim()
+  if (query.routeId?.trim()) params.routeId = query.routeId.trim()
+  if (query.status?.trim()) params.status = query.status.trim()
+  if (query.from?.trim()) params.from = query.from.trim()
+  if (query.to?.trim()) params.to = query.to.trim()
+  if (query.page) params.page = query.page
+  if (query.size) params.size = query.size
+  const { data } = await client.get<AccessLogPage>('/console/logs', { params, signal })
+  if (!Array.isArray(data?.items)) throw new Error('Invalid logs response')
+  return data
+}
+
+export async function getLlmQuota(
+  routeId: string,
+  model: string,
+  keyHash: string,
+  signal?: AbortSignal,
+) {
+  const { data } = await client.get<LlmQuotaSnapshot>('/console/llm-quota', {
+    params: { routeId, model, keyHash },
+    signal,
+  })
+  if (data?.routeId !== routeId || data?.model !== model) {
+    throw new Error('Invalid quota response')
+  }
   return data
 }
