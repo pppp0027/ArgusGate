@@ -19,6 +19,13 @@ LLM Chat 流式试验台与配额结算回显、访问日志按 traceId/路由/�
 - LLM 配额只读接口：按 Key 哈希标识查询当日用量、余量、成本累计。
 - 契约与脱敏审查、自动化测试同 C1 标准。
 
+### 结构影响说明（步骤 1 后端）
+
+- **新增状态所有者**：`AccessLogBuffer`（唯一职责：有界并发环形缓冲，默认容量 `1000` 条、保留时长 `30m`，保存脱敏后的 `AccessLogEntry` 并提供只读过滤分页查询）；LLM 当日成本累计复用现有 Redis 配额窗口状态（`token-quota-v1.lua` 新增 `cost` 字段与只读 `read` 操作），不新增第二真相源。
+- **锁、监听器、生命周期与外部客户端**：`AccessLogBuffer` 仅用短 `synchronized` 保护环形数组读写；不新增监听器、后台线程、生命周期钩子或外部客户端；不修改 `GatewayConfigStore` 与 `MicrometerGatewayMetrics`。
+- **职责变化**：`AccessLogFilter` 仅在既有写日志处可选追加脱敏条目到 `AccessLogBuffer`（构造器重载，默认无参保持兼容）；`ApiKeyAuthenticator` 仅新增按 `keyHash` 恒定时间查找 `ApiKeyIdentity` 的只读方法（供管理面内部定位配额窗口，不对外返回身份明文）；`LlmAccounting` / `TokenQuota` / `RedisTokenQuota` 仅透传结算成本微单位与只读快照；`ConsoleEndpoint` 仅新增 `logs` 与 `llm-quota` 两个只读资源分发。
+- **保持不变的外部契约**：既有 SLF4J 访问日志格式、`/actuator/console/metrics`、`/actuator/console/instances`、`/actuator/configsnapshot` 与业务面请求处理契约均不变。
+
 ## 4. 前端页面
 
 - 请求试验台：路由选择（来自快照）、方法/路径/Header/Body 编辑、测试 Key

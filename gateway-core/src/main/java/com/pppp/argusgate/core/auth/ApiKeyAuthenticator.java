@@ -7,6 +7,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
@@ -53,6 +54,21 @@ public final class ApiKeyAuthenticator {
         }
         ApiKeyIdentity identity = matched.identity();
         return new Result(identity, matched.allowedRoutes().contains(routeId) ? null : Failure.FORBIDDEN);
+    }
+
+    /** Constant-time lookup by pre-hashed API key for read-only management diagnostics. */
+    public Optional<ApiKeyIdentity> findIdentityByKeyHash(String keyHash) {
+        if (keyHash == null || !keyHash.matches("[0-9a-f]{64}")) {
+            return Optional.empty();
+        }
+        byte[] digest = HexFormat.of().parseHex(keyHash);
+        ApiKey matched = null;
+        for (Entry entry : entries) {
+            if (MessageDigest.isEqual(digest, entry.digest())) {
+                matched = entry.key();
+            }
+        }
+        return matched == null ? Optional.empty() : Optional.of(matched.identity());
     }
 
     private boolean validFormat(String value) {

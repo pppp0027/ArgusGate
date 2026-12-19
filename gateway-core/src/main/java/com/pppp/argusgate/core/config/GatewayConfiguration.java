@@ -22,6 +22,7 @@ import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
 import com.pppp.argusgate.core.lifecycle.InFlightRequests;
 import com.pppp.argusgate.core.llm.LlmExecutor;
 import com.pppp.argusgate.core.llm.ProviderRegistry;
+import com.pppp.argusgate.core.management.AccessLogBuffer;
 import com.pppp.argusgate.core.management.ManagementConfiguration;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.ratelimit.RateLimitChecker;
@@ -174,8 +175,9 @@ public class GatewayConfiguration {
                                                     ObjectProvider<LlmExecutor> llm,
                                                     RateLimitChecker rateLimitChecker,
                                                     InFlightRequests inFlight,
-                                                    GatewayMetrics metrics) {
-        return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(), new RouteFilter(),
+                                                    GatewayMetrics metrics,
+                                                    AccessLogBuffer accessLogBuffer) {
+        return new GatewayRequestProcessor(configStore, List.of(new AccessLogFilter(accessLogBuffer), new RouteFilter(),
                 new ApiKeyFilter(), new RateLimitFilter(rateLimitChecker, properties.getRedis().isEnabled(),
                         properties.getRedis().resolveFailureMode(), metrics),
                 new GrayRoutingFilter(metrics)), context -> context.llmRoute()

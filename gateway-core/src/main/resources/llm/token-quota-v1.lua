@@ -1,11 +1,20 @@
 -- KEYS: UTC window hash and same-slot expiration index (ZSET).
--- ARGV: operation, nowMillis, reservationId, tokens, [limit, windowEnd, expiresAt, retainUntil].
+-- ARGV: operation, nowMillis, [reservationId, tokens, [limit, windowEnd, expiresAt, retainUntil | costMicrounits]].
 -- A pending hash field r:<id> stores tokens:createdAt. Its ZSET score is expiresAt.
 -- Removing the field consumes the right to settle or release it. No terminal history is needed.
 local window, expiry = KEYS[1], KEYS[2]
 local op, now, id = ARGV[1], tonumber(ARGV[2]), ARGV[3]
-local state = redis.call('HMGET', window, 'used', 'reserved', 'windowEnd')
-local used, reserved = state[1] or '0', tonumber(state[2] or '0')
+local state = redis.call('HMGET', window, 'used', 'reserved', 'windowEnd', 'limit', 'cost')
+local used, reservedText = state[1] or '0', state[2] or '0'
+local reserved, cost = tonumber(reservedText), state[5] or '0'
+
+-- Read-only snapshot: must not mutate or clean up pending reservations.
+if op == 'read' then
+    if state[1] or state[4] then
+        return {'1', used, reservedText, state[4] or '0', state[3] or '0', cost}
+    end
+    return {'0', '0', '0', '0', '0', '0'}
+end
 
 -- Admission is bounded by 2^53-1. Actual usage can exceed that and even overflow
 -- HINCRBY when several in-flight requests settle. Keep the sum exact in decimal.
@@ -39,11 +48,17 @@ for _, member in ipairs(expired) do consume(member) end
 
 if op == 'finish' then
     local deadline = redis.call('ZSCORE', expiry, id)
+    local costDelta = ARGV[5] or '0'
     if deadline then
         -- The target can be expired even when it did not fit in the cleanup batch.
         consume(id)
-        if tonumber(deadline) > now and ARGV[4] ~= '0' then
-            redis.call('HSET', window, 'used', addUsage(used, ARGV[4]))
+        if tonumber(deadline) > now then
+            if ARGV[4] ~= '0' then
+                redis.call('HSET', window, 'used', addUsage(used, ARGV[4]))
+            end
+            if costDelta ~= '0' then
+                redis.call('HSET', window, 'cost', addUsage(cost, costDelta))
+            end
         end
     else
         assert(redis.call('HEXISTS', window, 'r:' .. id) == 0, 'missing quota expiry')

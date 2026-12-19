@@ -97,10 +97,39 @@ class LlmRedisQuotaTest {
         assertThat(window.reserved()).isZero();
     }
 
+    @Test
+    void costAccumulatesIdempotentlyAndReadReturnsSnapshotWithoutMutating() {
+        var absent = quota.read("route", "logical", "OWNER", "sensitive").join();
+        assertThat(absent.present()).isFalse();
+        assertThat(absent.used()).isZero();
+        assertThat(absent.reserved()).isZero();
+        assertThat(absent.costMicrounits()).isZero();
+
+        var held = reserve(100, 30);
+        var pending = quota.read("route", "logical", "OWNER", "sensitive").join();
+        assertThat(pending.present()).isTrue();
+        assertThat(pending.used()).isZero();
+        assertThat(pending.reserved()).hasToString("30");
+        assertThat(pending.costMicrounits()).isZero();
+
+        quota.settle(held, 25, 12345).join();
+        quota.settle(held, 25, 12345).join();
+        var settled = quota.read("route", "logical", "OWNER", "sensitive").join();
+        assertThat(settled.present()).isTrue();
+        assertThat(settled.used()).hasToString("25");
+        assertThat(settled.reserved()).isZero();
+        assertThat(settled.storedLimit()).hasToString("100");
+        assertThat(settled.costMicrounits()).hasToString("12345");
+    }
+
     private static final class Window {
         record Hold(long amount, long expiry) { }
         final Map<String, Hold> pending = new HashMap<>();
         long used;
+        long cost;
+        long limit;
+        long windowEnd;
+        boolean present;
         long reserved() { return pending.values().stream().mapToLong(Hold::amount).sum(); }
     }
 
@@ -109,16 +138,33 @@ class LlmRedisQuotaTest {
 
         @Override
         public synchronized CompletableFuture<Object> eval(String script, List<String> keys, List<String> args) {
-            assertThat(script).contains("ZRANGEBYSCORE", "HINCRBY", "PEXPIREAT", "ZREM", "addUsage");
+            assertThat(script).contains("ZRANGEBYSCORE", "HINCRBY", "PEXPIREAT", "ZREM", "addUsage", "'read'");
             assertThat(keys).containsExactly(keys.get(0), keys.get(0) + ":expiry");
             assertThat(args.toString()).doesNotContain("logical", "sensitive");
+            if (args.get(0).equals("read")) {
+                Window existing = windows.get(keys.get(0));
+                if (existing == null || !existing.present) {
+                    return CompletableFuture.completedFuture(List.of("0", "0", "0", "0", "0", "0"));
+                }
+                return CompletableFuture.completedFuture(List.of(
+                        "1",
+                        Long.toString(existing.used),
+                        Long.toString(existing.reserved()),
+                        Long.toString(existing.limit),
+                        Long.toString(existing.windowEnd),
+                        Long.toString(existing.cost)));
+            }
             Window window = windows.computeIfAbsent(keys.get(0), ignored -> new Window());
             long now = Long.parseLong(args.get(1));
             String id = args.get(2);
             long tokens = Long.parseLong(args.get(3));
             window.pending.values().removeIf(hold -> hold.expiry() <= now);
             if (args.get(0).equals("finish")) {
-                if (window.pending.remove(id) != null) window.used += tokens;
+                long costDelta = args.size() > 4 ? Long.parseLong(args.get(4)) : 0;
+                if (window.pending.remove(id) != null) {
+                    window.used += tokens;
+                    window.cost += costDelta;
+                }
                 return CompletableFuture.completedFuture(List.of(1L));
             }
             long limit = Long.parseLong(args.get(4));
@@ -126,6 +172,9 @@ class LlmRedisQuotaTest {
             if (tokens > remaining) return CompletableFuture.completedFuture(List.of(0L, remaining));
             long expires = Long.parseLong(args.get(6));
             assertThat(Long.parseLong(args.get(7))).isGreaterThanOrEqualTo(expires);
+            window.present = true;
+            window.limit = limit;
+            window.windowEnd = Long.parseLong(args.get(5));
             window.pending.put(id, new Window.Hold(tokens, expires));
             return CompletableFuture.completedFuture(List.of(1L, remaining - tokens));
         }

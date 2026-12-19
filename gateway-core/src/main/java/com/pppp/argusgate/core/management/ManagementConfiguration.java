@@ -5,6 +5,7 @@ import java.time.Clock;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.llm.quota.TokenQuota;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.registry.DiscoveryReadiness;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
@@ -47,9 +48,18 @@ public class ManagementConfiguration {
     }
 
     @Bean
+    AccessLogBuffer accessLogBuffer() {
+        return new AccessLogBuffer();
+    }
+
+    @Bean
     ConsoleEndpoint consoleEndpoint(ConsoleMetricsSampler sampler, GatewayConfigStore store,
-                                    ServiceDirectory directory, ObjectProvider<ServiceSubscriptionCoordinator> discovery) {
-        return new ConsoleEndpoint(sampler, store, directory, discovery.getIfAvailable());
+                                    ServiceDirectory directory,
+                                    ObjectProvider<ServiceSubscriptionCoordinator> discovery,
+                                    AccessLogBuffer accessLogBuffer,
+                                    ObjectProvider<TokenQuota> tokenQuota) {
+        return new ConsoleEndpoint(sampler, store, directory, discovery.getIfAvailable(),
+                accessLogBuffer, tokenQuota.getIfAvailable());
     }
 
     @Bean(initMethod = "start", destroyMethod = "close")
