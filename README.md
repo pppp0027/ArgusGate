@@ -96,11 +96,25 @@ curl -fsS http://127.0.0.1:18081/actuator/prometheus
 
 完整环境（gateway-core、gateway-center、两个 HTTP/Dubbo demo、Nacos、PostgreSQL、Redis、Prometheus）见 [本地 Compose 环境](deploy/README.md)，所有宿主机端口仅绑定 `127.0.0.1`。
 
+### 只读控制台
+
+启动网关后，使用 Node.js 22.12+ 在仓库根目录执行以下命令。
+
+```bash
+cd gateway-console
+npm ci
+npm run dev
+```
+
+打开 Vite 输出的地址（默认 `http://127.0.0.1:5173`）。开发服务器将 `/actuator` 转发至 `127.0.0.1:18081`。总览默认每 5 秒刷新，可切换指标窗口或暂停。用上面的 curl 命令发送请求，等待一次采样和页面刷新即可看到 QPS 与状态码分布。
+
+路由和配置快照展示网关实际加载的配置。默认静态模式下，实例页显示服务发现未启用。按 [Nacos 双实例示例](deploy/nacos/README.md) 启动后可查看服务分组、版本、权重和健康状态。代理地址和构建方式见 [控制台说明](gateway-console/README.md)。
+
 ## 验证与证据
 
 这个项目用真实组件演练而不是只靠单元测试证明行为：
 
-- **自动化测试**：`mvn test` 全量 1538 项（model 264 / core 1053 / center 98 / sdk 98 / demo 25），另有 Lua 配额契约测试。
+- **自动化测试**：`mvn test` 全量 1546 项（model 264 / core 1061 / center 98 / sdk 98 / demo 25），另有控制台 Vitest 和 Lua 配额契约测试。
 - **故障演练**：隔离 Compose 环境中 157 项检查全部通过，覆盖实例/Redis/Nacos/PostgreSQL/配置中心/provider 停止与恢复、灰度分桶与回退、LLM 配额与 SSE 取消背压、优雅关闭等。演练中发现的缺陷（Nacos 重启后发现不恢复、数据库故障错误码偏离、停机取消响应不一致）已逐项修复并复跑。
 - **压测基线**（同机 4 vCPU 共享主机、客户端与服务端同机，仅作相对基线，不代表生产容量）：
 
@@ -120,6 +134,7 @@ curl -fsS http://127.0.0.1:18081/actuator/prometheus
 |---|---|---|
 | `gateway-model` | 共享契约：完整配置候选、路由/鉴权/限流/容错/LLM 模型、严格 JSON 编解码与校验 | 无 |
 | `gateway-core` | 流量治理：Netty 入口、配置快照、过滤器链、限流、灰度、容错、Nacos 适配、HTTP/Dubbo 调用、管理面与观测 | `gateway-model` |
+| `gateway-console` | Vue 只读控制台，展示总览、路由、实例与配置快照（独立 npm 工程） | `gateway-core` 管理面 |
 | `gateway-center` | 配置管理：PostgreSQL 版本、Outbox、租约、审计、幂等、Nacos CAS 发布工作器 | `gateway-model` |
 | `gateway-sdk` | 下游端点注解扫描、校验、Nacos 批量注册与客户端生命周期 | 无 |
 | `demo-provider` | 示例下游，使用 SDK 注册 HTTP 与 Dubbo 端点 | `gateway-sdk` |

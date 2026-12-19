@@ -21,6 +21,8 @@
 | `GET /actuator/health/readiness` | 是否可以接收并处理业务请求 |
 | `GET /actuator/prometheus` | Prometheus 文本格式指标 |
 | `GET /actuator/configsnapshot` | 当前进程实际加载的配置快照 |
+| `GET /actuator/console/metrics?window=5m` | 当前进程的请求、治理与 LLM 窗口统计 |
+| `GET /actuator/console/instances?page=1&size=50` | 按服务分组的脱敏实例目录及被动健康状态 |
 
 `env`、`configprops`、`beans`、`loggers`、`heapdump`、`threaddump`、`mappings` 等端点未暴露，访问返回 `404`。业务 Netty 端口不注册 Actuator 路由；`/actuator/**` 在业务面按普通路由处理，默认配置下返回 `404 ROUTE_NOT_FOUND`。反向配置同理：管理面不加载业务路由。
 
@@ -302,6 +304,82 @@ outcome={}
 该端点只读，不提供发布、回滚、删除或修改能力。
 
 Dubbo 目标摘要只包含已校验的服务、接口与方法等安全信息，指标名称、标签和枚举保持不变。Dubbo 逻辑请求复用请求指标，真正开始 RPC 后才计 upstream attempt；实际重试才计 retry。参数错误、无实例、线程池拒绝和排队未执行即取消不产生 RPC attempt。`upstreamService` 使用 Dubbo 服务名，`upstreamInstance` 仍是最后一次真实尝试的稳定实例标识。接口、方法、group、version、实例地址以及参数和返回值均不得成为指标标签；业务异常只输出安全错误码，不记录 Provider 消息。无 Dubbo Provider 实例不改变全局 readiness，健康检查不会主动调用 Provider。
+
+### 5.1 控制台指标
+
+`GET /actuator/console/metrics` 的 `window` 默认取 `5m`，仅接受下表中的三个值，其他值返回 HTTP 400。接口返回当前进程最近完成的采样，重启后重新累计。窗口内没有样本时返回 HTTP 200，示例如下。
+
+```json
+{
+  "window": "5m",
+  "bucketSeconds": 5,
+  "requestCount": 0,
+  "qps": [],
+  "statusDistribution": {},
+  "outcomeDistribution": {},
+  "latencyMs": { "p50": 0, "p95": 0, "p99": 0 },
+  "rateLimitRejected": 0,
+  "circuitOpened": 0,
+  "llm": { "requests": 0, "totalTokens": 0, "costMicrounits": 0, "activeStreams": 0 }
+}
+```
+
+| window | bucketSeconds | 最多返回点数 |
+|---|---:|---:|
+| `5m` | 5 | 60 |
+| `15m` | 15 | 60 |
+| `1h` | 60 | 60 |
+
+独立单线程每 5 秒读取进程内 Micrometer 的计数器、Timer 直方图和 Gauge。相邻采样按 Meter 对象计算增量，计数器重置或重建后从零计算。环形缓冲区最多保留 720 个增量样本（正常采样下约 1 小时），仅保存汇总后的维度。查询按采样结束时间选择 `(查询时刻 - window, 查询时刻]`，以查询时刻向前分桶。新请求需等待下一次采样才能出现在结果中。控制台的刷新间隔独立于后台采样。
+
+| 字段 | 计算口径 |
+|---|---|
+| `requestCount` | `argusgate.http.requests` 增量，逻辑请求只计一次 |
+| `qps[]` | 按时间升序。每项含末次采样的 Unix 毫秒 `timestamp` 和桶内请求增量除以实际采样秒数得到的 `qps`。无请求时返回空数组，缺测时省略对应桶 |
+| `statusDistribution` / `outcomeDistribution` | 状态码或结果到请求次数的映射。取消请求沿用 `-` 状态码 |
+| `latencyMs` | 合并 `argusgate.http.request.duration` 各序列的累计直方图桶增量，在线性插值后给出毫秒估计值。落在无穷大桶时取最后一个有限边界 |
+| `rateLimitRejected` | 限流决策中 `outcome=rejected` 的次数 |
+| `circuitOpened` | 窗口内进入 `open` 状态的转换次数 |
+| `llm.requests` / `llm.totalTokens` | 模型请求耗时 Timer 的计数增量与 `kind=total` 的 Token 增量 |
+| `llm.costMicrounits` | 已知用量的累计成本增量，单位为百万分之一计价单位。控制台除以 1,000,000 展示 |
+| `llm.activeStreams` | 窗口内最后一次采样时各模型的活跃流 Gauge 之和 |
+
+### 5.2 控制台实例目录
+
+`GET /actuator/console/instances` 读取当前配置引用的服务及其内存目录。参数 `page` 从 1 开始，默认 1，`size` 范围 1～100，默认 50。越界参数返回 HTTP 400，超出末页返回空的 `services`。服务按名称升序，实例沿用目录顺序。每个空服务占一行，非空服务每实例占一行，同一服务可以跨页。以下为响应示例。
+
+```json
+{
+  "discoveryEnabled": true,
+  "degraded": false,
+  "lastSuccessfulSync": "2026-12-19T07:00:00Z",
+  "page": 1,
+  "size": 50,
+  "total": 1,
+  "services": [{
+    "serviceName": "demo-provider",
+    "lastSuccessfulSync": "2026-12-19T07:00:00Z",
+    "instanceCount": 1,
+    "instances": [{
+      "instanceId": "8e21cb007620",
+      "address": "127.0.0.1:8082",
+      "version": "v1",
+      "weight": 5.0,
+      "protocol": "http",
+      "state": "AVAILABLE",
+      "ejectionReason": null,
+      "nextProbeAt": null,
+      "probeState": "NONE"
+    }]
+  }]
+}
+```
+
+- `total` 是所有服务的分页行数，`instanceCount` 是该服务完整目录内的实例数。静态上游没有发现目录，默认静态模式返回 `discoveryEnabled=false` 与空列表。
+- `lastSuccessfulSync` 分别表示发现通道和单个服务最近一次成功同步时间，使用 ISO-8601 UTC，尚未同步为 `null`。连接中断、同步失败或重连待确认时 `degraded=true`，可继续查看已有目录。
+- `instanceId` 为实例 ID 的 SHA-256 前 12 个十六进制字符。地址仅含解析后的 `host:port`，IPv6 主机使用方括号。协议为 `http`、`https` 或 `dubbo`，版本缺失或无效时为 `null`。
+- `AVAILABLE` 表示目录中可用，`EJECTED` 表示网关被动摘除。连续失败达到阈值时原因为 `failure_threshold`，恢复探测失败时为 `probe_failed`，恢复后原因和 `nextProbeAt` 清空。注册中心移除实例后，实例随目录同步消失。
+- `probeState` 的 `NONE`、`WAITING`、`ELIGIBLE`、`IN_FLIGHT` 分别表示无需探测、等待摘除期结束、等待实际请求触发、正在探测。`nextProbeAt` 为可开始探测的 UTC 时间。控制台读取不会触发远程调用或占用探测许可。
 
 ## 6. 生命周期与优雅关闭
 

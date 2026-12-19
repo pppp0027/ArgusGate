@@ -43,8 +43,7 @@ aside.collapsed {
 .brand,
 nav a,
 .mode,
-.app-header,
-.shortcuts a {
+.app-header {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -76,8 +75,7 @@ nav a.router-link-exact-active {
   background: #19454e;
 }
 nav .el-icon,
-.app-header button .el-icon,
-.shortcuts .el-icon {
+.app-header button .el-icon {
   font-size: 20px;
 }
 .mode {
@@ -101,8 +99,9 @@ nav .el-icon,
   color: var(--ink);
 }
 .app-header button {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   background: transparent;
   border: 0;
   color: var(--ink);
@@ -117,66 +116,184 @@ nav .el-icon,
   border-right: 1px solid var(--line);
   padding-right: 14px;
 }
-.health::before {
-  content: '';
-  display: inline-block;
-  margin-right: 8px;
-  width: 8px;
-  height: 8px;
-  background: #94a7b5;
-  border-radius: 50%;
-}
-main {
-  max-width: 1500px;
-  margin: auto;
-  padding: 28px 36px;
-}
-h1 {
-  margin: 0 0 20px;
-  font-size: 24px;
-}
-.empty,
-.shortcuts {
+button,
+select {
+  font: inherit;
+  color: inherit;
   background: white;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 6px;
+  padding: 6px 12px;
+  cursor: pointer;
 }
-.empty {
+button:hover:not(:disabled) {
+  background: #edf7f6;
+  color: var(--teal);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+main {
+  position: relative;
+  max-width: 1500px;
+  margin: auto;
+  padding: 24px 32px;
   display: grid;
-  justify-items: center;
-  align-content: center;
-  min-height: clamp(320px, 46vh, 560px);
-  padding: 32px;
-  text-align: center;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
 }
-.empty .el-icon {
-  color: #148478;
-  font-size: 54px;
-}
-.empty h2 {
-  margin: 20px 0 6px;
-  font-size: 18px;
-}
-.empty p {
+h1,
+h2 {
   margin: 0;
+}
+h1 {
+  font-size: 24px;
+}
+h2 {
+  font-size: 16px;
+}
+h2 small,
+.muted,
+dt {
   color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
 }
-.shortcuts {
+.indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 13px;
+}
+.indicator::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.up,
+.available {
+  color: var(--teal);
+}
+.down,
+.ejected {
+  color: #bc3449;
+}
+.degraded {
+  color: #a95b05;
+}
+.notice {
   display: flex;
-  margin-top: 20px;
-  padding: 12px 0;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  background: #fff5dd;
+  color: #895115;
+  border-left: 3px solid #d98910;
 }
-.shortcuts a {
+.notice button {
+  margin-left: auto;
+  padding: 3px 12px;
+}
+.danger {
+  color: #aa2941;
+  background: #fff0f2;
+  border-color: #ce4c62;
+}
+.panel,
+.band {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  min-width: 0;
+}
+.panel {
+  padding: 18px 22px;
+}
+.band,
+.stats,
+.row,
+.toolbar {
+  display: flex;
+  align-items: center;
+}
+.band {
+  padding: 15px 0;
+}
+.band > div {
+  padding: 0 22px;
   flex: 1;
-  padding: 12px 24px;
 }
-.shortcuts a + a {
+.band > div + div {
   border-left: 1px solid var(--line);
 }
-.shortcuts a:hover {
-  color: #087767;
+.toolbar {
+  position: absolute;
+  right: 32px;
+  top: 24px;
+  gap: 4px;
+  background: #e6edf2;
+  border-radius: 7px;
+  padding: 3px;
 }
-.shortcuts .el-icon:last-child {
-  margin-left: auto;
-  font-size: 14px;
+.toolbar button {
+  border: none;
+  color: var(--muted);
+  background: transparent;
+  font-size: 13px;
+  padding: 5px 14px;
+}
+.toolbar button[aria-pressed='true'] {
+  color: var(--teal);
+  background: white;
+  font-weight: 600;
+  box-shadow: 0 1px 3px #11273920;
+}
+.stats {
+  margin: 14px 0 0;
+  gap: 15px;
+}
+.stats > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+dd {
+  font-size: 23px;
+  line-height: 1.4;
+  margin: 4px 0 0;
+  font-weight: 600;
+}
+.row {
+  justify-content: space-between;
+  gap: 12px;
+}
+@media (max-width: 950px) {
+  aside {
+    width: 170px;
+  }
+  main {
+    padding: 14px;
+  }
+  .toolbar {
+    position: static;
+    justify-self: start;
+  }
+  .app-header,
+  .band,
+  .stats {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px;
+  }
+  .band > div,
+  .stats > div {
+    flex-basis: 180px;
+  }
 }

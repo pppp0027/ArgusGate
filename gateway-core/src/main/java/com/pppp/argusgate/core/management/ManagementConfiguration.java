@@ -1,11 +1,14 @@
 package com.pppp.argusgate.core.management;
 
+import java.time.Clock;
+
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.DependencyStateRegistry;
 import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
 import com.pppp.argusgate.core.observability.GatewayMetrics;
 import com.pppp.argusgate.core.registry.DiscoveryReadiness;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
+import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import com.pppp.argusgate.core.resilience.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
@@ -41,6 +44,17 @@ public class ManagementConfiguration {
                                                       DependencyStateRegistry dependencies,
                                                       ObjectProvider<DiscoveryReadiness> discovery) {
         return new GatewayReadinessHealthIndicator(lifecycle, store, dependencies, discovery.getIfAvailable());
+    }
+
+    @Bean
+    ConsoleEndpoint consoleEndpoint(ConsoleMetricsSampler sampler, GatewayConfigStore store,
+                                    ServiceDirectory directory, ObjectProvider<ServiceSubscriptionCoordinator> discovery) {
+        return new ConsoleEndpoint(sampler, store, directory, discovery.getIfAvailable());
+    }
+
+    @Bean(initMethod = "start", destroyMethod = "close")
+    ConsoleMetricsSampler consoleMetricsSampler(ObjectProvider<MeterRegistry> registries) {
+        return new ConsoleMetricsSampler(registries.getIfAvailable(), Clock.systemUTC());
     }
 
     @Bean

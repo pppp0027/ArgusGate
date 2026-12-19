@@ -13,6 +13,7 @@ public final class InstanceHealthState {
     private int consecutiveFailures;
     private int ejectionCount;
     private Instant ejectedUntil;
+    private String ejectionReason;
     private boolean probeInFlight;
     private boolean retired;
     private long generation;
@@ -57,6 +58,7 @@ public final class InstanceHealthState {
             if (probe) {
                 probeInFlight = false;
                 ejectedUntil = null;
+                ejectionReason = null;
                 generation++;
                 return Optional.of(new InstanceHealthEvent(key, InstanceHealthEvent.Kind.RECOVERED,
                         "probe_succeeded", null));
@@ -74,8 +76,9 @@ public final class InstanceHealthState {
             }
             probeInFlight = false;
             generation++;
+            ejectionReason = probe ? "probe_failed" : "failure_threshold";
             return Optional.of(new InstanceHealthEvent(key, InstanceHealthEvent.Kind.EJECTED,
-                    probe ? "probe_failed" : "failure_threshold", ejectedUntil));
+                    ejectionReason, ejectedUntil));
         }
         return Optional.empty();
     }
@@ -88,6 +91,20 @@ public final class InstanceHealthState {
         }
         return duration.compareTo(settings.maxEjectionDuration()) > 0
                 ? settings.maxEjectionDuration() : duration;
+    }
+
+    public enum ProbeState { NONE, WAITING, ELIGIBLE, IN_FLIGHT }
+
+    public record Snapshot(ServiceDirectory.InstanceState state, String ejectionReason,
+                           Instant nextProbeAt, ProbeState probeState) { }
+
+    synchronized Snapshot snapshot(Instant now) {
+        if (ejectedUntil == null) {
+            return new Snapshot(ServiceDirectory.InstanceState.AVAILABLE, null, null, ProbeState.NONE);
+        }
+        ProbeState probe = probeInFlight ? ProbeState.IN_FLIGHT
+                : isProbeEligible(now) ? ProbeState.ELIGIBLE : ProbeState.WAITING;
+        return new Snapshot(ServiceDirectory.InstanceState.EJECTED, ejectionReason, ejectedUntil, probe);
     }
 
     public synchronized void retire() {
