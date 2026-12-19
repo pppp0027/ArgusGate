@@ -266,18 +266,13 @@ function guidance(publication: Publication) {
 <style scoped>
 .publication-panel {
   display: grid;
-  gap: 14px;
+  gap: 16px;
 }
 .head-row {
   align-items: flex-start;
 }
 .head-row p {
-  margin: 3px 0 0;
-}
-.head-row button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  margin: 4px 0 0;
 }
 .version-pair {
   display: grid;
@@ -288,41 +283,42 @@ function guidance(publication: Publication) {
 }
 .version-card {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--canvas);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
 }
-.version-card.desired {
-  border-left: 4px solid #d98910;
+.version-card.desired .label {
+  color: var(--warn);
 }
-.version-card.confirmed {
-  border-left: 4px solid var(--teal);
+.version-card.confirmed .label {
+  color: var(--ok);
 }
 .version-card .label {
   font-size: 12px;
   font-weight: 600;
-  color: var(--muted);
 }
 .version-card strong {
-  font-size: 22px;
+  font-size: 20px;
+  font-weight: 650;
   line-height: 1.3;
+  color: var(--ink);
 }
 .version-card p {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
   overflow-wrap: anywhere;
 }
 .connector {
-  color: var(--muted);
-  font-size: 22px;
+  color: var(--subtle);
+  font-size: 18px;
 }
 .tasks-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 .task-card,
 .blocking-card,
@@ -332,25 +328,28 @@ function guidance(publication: Publication) {
 }
 .task-status {
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: #e6eef4;
+  border-radius: 5px;
+  background: var(--surface-active);
   color: var(--muted);
 }
 .task-status.PUBLISHED {
-  background: #dcf5ec;
-  color: #07695f;
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
 }
 .task-status.PUBLISHING,
 .task-status.PENDING {
-  background: #fff1d6;
-  color: #8b5706;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
 }
 .task-status.FAILED,
 .task-status.CONFLICT {
-  background: #fde8eb;
-  color: #a52a40;
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
 }
 .task-grid {
   display: grid;
@@ -360,37 +359,43 @@ function guidance(publication: Publication) {
 }
 .task-grid div {
   padding: 8px 10px;
+  background: var(--surface-subtle);
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 .task-grid dt {
   margin: 0 0 2px;
 }
 .task-grid dd {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 .same-task {
   margin: 0;
 }
-.guidance-card {
-  border-left: 4px solid var(--accent);
-}
 .guidance-card.conflict {
-  border-left-color: #ce4c62;
-  background: #fffafb;
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
 }
 .guidance-card p {
   margin: 0;
-  max-width: 90ch;
+  max-width: 82ch;
+  font-size: 13.5px;
+  color: var(--ink-secondary);
 }
 .snapshot-link {
   width: fit-content;
-  color: var(--teal);
+  color: var(--ink);
+  font-size: 13px;
   font-weight: 600;
-  border-bottom: 1px solid currentColor;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line-strong);
+}
+.snapshot-link:hover {
+  text-decoration-color: var(--ink);
 }
 @media (max-width: 860px) {
   .version-pair {

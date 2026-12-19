@@ -50,7 +50,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       >
         <header>
           <h2>{{ title }}</h2>
-          <button type="button" aria-label="关闭弹窗" :disabled="busy" @click="close">×</button>
+          <button type="button" class="close-btn" aria-label="关闭弹窗" :disabled="busy" @click="close">
+            ×
+          </button>
         </header>
         <div class="dialog-body">
           <slot />
@@ -60,7 +62,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <button type="button" :disabled="busy" @click="close">取消</button>
             <button
               type="button"
-              :class="{ danger }"
+              :class="danger ? 'danger' : 'primary'"
               :disabled="busy || confirmDisabled"
               @click="emit('confirm')"
             >
@@ -81,17 +83,18 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   display: grid;
   place-items: center;
   padding: 24px;
-  background: #0b1e2d99;
+  background: rgba(17, 24, 39, 0.45);
+  backdrop-filter: blur(2px);
 }
 .dialog-panel {
-  width: min(760px, 100%);
-  max-height: min(88vh, 860px);
+  width: min(720px, 100%);
+  max-height: min(88vh, 840px);
   display: flex;
   flex-direction: column;
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 10px;
-  box-shadow: 0 18px 60px #081b2d40;
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
   outline: none;
 }
 header,
@@ -99,20 +102,30 @@ footer {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 16px 22px;
+  padding: 14px 20px;
 }
 header {
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
 }
-header button {
-  border: 0;
-  font-size: 22px;
+.close-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 18px;
   line-height: 1;
-  padding: 3px 8px;
+}
+.close-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--ink);
 }
 .dialog-body {
-  padding: 18px 22px;
+  padding: 18px 20px;
   overflow: auto;
   display: grid;
   gap: 14px;
@@ -120,11 +133,11 @@ header button {
 footer {
   justify-content: flex-end;
   border-top: 1px solid var(--line);
-  background: var(--canvas);
-  border-radius: 0 0 10px 10px;
+  background: var(--surface-subtle);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 footer button {
-  min-width: 88px;
+  min-width: 84px;
 }
 @media (max-width: 640px) {
   .dialog-backdrop {

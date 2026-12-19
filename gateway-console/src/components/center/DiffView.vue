@@ -59,20 +59,21 @@ const summary = computed(() => changeSummary(props.changes))
 }
 .diff-summary span {
   padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
   border: 1px solid var(--line);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 .diff-summary strong {
   color: var(--ink);
+  font-weight: 600;
 }
 .empty {
   margin: 0;
   padding: 14px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
 }
 .change-list {
   display: grid;
@@ -80,67 +81,76 @@ const summary = computed(() => changeSummary(props.changes))
 }
 .change-item {
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
+  background: var(--surface);
 }
 .change-item header {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 12px;
-  background: var(--canvas);
+  padding: 8px 12px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
 }
 .kind {
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
   padding: 1px 7px;
   border-radius: 4px;
 }
 .kind.新增 {
-  background: #dcf5ec;
-  color: #07695f;
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
 }
 .kind.删除 {
-  background: #fde8eb;
-  color: #a52a40;
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
 }
 .kind.修改 {
-  background: #fff1d6;
-  color: #8b5706;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
 }
 dl {
   margin: 0;
-  padding: 8px 12px;
+  padding: 10px 12px;
   display: grid;
   gap: 6px;
 }
 .field-change {
   display: grid;
-  grid-template-columns: minmax(120px, 0.26fr) minmax(0, 1fr);
+  grid-template-columns: minmax(120px, 0.28fr) minmax(0, 1fr);
   gap: 10px;
   align-items: baseline;
 }
 dt,
 dd {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 400;
+  letter-spacing: 0;
   overflow-wrap: anywhere;
 }
 code {
-  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 .before {
-  color: #a52a40;
+  color: var(--danger);
   text-decoration: line-through;
-  text-decoration-color: #dca0aa;
+  text-decoration-color: var(--danger-border);
 }
 .after {
-  color: #07695f;
+  color: var(--ok);
+  font-weight: 500;
 }
 .arrow {
   margin: 0 7px;
-  color: var(--muted);
+  color: var(--subtle);
 }
 @media (max-width: 720px) {
   .field-change {

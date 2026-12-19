@@ -31,7 +31,7 @@ function openLogs() {
 <template>
   <section class="response panel" aria-label="响应结果">
     <div class="summary">
-      <ElTag :type="tagType" effect="dark">
+      <ElTag :type="tagType" size="small">
         {{ result.status === 0 ? result.statusText : `${result.status} ${result.statusText}` }}
       </ElTag>
       <span class="meta"
@@ -41,17 +41,21 @@ function openLogs() {
         traceId
         <code>{{ result.traceId || '—' }}</code>
       </span>
-      <ElButton v-if="result.traceId" link type="primary" @click="openLogs">查日志</ElButton>
+      <ElButton v-if="result.traceId" link type="primary" class="logs-link" @click="openLogs"
+        >查日志</ElButton
+      >
     </div>
 
     <p v-if="result.error" class="error-text" role="alert">{{ result.error }}</p>
 
     <div v-if="headerRows.length" class="block">
       <h3>响应头</h3>
-      <ElTable :data="headerRows" size="small" border class="headers">
-        <ElTableColumn prop="key" label="Header" width="220" />
-        <ElTableColumn prop="value" label="值" />
-      </ElTable>
+      <div class="table-wrap">
+        <ElTable :data="headerRows" size="small" class="headers">
+          <ElTableColumn prop="key" label="Header" width="220" />
+          <ElTableColumn prop="value" label="值" />
+        </ElTable>
+      </div>
     </div>
 
     <div class="block">
@@ -62,38 +66,44 @@ function openLogs() {
 </template>
 
 <style scoped>
-.response {
-  margin-top: 16px;
-}
 .summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px 20px;
+  gap: 8px 16px;
 }
 .meta {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 .meta b,
 .meta code {
   color: var(--ink);
 }
 .trace code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+}
+.logs-link {
+  margin-left: auto;
 }
 .error-text {
-  margin: 12px 0 0;
-  color: #cc4759;
+  margin: 10px 0 0;
+  color: var(--danger);
   font-size: 13px;
 }
 .block {
-  margin-top: 16px;
+  margin-top: 14px;
 }
 .block h3 {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--muted);
+}
+.table-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
 }
 .headers {
   max-height: 220px;
@@ -101,13 +111,14 @@ function openLogs() {
 }
 .body {
   margin: 0;
-  padding: 12px;
-  border-radius: 6px;
-  background: var(--canvas);
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
   border: 1px solid var(--line);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-  line-height: 1.5;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
   max-height: 360px;
   overflow: auto;
   white-space: pre-wrap;

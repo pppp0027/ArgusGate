@@ -81,7 +81,12 @@ function auditVersion(versionId: string) {
       </button>
     </div>
 
-    <div v-if="flash" class="notice" :class="{ danger: flash.kind === 'info' }" role="status">
+    <div
+      v-if="flash"
+      class="notice"
+      :class="flash.kind === 'info' ? '' : 'success'"
+      role="status"
+    >
       <el-icon><Warning /></el-icon>
       {{ flash.message }}
       <button type="button" @click="flash = null">关闭</button>
@@ -128,14 +133,14 @@ function auditVersion(versionId: string) {
 <style scoped>
 .center-workspace {
   display: grid;
-  gap: 14px;
+  gap: 16px;
 }
 .session-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 16px;
+  padding: 12px 18px;
 }
 .session-bar > div {
   display: flex;
@@ -143,32 +148,43 @@ function auditVersion(versionId: string) {
   gap: 10px;
   flex-wrap: wrap;
 }
-.session-bar button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.session-bar strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
 }
 .center-tabs {
   display: inline-flex;
   width: fit-content;
-  gap: 3px;
+  gap: 2px;
   padding: 3px;
-  background: #e6edf2;
-  border-radius: 8px;
+  background: var(--surface-active);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
   flex-wrap: wrap;
 }
 .center-tabs button {
-  border: 0;
+  height: 28px;
+  border: 1px solid transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--muted);
   font-size: 13px;
-  padding: 6px 14px;
+  font-weight: 500;
+  padding: 0 14px;
+  border-radius: 5px;
+}
+.center-tabs button:hover:not(:disabled) {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.55);
+  border-color: transparent;
 }
 .center-tabs button.active {
-  background: white;
-  color: var(--teal);
-  font-weight: 700;
-  box-shadow: 0 1px 3px #11273920;
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-control);
 }
 @media (max-width: 700px) {
   .session-bar {

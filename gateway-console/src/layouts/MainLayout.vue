@@ -9,7 +9,9 @@ import AppHeader from './AppHeader.vue'
     <div class="workspace">
       <AppHeader />
       <main>
-        <h1>{{ $route.meta.title }}</h1>
+        <div class="page-title">
+          <h1>{{ $route.meta.title }}</h1>
+        </div>
         <RouterView />
       </main>
     </div>

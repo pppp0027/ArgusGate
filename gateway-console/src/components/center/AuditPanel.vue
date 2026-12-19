@@ -232,7 +232,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .audit-panel {
   display: grid;
-  gap: 14px;
+  gap: 16px;
 }
 .filters {
   display: flex;
@@ -242,7 +242,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 .filters p {
-  margin: 3px 0 0;
+  margin: 4px 0 0;
 }
 .filter-controls {
   display: flex;
@@ -252,42 +252,49 @@ onBeforeUnmount(() => {
 }
 .filter-controls label {
   display: grid;
-  gap: 4px;
-  font-size: 13px;
-  font-weight: 600;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .filter-controls select {
-  max-width: 290px;
-}
-.filter-controls button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  max-width: 280px;
 }
 .scroll {
   overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
 }
 table {
   width: 100%;
   border-collapse: collapse;
   white-space: nowrap;
+  font-size: 13px;
 }
 th,
 td {
   text-align: left;
-  padding: 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   vertical-align: top;
 }
+tbody tr:last-child td {
+  border-bottom: 0;
+}
 th {
-  background: var(--canvas);
-  font-size: 13px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
+}
+tbody tr:hover {
+  background: var(--surface-subtle);
 }
 .code-note {
   display: block;
   color: var(--muted);
   font-size: 11px;
+  font-family: var(--font-mono);
 }
 .empty-cell {
   text-align: center;
@@ -298,21 +305,24 @@ th {
   display: inline-block;
   padding: 1px 7px;
   border-radius: 4px;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 .result.SUCCEEDED {
-  background: #dcf5ec;
-  color: #07695f;
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
 }
 .result.REJECTED {
-  background: #fff1d6;
-  color: #8b5706;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
 }
 .result.FAILED,
 .result.CONFLICT {
-  background: #fde8eb;
-  color: #a52a40;
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
 }
 .pagination {
   margin-top: 14px;

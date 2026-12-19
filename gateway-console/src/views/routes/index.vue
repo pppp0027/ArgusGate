@@ -23,7 +23,7 @@ function enabled(value: boolean) {
 <template>
   <ErrorState v-if="store.error" :message="store.error" @retry="store.load()" />
   <section v-else-if="snapshot" class="panel">
-    <p v-if="!snapshot.routes.length">当前快照没有路由。</p>
+    <p v-if="!snapshot.routes.length" class="muted empty">当前快照没有路由。</p>
     <template v-else>
       <div class="row">
         <h2>
@@ -31,112 +31,134 @@ function enabled(value: boolean) {
         </h2>
         <span class="muted">{{ snapshot.source }} · 配置版本 {{ snapshot.configVersion }}</span>
       </div>
-      <ElTable :data="snapshot.routes" row-key="routeId" class="routes">
-        <ElTableColumn type="expand">
-          <template #default="{ row }">
-            <div class="detail">
-              <div v-if="row.interfaceName">{{ row.interfaceName }}.{{ row.method }}</div>
-              <div class="rules">
-                <span
-                  >鉴权策略 <b>{{ row.authPolicy }}</b></span
-                >
-                <span
-                  >限流 <b>{{ enabled(row.rateLimitEnabled) }}</b></span
-                >
-                <span
-                  >容错 <b>{{ enabled(row.resilienceEnabled) }}</b></span
-                >
-                <span
-                  >灰度 <b>{{ enabled(!!row.gray) }}</b></span
-                >
-              </div>
-              <div v-if="row.gray" class="split">
-                <div class="row">
-                  <b
-                    >基线 {{ row.gray.baselineVersion }}
-                    {{ formatNumber((10000 - row.gray.candidateBasisPoints) / 100) }}%</b
-                  >
-                  <b
-                    >候选 {{ row.gray.candidateVersion }}
-                    {{ formatNumber(row.gray.candidateBasisPoints / 100) }}%</b
-                  >
-                </div>
-                <div class="track">
-                  <div :style="{ width: row.gray.candidateBasisPoints / 100 + '%' }"></div>
+      <div class="table-wrap">
+        <ElTable :data="snapshot.routes" row-key="routeId" class="routes">
+          <ElTableColumn type="expand">
+            <template #default="{ row }">
+              <div class="detail">
+                <div v-if="row.interfaceName" class="iface">
+                  <code>{{ row.interfaceName }}.{{ row.method }}</code>
                 </div>
                 <div class="rules">
-                  <span>分流依据 {{ row.gray.key }}</span
-                  ><span>回退策略 {{ row.gray.fallback }}</span>
+                  <span
+                    >鉴权策略 <b>{{ row.authPolicy }}</b></span
+                  >
+                  <span
+                    >限流 <b>{{ enabled(row.rateLimitEnabled) }}</b></span
+                  >
+                  <span
+                    >容错 <b>{{ enabled(row.resilienceEnabled) }}</b></span
+                  >
+                  <span
+                    >灰度 <b>{{ enabled(!!row.gray) }}</b></span
+                  >
+                </div>
+                <div v-if="row.gray" class="split">
+                  <div class="row">
+                    <span class="split-base"
+                      >基线 {{ row.gray.baselineVersion }}
+                      <b>{{ formatNumber((10000 - row.gray.candidateBasisPoints) / 100) }}%</b></span
+                    >
+                    <span class="split-cand"
+                      >候选 {{ row.gray.candidateVersion }}
+                      <b>{{ formatNumber(row.gray.candidateBasisPoints / 100) }}%</b></span
+                    >
+                  </div>
+                  <div class="track">
+                    <div :style="{ width: row.gray.candidateBasisPoints / 100 + '%' }"></div>
+                  </div>
+                  <div class="rules">
+                    <span>分流依据 <b>{{ row.gray.key }}</b></span
+                    ><span>回退策略 <b>{{ row.gray.fallback }}</b></span>
+                  </div>
                 </div>
               </div>
-            </div>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="routeId" label="路由 ID" min-width="155" />
-        <ElTableColumn prop="targetKind" label="目标类型" width="110" />
-        <ElTableColumn label="上游服务 / 模型" min-width="175">
-          <template #default="{ row }">{{ target(row) }}</template>
-        </ElTableColumn>
-        <ElTableColumn prop="authPolicy" label="鉴权" width="110" />
-        <ElTableColumn label="限流" width="90"
-          ><template #default="{ row }">{{
-            enabled(row.rateLimitEnabled)
-          }}</template></ElTableColumn
-        >
-        <ElTableColumn label="容错" width="90"
-          ><template #default="{ row }">{{
-            enabled(row.resilienceEnabled)
-          }}</template></ElTableColumn
-        >
-        <ElTableColumn label="灰度" width="90">
-          <template #default="{ row }">{{
-            row.gray ? formatNumber(row.gray.candidateBasisPoints / 100) + '%' : '—'
-          }}</template>
-        </ElTableColumn>
-      </ElTable>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="routeId" label="路由 ID" min-width="155" />
+          <ElTableColumn prop="targetKind" label="目标类型" width="110" />
+          <ElTableColumn label="上游服务 / 模型" min-width="175">
+            <template #default="{ row }">{{ target(row) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="authPolicy" label="鉴权" width="110" />
+          <ElTableColumn label="限流" width="90"
+            ><template #default="{ row }">{{
+              enabled(row.rateLimitEnabled)
+            }}</template></ElTableColumn
+          >
+          <ElTableColumn label="容错" width="90"
+            ><template #default="{ row }">{{
+              enabled(row.resilienceEnabled)
+            }}</template></ElTableColumn
+          >
+          <ElTableColumn label="灰度" width="90">
+            <template #default="{ row }">{{
+              row.gray ? formatNumber(row.gray.candidateBasisPoints / 100) + '%' : '—'
+            }}</template>
+          </ElTableColumn>
+        </ElTable>
+      </div>
     </template>
   </section>
-  <p v-else role="status">正在读取路由…</p>
+  <p v-else class="muted" role="status">正在读取路由…</p>
 </template>
 
 <style scoped>
+.empty {
+  margin: 0;
+  padding: 24px 0;
+  text-align: center;
+}
+.table-wrap {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
 .routes {
-  margin-top: 16px;
-  --el-table-header-bg-color: var(--canvas);
-  --el-table-text-color: var(--ink);
-  --el-table-header-text-color: var(--muted);
+  width: 100%;
 }
 .detail {
-  padding: 8px 48px;
+  padding: 12px 48px 14px;
+  background: var(--surface-subtle);
   overflow-wrap: anywhere;
+}
+.iface {
+  margin-bottom: 10px;
+  font-size: 12.5px;
+  color: var(--ink);
 }
 .rules {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 32px;
+  gap: 8px 28px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 .rules b {
   color: var(--ink);
+  font-weight: 600;
 }
 .split {
-  margin-top: 16px;
-  max-width: 640px;
-  color: var(--teal);
+  margin-top: 14px;
+  max-width: 560px;
+  font-size: 12.5px;
+  color: var(--muted);
 }
-.split b:last-child {
-  color: #385ba6;
+.split-base b,
+.split-cand b {
+  color: var(--ink);
 }
 .track {
   margin: 6px 0 10px;
   display: flex;
   justify-content: flex-end;
-  height: 9px;
-  border-radius: 6px;
+  height: 7px;
+  border-radius: 999px;
   overflow: hidden;
-  background: var(--teal);
+  background: #d4d4d8;
 }
 .track div {
-  background: #5075c4;
+  background: var(--ink);
 }
 </style>

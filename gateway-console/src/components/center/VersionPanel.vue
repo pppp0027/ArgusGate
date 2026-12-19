@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="center-panel">
-    <div v-if="resultMessage" class="notice" role="status">
+    <div v-if="resultMessage" class="notice success" role="status">
       {{ resultMessage }}
       <button type="button" @click="$emit('open-publication')">查看发布状态</button>
     </div>
@@ -516,26 +516,33 @@ onBeforeUnmount(() => {
 .scroll {
   overflow-x: auto;
   margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
 }
 table {
   width: 100%;
   border-collapse: collapse;
   white-space: nowrap;
+  font-size: 13px;
 }
 th,
 td {
   text-align: left;
-  padding: 11px 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
+tbody tr:last-child td {
+  border-bottom: 0;
+}
 th {
-  background: var(--canvas);
-  font-size: 13px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
 }
 tbody tr:hover {
-  background: #f8fbfc;
+  background: var(--surface-subtle);
 }
 .reason-cell {
   white-space: normal;
@@ -555,27 +562,27 @@ tbody tr:hover {
 }
 .actions button,
 .detail-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 9px;
-  font-size: 13px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12.5px;
 }
 .tag {
   display: inline-block;
   margin-left: 6px;
   padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 12px;
+  border-radius: 5px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 .tag.desired {
-  background: #fff1d6;
-  color: #8b5706;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
 }
 .tag.confirmed {
-  background: #dcf5ec;
-  color: #07695f;
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
 }
 .pagination {
   margin-top: 14px;
@@ -593,9 +600,11 @@ tbody tr:hover {
 }
 .reason-line {
   margin: 0;
-  padding: 10px 12px;
-  background: var(--canvas);
-  border-radius: 7px;
+  padding: 10px 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
 }
 .reason-line strong {
   margin-right: 8px;
@@ -607,7 +616,7 @@ tbody tr:hover {
 }
 .diff-heading h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: 13.5px;
 }
 .confirm-grid {
   display: grid;
@@ -618,29 +627,40 @@ tbody tr:hover {
 .confirm-grid div {
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
 }
 .confirm-grid dt {
   margin: 0 0 3px;
 }
 .confirm-grid dd {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 .field {
   display: grid;
-  gap: 5px;
-  font-weight: 600;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .field input {
   font: inherit;
+  font-size: 13px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  background: var(--surface);
+}
+.field input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 @media (max-width: 650px) {
   .confirm-grid {

@@ -610,7 +610,7 @@ onBeforeUnmount(() => optionsController?.abort())
         {{ actionError }}
         <code v-if="fieldError && !actionError.includes(fieldError)">{{ fieldError }}</code>
       </div>
-      <div v-if="actionMessage" class="notice" role="status">
+      <div v-if="actionMessage" class="notice success" role="status">
         {{ actionMessage }}
         <button v-if="savedVersion" type="button" @click="$emit('open-publication')">
           查看发布状态
@@ -781,24 +781,25 @@ onBeforeUnmount(() => optionsController?.abort())
 <style scoped>
 .editor-panel {
   display: grid;
-  gap: 14px;
+  gap: 16px;
 }
 .toolbar-panel {
   display: grid;
-  gap: 9px;
+  gap: 10px;
+  padding: 14px 18px;
 }
 .toolbar-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 .base-control,
 .publish-control {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
 }
 .base-control {
@@ -807,8 +808,9 @@ onBeforeUnmount(() => optionsController?.abort())
 .base-control label,
 .reason-row label,
 .field > span {
-  font-weight: 600;
-  font-size: 13px;
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
   white-space: nowrap;
 }
 .base-control select {
@@ -817,38 +819,28 @@ onBeforeUnmount(() => optionsController?.abort())
   max-width: 520px;
 }
 .dirty-note {
-  color: #8b5706;
+  color: var(--warn);
   font-size: 12px;
-  background: #fff1d6;
+  font-weight: 500;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 5px;
   white-space: nowrap;
 }
 .saved-badge {
-  color: var(--teal);
-  font-size: 13px;
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
-}
-.primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border-color: var(--teal);
-  background: var(--teal);
-  color: white;
-  font-weight: 600;
-}
-.primary:hover:not(:disabled) {
-  background: #065f56;
-  color: white;
 }
 .explanation {
   margin: 0;
 }
 .editor-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 310px;
-  gap: 14px;
+  grid-template-columns: minmax(0, 1fr) 316px;
+  gap: 16px;
   align-items: start;
 }
 .editor-card,
@@ -878,12 +870,24 @@ onBeforeUnmount(() => optionsController?.abort())
 .field input,
 .hash-row input {
   font: inherit;
+  font-size: 13px;
   width: 100%;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  height: var(--control-h);
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
   color: var(--ink);
-  background: white;
+  background: var(--surface);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.reason-row input:focus,
+.field input:focus,
+.hash-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 .reason-row input {
   flex: 1;
@@ -892,11 +896,6 @@ onBeforeUnmount(() => optionsController?.abort())
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-}
-.button-row button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 .hash-card {
   align-content: start;
@@ -908,8 +907,8 @@ onBeforeUnmount(() => optionsController?.abort())
 .empty-keys {
   margin: 0;
   padding: 14px;
-  border: 1px dashed var(--line);
-  border-radius: 7px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
 }
 .hash-list {
   display: grid;
@@ -921,10 +920,10 @@ onBeforeUnmount(() => optionsController?.abort())
 .hash-row {
   display: grid;
   gap: 6px;
-  padding: 10px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
 }
 .hash-row-head {
   display: flex;
@@ -935,6 +934,8 @@ onBeforeUnmount(() => optionsController?.abort())
 }
 .hash-row-head strong {
   font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 .hash-state {
@@ -945,19 +946,21 @@ onBeforeUnmount(() => optionsController?.abort())
   white-space: nowrap;
 }
 .hash-state.keep {
-  background: #e6eef4;
+  background: var(--surface-active);
   color: var(--muted);
 }
 .hash-state.replace {
-  background: #fff1d6;
-  color: #8b5706;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
 }
 .hash-state.require {
-  background: #fde8eb;
-  color: #a52a40;
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
 }
 .hash-row input:disabled {
-  background: #edf2f5;
+  background: var(--surface-active);
 }
 .hash-meta {
   display: flex;
@@ -966,18 +969,19 @@ onBeforeUnmount(() => optionsController?.abort())
   gap: 6px;
 }
 .hash-meta button {
-  padding: 2px 8px;
+  height: 24px;
+  padding: 0 8px;
   font-size: 12px;
 }
 .field-error {
   margin: 0;
-  color: #a52a40;
+  color: var(--danger);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .field {
   display: grid;
-  gap: 5px;
+  gap: 6px;
 }
 .confirm-grid {
   display: grid;
@@ -988,15 +992,15 @@ onBeforeUnmount(() => optionsController?.abort())
 .confirm-grid div {
   padding: 10px 12px;
   border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
 }
 .confirm-grid dt {
   margin: 0 0 3px;
 }
 .confirm-grid dd {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }

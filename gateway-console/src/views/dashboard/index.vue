@@ -18,16 +18,19 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
 </script>
 
 <template>
-  <div class="toolbar" role="group" aria-label="指标窗口">
-    <button
-      v-for="(name, key) in windows"
-      :key="key"
-      type="button"
-      :aria-pressed="metrics.window === key"
-      @click="metrics.select(key)"
-    >
-      {{ name }}
-    </button>
+  <div class="dashboard-bar">
+    <span class="muted">进程内采样窗口与上游依赖健康状态</span>
+    <div class="toolbar" role="group" aria-label="指标窗口">
+      <button
+        v-for="(name, key) in windows"
+        :key="key"
+        type="button"
+        :aria-pressed="metrics.window === key"
+        @click="metrics.select(key)"
+      >
+        {{ name }}
+      </button>
+    </div>
   </div>
   <DependencyStatus
     v-if="health.details?.components?.length"
@@ -42,8 +45,9 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
           <span class="muted">{{ metrics.data.bucketSeconds }} 秒 / 桶</span>
         </div>
         <div class="traffic">
-          <strong>{{ formatNumber(metrics.data.qps.at(-1)?.qps ?? 0) }}</strong> 最新 QPS
-          <span
+          <strong>{{ formatNumber(metrics.data.qps.at(-1)?.qps ?? 0) }}</strong>
+          <span class="traffic-unit">最新 QPS</span>
+          <span class="traffic-total"
             >窗口请求数 <b>{{ formatNumber(metrics.data.requestCount) }}</b></span
           >
         </div>
@@ -81,13 +85,21 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
     </div>
     <LlmSummary :llm="metrics.data.llm" />
   </template>
-  <p v-else role="status">正在读取网关指标…</p>
+  <p v-else class="muted" role="status">正在读取网关指标…</p>
 </template>
 
 <style scoped>
+.dashboard-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: -6px;
+}
 .grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(368px, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(340px, 1fr);
   gap: 16px;
 }
 .traffic {
@@ -95,25 +107,39 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
   align-items: baseline;
   gap: 8px;
   color: var(--muted);
-  margin-top: 6px;
+  margin-top: 10px;
 }
 .traffic strong {
-  font-size: 30px;
-  color: var(--teal);
-  line-height: 1.3;
+  font-size: 26px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  line-height: 1.2;
 }
-.traffic span {
+.traffic-unit {
+  font-size: 12.5px;
+}
+.traffic-total {
   margin-left: auto;
+  font-size: 12.5px;
+}
+.traffic-total b {
+  color: var(--ink);
+  font-weight: 600;
 }
 .no-requests {
   text-align: center;
-  padding: 62px 20px;
+  padding: 48px 20px;
+}
+.no-requests h2 {
+  font-size: 15px;
 }
 .no-requests p {
   color: var(--muted);
-  margin-bottom: 0;
+  font-size: 13px;
+  margin: 6px 0 0;
 }
-@media (max-width: 1100px) {
+@media (max-width: 1080px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
   }
