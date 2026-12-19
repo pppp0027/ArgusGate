@@ -119,19 +119,21 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await expect(page.getByRole('button', { name: '基于此版本建草稿' })).toBeVisible()
     await page.getByRole('button', { name: '基于此版本建草稿' }).click()
 
-    // 等待编辑器加载完毕后，通过 Monaco 内建替换将 candidate-basis-points 从 1000 改为 2000
+    // Monaco 虚拟滚动只渲染可视区（routes 按字母序排，chat 在前），确认 schemaVersion 已加载后再全量替换
     const monacoTextbox = page.getByRole('textbox', { name: '配置 JSON 编辑器' })
     await expect(monacoTextbox).toBeVisible({ timeout: 15_000 })
-    await expect(page.locator('.monaco-editor .view-lines')).toContainText('candidate-basis-points')
+    await expect(page.locator('.monaco-editor .view-lines')).toContainText('schemaVersion')
     await monacoTextbox.focus()
     await page.keyboard.press('Control+h')
-    await page
-      .locator('.find-widget textarea[placeholder="Find"]')
-      .fill('"candidate-basis-points": 1000')
-    await page
-      .locator('.find-widget textarea[placeholder="Replace"]')
-      .fill('"candidate-basis-points": 2000')
-    await page.getByRole('button', { name: 'Replace All' }).click()
+    const findInput = page.locator('.find-widget textarea[placeholder="Find"]')
+    const replaceInput = page.locator('.find-widget textarea[placeholder="Replace"]')
+    await expect(findInput).toBeVisible()
+    await findInput.fill('"candidate-basis-points": 1000')
+    await replaceInput.fill('"candidate-basis-points": 2000')
+    await expect(page.locator('.find-widget .matchesCount')).toContainText('1')
+    const replaceAllBtn = page.getByRole('button', { name: 'Replace All' })
+    await expect(replaceAllBtn).toBeEnabled()
+    await replaceAllBtn.click()
     await page.keyboard.press('Escape')
 
     await page.locator('#change-reason').fill('e2e bump gray basis points')
