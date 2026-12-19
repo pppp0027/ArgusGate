@@ -1,5 +1,7 @@
 package com.pppp.argusgate.core.management;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -46,9 +48,12 @@ record ConsoleInstancesSnapshot(boolean discoveryEnabled, boolean degraded, Inst
     private static Instance summarize(ServiceDirectory.InstanceView view) {
         var instance = view.instance();
         var health = view.health();
-        String host = instance.host();
-        if (host.contains(":") && !host.startsWith("[")) {
-            host = "[" + host + "]";
+        String host;
+        try {
+            // Discovery accepts URI-compatible inputs. Only export the parsed host component.
+            host = new URI(instance.scheme(), null, instance.host(), instance.port(), null, null, null).getHost();
+        } catch (URISyntaxException invalidAddress) {
+            throw new IllegalStateException("Invalid directory address");
         }
         String address = host + ":" + instance.port();
         return new Instance(shortId(instance.instanceId()), address, instance.serviceVersion(), instance.weight(),

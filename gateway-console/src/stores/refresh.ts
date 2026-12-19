@@ -27,18 +27,15 @@ export function useAutoRefresh() {
 export function resource<T>(request: (signal: AbortSignal) => Promise<T>) {
   const data = shallowRef<T>()
   const error = ref('')
-  const pending = ref(false)
   let active: AbortController | undefined
   function cancel() {
     active?.abort()
-    pending.value = false
   }
   async function load(reset = false) {
     cancel()
     if (reset) data.value = undefined
     const controller = new AbortController()
     active = controller
-    pending.value = true
     try {
       const result = await request(controller.signal)
       if (controller.signal.aborted) return
@@ -48,11 +45,9 @@ export function resource<T>(request: (signal: AbortSignal) => Promise<T>) {
       if (controller.signal.aborted) return
       data.value = undefined
       error.value = errorMessage(failure)
-    } finally {
-      if (!controller.signal.aborted) pending.value = false
     }
   }
-  return { data, error, pending, load, cancel }
+  return { data, error, load, cancel }
 }
 
 export function usePolling(store: { load: () => Promise<void>; cancel: () => void }) {

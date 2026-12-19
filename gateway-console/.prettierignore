@@ -1,3 +1,4 @@
 dist
+.vite
 coverage
 package-lock.json

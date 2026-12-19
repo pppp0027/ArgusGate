@@ -3,6 +3,7 @@ import { nextTick } from 'vue'
 import { createConsole } from '@/app'
 import router from '@/router'
 import { client } from '@/api/client'
+import { useMetricsStore } from '@/stores/metrics'
 
 const empty = {
   requestCount: 0,
@@ -63,6 +64,47 @@ it('显示空态，切换窗口并暂停和恢复刷新', async () => {
   await nextTick()
   await vi.advanceTimersByTimeAsync(5000)
   expect(get).toHaveBeenCalledTimes(2)
+})
+
+it('保留 503 响应中的就绪原因与降级依赖', async () => {
+  get.mockResolvedValueOnce({
+    status: 503,
+    data: {
+      status: 'DOWN',
+      components: {
+        argusgateReadiness: {
+          details: {
+            reason: 'redis_not_connected',
+            components: [{ dependency: 'redis', state: 'down', lastSuccess: null }],
+          },
+        },
+      },
+    },
+  })
+  app.mount(root)
+  await expect
+    .poll(() => root.querySelector('[role=alert]')?.textContent)
+    .toContain('redis_not_connected')
+  expect(root.querySelector('.dependencies')?.textContent).toContain('Redis不可用')
+  expect(root.querySelector('.health .down')).toBeTruthy()
+})
+
+it('旧窗口的迟到响应不会覆盖新窗口', async () => {
+  app.mount(root)
+  await expect.poll(() => root.textContent).toContain('窗口内暂无请求')
+  const store = useMetricsStore()
+  let finish!: () => void
+  get.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ data: { ...empty, window: '15m' } })
+      }),
+  )
+  const pending = store.select('15m')
+  await store.select('1h')
+  finish()
+  await pending
+  expect(store.data?.window).toBe('1h')
 })
 
 it.each([

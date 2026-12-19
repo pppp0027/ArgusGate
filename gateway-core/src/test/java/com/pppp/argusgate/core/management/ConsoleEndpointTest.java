@@ -36,6 +36,18 @@ class ConsoleEndpointTest {
     }
 
     @Test
+    void addressExcludesUserInfoPathsAndQueryStrings() throws Exception {
+        var directory = new ServiceDirectory();
+        directory.replace("demo", List.of(new UpstreamInstance("demo", "raw-id",
+                "private@demo.test/internal?token=hidden", 8082, 1, true, true, "http")));
+        var result = ConsoleInstancesSnapshot.read(Set.of("demo"), directory, null, 1, 10);
+        assertThat(result.services().get(0).instances()).singleElement()
+                .extracting(ConsoleInstancesSnapshot.Instance::address).isEqualTo("demo.test:8082");
+        assertThat(new ObjectMapper().writeValueAsString(result))
+                .doesNotContain("private", "internal", "token", "hidden", "raw-id");
+    }
+
+    @Test
     void readingProbeStateNeverClaimsAPermitAndRecoveryClearsTheReason() {
         Clock clock = mock(Clock.class);
         Instant start = Instant.EPOCH;

@@ -1,5 +1,17 @@
 import { client } from './client'
-import type { Health, Metrics, MetricsWindow } from './types'
+import type { ConfigSnapshot, Directory, Health, Metrics, MetricsWindow } from './types'
+
+export async function getSnapshot(signal: AbortSignal) {
+  const { data } = await client.get<ConfigSnapshot>('/configsnapshot', { signal })
+  if (!Array.isArray(data?.routes)) throw new Error('Invalid snapshot response')
+  return data
+}
+
+export async function getInstances(page: number, signal: AbortSignal) {
+  const { data } = await client.get<Directory>('/console/instances', { params: { page }, signal })
+  if (!Array.isArray(data?.services)) throw new Error('Invalid directory response')
+  return data
+}
 
 export async function getHealth(signal: AbortSignal) {
   const { data, status } = await client.get<Health>('/health', {

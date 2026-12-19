@@ -4,16 +4,21 @@ import type { Metrics } from '@/api/types'
 import { formatNumber } from '@/utils/format'
 
 const props = defineProps<{ metrics: Metrics }>()
-const colors: Record<string, string> = {
-  '2': '#118879',
-  '3': '#5085d1',
-  '4': '#ce7b16',
-  '5': '#cc4759',
+const colors: Record<string, string[]> = {
+  '2': ['#118879', '#4daf96', '#216664'],
+  '3': ['#5085d1', '#5659aa', '#7aa3d1'],
+  '4': ['#ce7b16', '#e7ac45', '#b35a22'],
+  '5': ['#cc4759', '#943756', '#e67778'],
 }
 const entries = computed(() => {
   let start = 0
+  const used: Record<string, number> = {}
   return Object.entries(props.metrics.statusDistribution).map(([code, count]) => {
-    const color = colors[code.charAt(0)] ?? '#8295a6'
+    const group = code.charAt(0)
+    const palette = colors[group] ?? ['#8295a6']
+    const index = used[group] ?? 0
+    const color = palette[index % palette.length]
+    used[group] = index + 1
     const percent = (count / props.metrics.requestCount) * 100
     const slice = color + ' ' + start + '% ' + (start + percent) + '%'
     start += percent
