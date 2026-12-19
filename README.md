@@ -6,6 +6,7 @@
 
 面向网关核心链路的 Java 工程实现：边界清晰、行为确定、可观测、可验证
 
+[![CI](https://github.com/pppp0027/ArgusGate/actions/workflows/ci.yml/badge.svg)](https://github.com/pppp0027/ArgusGate/actions/workflows/ci.yml)
 [![Java 17](https://img.shields.io/badge/Java-17-orange)](https://openjdk.org/projects/jdk/17/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-brightgreen)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
