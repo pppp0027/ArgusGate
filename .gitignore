@@ -13,6 +13,12 @@ logs/
 __pycache__/
 *.py[cod]
 
+# 前端控制台
+/gateway-console/node_modules/
+/gateway-console/dist/
+/gateway-console/.vite/
+/gateway-console/coverage/
+
 # 开发过程、演练与压测记录（仅保留本地，不进入公开仓库）
 /AGENTS.md
 /CLAUDE.md
