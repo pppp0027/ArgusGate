@@ -1,0 +1,81 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
+import { createConsole } from '@/app'
+import router from '@/router'
+import { client } from '@/api/client'
+
+const empty = {
+  requestCount: 0,
+  qps: [],
+  latencyMs: { p50: 0, p95: 0, p99: 0 },
+  rateLimitRejected: 0,
+  circuitOpened: 0,
+  llm: { requests: 0, totalTokens: 0, activeStreams: 0, costMicrounits: 0 },
+}
+let app: ReturnType<typeof createConsole>
+let root: HTMLElement
+const get = vi.spyOn(client, 'get')
+
+beforeEach(async () => {
+  root = document.createElement('div')
+  app = createConsole()
+  await router.push('/')
+  await router.isReady()
+  get.mockReset().mockImplementation(async (path, options) => {
+    if (path === '/health')
+      return {
+        data: {
+          status: 'UP',
+          components: { argusgateReadiness: { details: { configVersion: 7, components: [] } } },
+        },
+      }
+    return { data: { ...empty, window: (options?.params as { window: string }).window } }
+  })
+})
+afterEach(() => {
+  app.unmount()
+  vi.useRealTimers()
+})
+
+it('显示空态，切换窗口并暂停和恢复刷新', async () => {
+  vi.useFakeTimers()
+  app.mount(root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(root.textContent).toContain('窗口内暂无请求')
+  expect(root.textContent).toContain('配置版本 7')
+  const buttons = root.querySelectorAll<HTMLButtonElement>('.toolbar button')
+  buttons[1]!.click()
+  await nextTick()
+  expect(get).toHaveBeenCalledWith(
+    '/console/metrics',
+    expect.objectContaining({ params: { window: '15m' } }),
+  )
+  expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true')
+  const interval = root.querySelector('select')!
+  interval.value = '0'
+  interval.dispatchEvent(new Event('change'))
+  await nextTick()
+  get.mockClear()
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(get).not.toHaveBeenCalled()
+  interval.value = '5'
+  interval.dispatchEvent(new Event('change'))
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(get).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  [401, '身份认证'],
+  [403, '访问被拒绝'],
+  [503, '暂时不可用'],
+  [undefined, '无法连接'],
+] as const)('指标请求失败 %s 后可重试', async (status, message) => {
+  get
+    .mockResolvedValueOnce({ data: { status: 'UP' } })
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status } })
+  app.mount(root)
+  await expect.poll(() => root.querySelector('[role=alert]')?.textContent).toContain(message)
+  root.querySelector<HTMLButtonElement>('[role=alert] button')!.click()
+  await expect.poll(() => root.textContent).toContain('窗口内暂无请求')
+})
