@@ -40,18 +40,17 @@ class NacosGatewayRuntimeTest {
         try {
             runtime.start();
             runtime.start();
-
-            InOrder startup = inOrder(subscriptions, source);
-            startup.verify(subscriptions).reconcile(1, Set.of("demo-provider"));
-            startup.verify(source, times(1)).activate();
-
             store.update(candidate("second", "lb://other-service"));
-            verify(subscriptions).reconcile(2, Set.of("other-service"));
             assertThat(runtime.isRunning()).isTrue();
         } finally {
             runtime.close();
         }
+        // Verify Mockito interactions after close() stops the background argusgate-nacos-status thread.
         assertThat(runtime.isRunning()).isFalse();
+        InOrder startup = inOrder(subscriptions, source);
+        startup.verify(subscriptions).reconcile(1, Set.of("demo-provider"));
+        startup.verify(source, times(1)).activate();
+        verify(subscriptions).reconcile(2, Set.of("other-service"));
         verify(source).close();
         verify(subscriptions).close();
     }
@@ -96,7 +95,6 @@ class NacosGatewayRuntimeTest {
         NacosGatewayRuntime runtime = new NacosGatewayRuntime(source, store, subscriptions, dependencies);
         try {
             runtime.start();
-            verify(subscriptions).reconcile(1, Set.of("demo-provider"));
 
             runtime.checkConnectionsOnce();
             assertThat(dependencies.status(Dependency.NACOS_DISCOVERY).state())
@@ -109,6 +107,7 @@ class NacosGatewayRuntimeTest {
         } finally {
             runtime.close();
         }
+        verify(subscriptions).reconcile(1, Set.of("demo-provider"));
     }
 
     private static GatewayConfigCandidate candidate(String id, String upstream) {
