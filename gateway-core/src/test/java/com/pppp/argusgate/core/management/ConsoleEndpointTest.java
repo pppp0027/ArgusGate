@@ -1,17 +1,28 @@
 package com.pppp.argusgate.core.management;
 
+import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.llm.quota.TokenQuota;
 import com.pppp.argusgate.core.registry.InstanceHealthSettings;
 import com.pppp.argusgate.core.registry.InstanceHealthState.ProbeState;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.UpstreamInstance;
 import com.pppp.argusgate.core.resilience.AttemptOutcome;
+import com.pppp.argusgate.model.auth.ApiKey;
+import com.pppp.argusgate.model.config.GatewayConfigCandidate;
+import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
+import com.pppp.argusgate.model.route.AuthPolicy;
+import com.pppp.argusgate.model.route.LlmModel;
+import com.pppp.argusgate.model.route.Route;
+import com.pppp.argusgate.model.route.UpstreamTarget;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -74,6 +85,72 @@ class ConsoleEndpointTest {
         var recovered = directory.snapshot("demo", 0, 1).instances().get(0).health();
         assertThat(recovered.ejectionReason()).isNull();
         assertThat(recovered.probeState()).isEqualTo(ProbeState.NONE);
+    }
+
+    @Test
+    void llmQuotaEndpointResolvesHashInternallyAndRedactsIdentity() {
+        String keyHash = "84a3441a2ab0ae44267ee4a2d80df899b645f71fec8b5d50547946fa820946cc";
+        LlmModel model = new LlmModel("gpt-demo",
+                new LlmModel.Deployment("fake", "fake-model"), null,
+                new LlmModel.Quota(LlmModel.Dimension.OWNER, LlmModel.Window.DAILY, 1000, 256), null);
+        Route route = new Route("chat-llm", "/v1/chat/completions", Set.of("POST"),
+                new UpstreamTarget.Llm(List.of(model)), 0, AuthPolicy.API_KEY);
+        ApiKey apiKey = new ApiKey("secret-key-id", "secret-owner", keyHash,
+                ApiKey.Status.ACTIVE, null, Set.of("chat-llm"));
+        GatewayConfigStore store = new GatewayConfigStore(
+                new GatewayConfigCandidate(List.of(route), List.of(apiKey)),
+                Clock.systemUTC(),
+                new GatewayConfigCapabilities(false, true, false, true, Set.of("fake")),
+                null);
+        Instant start = Instant.parse("2026-12-19T00:00:00Z");
+        Instant end = Instant.parse("2026-12-20T00:00:00Z");
+        TokenQuota quota = new TokenQuota() {
+            @Override
+            public CompletableFuture<com.pppp.argusgate.core.llm.quota.Reservation> reserve(
+                    String routeId, String logicalModel, String dimension, String identity,
+                    long limit, long tokens, Duration maxDuration) {
+                throw new AssertionError();
+            }
+            @Override
+            public CompletableFuture<Void> settle(com.pppp.argusgate.core.llm.quota.Reservation r, long tokens) {
+                throw new AssertionError();
+            }
+            @Override
+            public CompletableFuture<Void> release(com.pppp.argusgate.core.llm.quota.Reservation r) {
+                throw new AssertionError();
+            }
+            @Override
+            public CompletableFuture<QuotaSnapshot> read(String routeId, String logicalModel, String dimension,
+                                                         String identity) {
+                assertThat(routeId).isEqualTo("chat-llm");
+                assertThat(logicalModel).isEqualTo("gpt-demo");
+                assertThat(dimension).isEqualTo("OWNER");
+                assertThat(identity).isEqualTo("secret-owner");
+                return CompletableFuture.completedFuture(new QuotaSnapshot(true,
+                        BigInteger.valueOf(300), BigInteger.valueOf(50), BigInteger.valueOf(1000),
+                        BigInteger.valueOf(42000), start, end));
+            }
+        };
+        ConsoleEndpoint endpoint = new ConsoleEndpoint(
+                new ConsoleMetricsSampler(null, Clock.systemUTC()), store, new ServiceDirectory(),
+                null, new AccessLogBuffer(), quota);
+
+        var ok = endpoint.read("llm-quota", null, null, null, null, "chat-llm",
+                null, null, null, "gpt-demo", keyHash);
+        assertThat(ok.getStatus()).isEqualTo(200);
+        ConsoleLlmQuotaSnapshot body = (ConsoleLlmQuotaSnapshot) ok.getBody();
+        assertThat(body.remaining()).isEqualTo("650");
+        assertThat(body.used()).isEqualTo("300");
+        assertThat(body.reserved()).isEqualTo("50");
+        assertThat(body.costMicrounits()).isEqualTo("42000");
+        assertThat(body.toString()).doesNotContain("secret-key-id", "secret-owner");
+
+        assertThat(endpoint.read("llm-quota", null, null, null, null, "chat-llm",
+                null, null, null, "gpt-demo", "not-a-hash").getStatus()).isEqualTo(400);
+        assertThat(endpoint.read("llm-quota", null, null, null, null, "missing",
+                null, null, null, "gpt-demo", keyHash).getStatus()).isEqualTo(404);
+        assertThat(endpoint.read("llm-quota", null, null, null, null, "chat-llm",
+                null, null, null, "missing", keyHash).getStatus()).isEqualTo(404);
     }
 
     private UpstreamInstance instance(String id) {

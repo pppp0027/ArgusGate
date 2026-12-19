@@ -20,6 +20,8 @@ import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.error.GatewayException;
+import com.pppp.argusgate.core.management.AccessLogBuffer;
+import com.pppp.argusgate.core.management.AccessLogEntry;
 import com.pppp.argusgate.core.ratelimit.RateLimitOutcome;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
@@ -242,6 +244,28 @@ class AccessLogFilterTest {
                         "upstreamService=service_value", "upstreamInstance=instance_value",
                         "apiKeyId=test-id", "owner=test-owner")
                 .doesNotContain(TEST_KEY, hash());
+    }
+
+    @Test
+    void bufferReceivesRedactedEntryWithoutSensitiveFieldsAndPreservesSlf4jLine() throws Exception {
+        AccessLogBuffer buffer = new AccessLogBuffer();
+        FilterChain buffered = new FilterChain(List.of(new AccessLogFilter(buffer), new RouteFilter(), new ApiKeyFilter()),
+                context -> CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])),
+                new GatewayErrors(new ObjectMapper()));
+        assertThat(buffered.execute(context(Map.of("X-API-Key", List.of(TEST_KEY)))).join().status()).isEqualTo(200);
+        assertThat(appender.list).hasSize(1);
+        assertThat(appender.list.get(0).getFormattedMessage())
+                .contains("traceId=log-trace", "apiKeyId=test-id", "owner=test-owner");
+
+        var page = buffer.query(new AccessLogBuffer.Query("log-trace", null, null, null, null, 1, 10));
+        assertThat(page.items()).singleElement().satisfies((AccessLogEntry entry) -> {
+            assertThat(entry.traceId()).isEqualTo("log-trace");
+            assertThat(entry.routeId()).isEqualTo("demo");
+            assertThat(entry.status()).isEqualTo("200");
+            assertThat(entry.keyRef()).matches("[0-9a-f]{12}");
+            assertThat(entry.toString())
+                    .doesNotContain("test-id", "test-owner", TEST_KEY, hash(), "test-only-query", "test-only-body");
+        });
     }
 
     private void logOnly(RequestContext context, CompletableFuture<GatewayResponse> terminal) {

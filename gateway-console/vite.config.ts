@@ -4,7 +4,7 @@ import { loadEnv } from 'vite'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), ['MANAGEMENT_', 'CENTER_'])
+  const env = loadEnv(mode, process.cwd(), ['MANAGEMENT_', 'CENTER_', 'GATEWAY_'])
 
   return {
     plugins: [vue()],
@@ -16,6 +16,10 @@ export default defineConfig(({ mode }) => {
           ? {
               '/actuator': env.MANAGEMENT_TARGET,
               '/api/v1': env.CENTER_TARGET,
+              '/gateway': {
+                target: env.GATEWAY_TARGET,
+                rewrite: (path) => path.replace(/^\/gateway/, ''),
+              },
             }
           : undefined,
     },

@@ -97,8 +97,32 @@ class ManagementEndpointIntegrationTest {
         assertThat(get(managementPort, path + "instances?page=0").statusCode()).isEqualTo(400);
         assertThat(get(managementPort, path + "instances").body())
                 .contains("\"discoveryEnabled\":false", "\"services\":[]");
+        assertThat(get(managementPort, path + "logs?size=101").statusCode()).isEqualTo(400);
+        assertThat(get(managementPort, path + "logs?from=bad-time").statusCode()).isEqualTo(400);
+        assertThat(get(managementPort, path + "logs?page=1&size=10").statusCode()).isEqualTo(200);
+        assertThat(get(managementPort, path + "llm-quota?routeId=demo&model=m&keyHash=bad").statusCode()).isEqualTo(400);
+        assertThat(get(managementPort, path + "llm-quota?routeId=demo&model=m&keyHash="
+                + "84a3441a2ab0ae44267ee4a2d80df899b645f71fec8b5d50547946fa820946cc").statusCode()).isEqualTo(503);
         assertThat(get(managementPort, path + "unknown").statusCode()).isEqualTo(404);
         assertThat(get(nettyServer.port(), path + "metrics").statusCode()).isEqualTo(404);
+        assertThat(get(nettyServer.port(), path + "logs").statusCode()).isEqualTo(404);
+        assertThat(get(nettyServer.port(), path + "llm-quota").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void businessRequestIsQueryableInLogsWithoutSensitiveFields() throws Exception {
+        HttpResponse<String> business = get(nettyServer.port(), "/not-a-route");
+        assertThat(business.statusCode()).isEqualTo(404);
+        String traceId = business.headers().firstValue("X-Trace-Id").orElseThrow();
+
+        HttpResponse<String> logs = get(managementPort, "/actuator/console/logs?traceId=" + traceId);
+        assertThat(logs.statusCode()).isEqualTo(200);
+        var root = objectMapper.readTree(logs.body());
+        assertThat(root.path("total").asInt()).isEqualTo(1);
+        assertThat(root.path("capacity").asInt()).isEqualTo(AccessLogBuffer.DEFAULT_CAPACITY);
+        assertThat(root.path("items").get(0).path("traceId").asText()).isEqualTo(traceId);
+        assertThat(root.path("items").get(0).path("status").asText()).isEqualTo("404");
+        assertThat(logs.body()).doesNotContain("local-demo", "84a3441a", "\"owner\"", "\"clientIp\"", "\"apiKeyId\"");
     }
 
     @Test

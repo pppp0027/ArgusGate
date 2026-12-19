@@ -81,3 +81,78 @@ export interface Metrics {
   circuitOpened: number
   llm: { requests: number; totalTokens: number; costMicrounits: number; activeStreams: number }
 }
+
+export interface AccessLogLlmSummary {
+  model: string
+  deployment: string
+  stream: boolean
+  promptTokens: string
+  completionTokens: string
+  totalTokens: string
+  costMicrounits: string
+  quotaResult: string
+  failover: boolean
+  streamResult: string
+  providerStatus: string
+}
+
+export interface AccessLogEntry {
+  timestamp: string
+  traceId: string
+  configVersion: number
+  method: string
+  path: string
+  routeId: string
+  upstreamService: string
+  upstreamInstance: string
+  upstreamAttempts: number
+  circuitState: string
+  circuitOutcome: string
+  status: string
+  durationMs: number
+  keyRef: string
+  errorCode: string
+  authFailure: string
+  rateLimitOutcome: string
+  rateLimitDimension: string
+  rateLimitRemaining: string
+  grayCohort: string
+  grayVersion: string
+  grayFallback: boolean
+  outcome: string
+  llm: AccessLogLlmSummary | null
+}
+
+export interface AccessLogPage {
+  items: AccessLogEntry[]
+  total: number
+  page: number
+  size: number
+  capacity: number
+  retentionSeconds: number
+}
+
+export interface AccessLogQuery {
+  traceId?: string
+  routeId?: string
+  status?: string
+  from?: string
+  to?: string
+  page?: number
+  size?: number
+}
+
+export interface LlmQuotaSnapshot {
+  routeId: string
+  model: string
+  dimension: string
+  keyHash: string
+  present: boolean
+  limit: number
+  used: string
+  reserved: string
+  remaining: string
+  costMicrounits: string
+  windowStart: string
+  windowEnd: string
+}

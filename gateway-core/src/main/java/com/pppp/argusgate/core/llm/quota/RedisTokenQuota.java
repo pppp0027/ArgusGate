@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.llm.quota;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -69,11 +70,16 @@ public final class RedisTokenQuota implements TokenQuota {
 
     @Override
     public CompletableFuture<Void> settle(Reservation reservation, long actualTokens) {
-        if (actualTokens < 0) {
+        return settle(reservation, actualTokens, 0);
+    }
+
+    @Override
+    public CompletableFuture<Void> settle(Reservation reservation, long actualTokens, long costMicrounits) {
+        if (actualTokens < 0 || costMicrounits < 0) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("invalid quota settlement"));
         }
         return execute(reservation.key(), List.of("finish", Long.toString(clock.millis()),
-                reservation.id(), Long.toString(actualTokens))).thenApply(raw -> {
+                reservation.id(), Long.toString(actualTokens), Long.toString(costMicrounits))).thenApply(raw -> {
             if (!List.of(1L).equals(raw)) {
                 throw failure();
             }
@@ -83,7 +89,56 @@ public final class RedisTokenQuota implements TokenQuota {
 
     @Override
     public CompletableFuture<Void> release(Reservation reservation) {
-        return settle(reservation, 0);
+        return settle(reservation, 0, 0);
+    }
+
+    @Override
+    public CompletableFuture<QuotaSnapshot> read(String routeId, String logicalModel, String dimension,
+                                                 String identity) {
+        if (routeId == null || routeId.isBlank() || logicalModel == null || logicalModel.isBlank()
+                || dimension == null || dimension.isBlank() || identity == null || identity.isBlank()) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("invalid quota lookup"));
+        }
+        Instant now = clock.instant();
+        Instant start = now.truncatedTo(ChronoUnit.DAYS);
+        Instant end = start.plus(1, ChronoUnit.DAYS);
+        String key = key(routeId, logicalModel, dimension, identity, start.toEpochMilli());
+        return execute(key, List.of("read", Long.toString(now.toEpochMilli()))).thenApply(raw -> {
+            if (!(raw instanceof List<?> reply) || reply.size() != 6) {
+                throw failure();
+            }
+            boolean present = "1".equals(decimalString(reply.get(0)));
+            BigInteger used = parseDecimal(reply.get(1));
+            BigInteger reserved = parseDecimal(reply.get(2));
+            BigInteger storedLimit = parseDecimal(reply.get(3));
+            long storedEnd = parseDecimal(reply.get(4)).longValueExact();
+            BigInteger cost = parseDecimal(reply.get(5));
+            Instant effectiveEnd = present && storedEnd > 0 ? Instant.ofEpochMilli(storedEnd) : end;
+            return new QuotaSnapshot(present, used, reserved, storedLimit, cost, start, effectiveEnd);
+        });
+    }
+
+    private static String decimalString(Object raw) {
+        if (raw instanceof String text && !text.isEmpty()) {
+            return text;
+        }
+        if (raw instanceof Number number) {
+            return Long.toString(number.longValue());
+        }
+        throw failure();
+    }
+
+    private static BigInteger parseDecimal(Object raw) {
+        String text = decimalString(raw);
+        try {
+            BigInteger value = new BigInteger(text);
+            if (value.signum() < 0) {
+                throw failure();
+            }
+            return value;
+        } catch (NumberFormatException error) {
+            throw failure();
+        }
     }
 
     private CompletableFuture<Object> execute(String key, List<String> arguments) {

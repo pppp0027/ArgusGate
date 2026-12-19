@@ -96,15 +96,16 @@ final class LlmAccounting {
         TokenUsage actual = usage;
         boolean conservative = actual == null && (possiblyBilled || primaryUnknown);
         String result = rejected ? "rejected" : "unknown";
+        var cost = actual == null ? null : actual.cost(prices.inputPriceMicrounitsPerMillion(),
+                prices.outputPriceMicrounitsPerMillion());
         if (held != null) {
             Long tokens = actual != null ? Long.valueOf(actual.total())
                     : conservative ? Long.valueOf(held.tokens()) : null;
-            result = finishQuota(held, tokens, 0);
+            long costMicrounits = cost != null && !cost.overflow() && cost.microunits() > 0 ? cost.microunits() : 0;
+            result = finishQuota(held, tokens, costMicrounits, 0);
         } else if (!rejected && !"cancelled".equals(outcome)) {
             observe(() -> metrics.quotaFailure("reserve"));
         }
-        var cost = actual == null ? null : actual.cost(prices.inputPriceMicrounitsPerMillion(),
-                prices.outputPriceMicrounitsPerMillion());
         String role = prices == null ? "none" : failover == null ? "primary" : "fallback";
         long elapsed = context.elapsedNanos();
         long latency = firstWrite == 0 ? firstByte : context.elapsedAt(firstWrite);
@@ -119,13 +120,13 @@ final class LlmAccounting {
     }
 
     void releaseLate(Reservation held) {
-        finishQuota(held, null, 0);
+        finishQuota(held, null, 0, 0);
     }
 
-    private String finishQuota(Reservation held, Long tokens, int attempt) {
+    private String finishQuota(Reservation held, Long tokens, long costMicrounits, int attempt) {
         CompletableFuture<Void> operation;
         try {
-            operation = tokens == null ? quota.release(held) : quota.settle(held, tokens);
+            operation = tokens == null ? quota.release(held) : quota.settle(held, tokens, costMicrounits);
         } catch (RuntimeException failure) {
             operation = CompletableFuture.failedFuture(failure);
         }
@@ -133,7 +134,8 @@ final class LlmAccounting {
             if (error != null) {
                 observe(() -> metrics.quotaFailure(tokens == null ? "release" : "settle"));
                 if (attempt < 2) {
-                    timers.schedule(() -> finishQuota(held, tokens, attempt + 1), 50L << attempt, TimeUnit.MILLISECONDS);
+                    timers.schedule(() -> finishQuota(held, tokens, costMicrounits, attempt + 1),
+                            50L << attempt, TimeUnit.MILLISECONDS);
                 } else {
                     observe(() -> metrics.quotaFailure("exhausted"));
                 }
