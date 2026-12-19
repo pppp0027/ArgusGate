@@ -1,0 +1,29 @@
+import { DataAnalysis, Guide, Connection, Document } from '@element-plus/icons-vue'
+import type { RouteRecordRaw } from 'vue-router'
+
+export const pages = [
+  {
+    path: '/',
+    name: 'dashboard',
+    component: () => import('@/views/dashboard/index.vue'),
+    meta: { title: '总览', icon: DataAnalysis },
+  },
+  {
+    path: '/routes',
+    name: 'routes',
+    component: () => import('@/views/routes/index.vue'),
+    meta: { title: '路由', icon: Guide },
+  },
+  {
+    path: '/instances',
+    name: 'instances',
+    component: () => import('@/views/instances/index.vue'),
+    meta: { title: '实例', icon: Connection },
+  },
+  {
+    path: '/snapshot',
+    name: 'snapshot',
+    component: () => import('@/views/snapshot/index.vue'),
+    meta: { title: '配置快照', icon: Document },
+  },
+] satisfies RouteRecordRaw[]
