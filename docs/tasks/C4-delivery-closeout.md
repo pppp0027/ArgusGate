@@ -8,8 +8,16 @@ README 演示动线与截图、CI 前端构建与测试、已知限制文档化�
 ## 2. 前置与边界
 
 - 前置：C1–C3 已合入。
-- 控制台静态服务仅绑 127.0.0.1；不改变管理面暴露面与安全默认值。
-- 不新增功能；只做集成、测试、文档与体验收尾。
+- 控制台静态服务仅绑 `127.0.0.1:8088`；不改变管理面暴露面与安全默认值。
+- 不新增业务功能；只做集成、测试、CI、文档与体验收尾。
+- 本次默认决定：nginx 同时反代 `/actuator/`、`/api/v1/` 与 `/gateway/`（SSE 关闭缓冲）；E2E 使用隔离 Compose overlay 与零依赖 fake LLM SSE stub；CI 中 PR 并行跑前后端单测与构建，E2E 在 `push main` 和手动触发时运行。
+
+### 结构影响说明
+
+- **状态所有者**：不新增、不修改任何生产状态所有者（不改 Java 生产代码）。
+- **锁、监听器、生命周期与外部客户端**：无新增；不修改 `GatewayConfigStore` 与 `MicrometerGatewayMetrics`。
+- **新增交付物**：`gateway-console` 静态镜像与 nginx 配置、Compose `console` 服务、隔离 E2E overlay 与 fake LLM stub、Playwright 用例、GitHub Actions CI 工作流及文档/截图。
+- **保持不变的外部契约**：业务面、管理面与配置中心全部 HTTP 契约、安全默认值及回环绑定不变。
 
 ## 3. 内容
 

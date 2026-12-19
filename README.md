@@ -96,19 +96,35 @@ curl -fsS http://127.0.0.1:18081/actuator/prometheus
 
 完整环境（gateway-core、gateway-center、两个 HTTP/Dubbo demo、Nacos、PostgreSQL、Redis、Prometheus）见 [本地 Compose 环境](deploy/README.md)，所有宿主机端口仅绑定 `127.0.0.1`。
 
-### 只读控制台
+### 控制台（Compose 一键启动与 5 分钟演示动线）
 
-启动网关后，使用 Node.js 22.12+ 在仓库根目录执行以下命令。
+推荐通过隔离 Compose 环境一键启动完整栈（含 `gateway-core`、`gateway-center`、`demo-provider` A/B、Nacos、Redis、PostgreSQL、fake LLM 与 nginx 托管的控制台 `console`，所有宿主机端口仅绑定 `127.0.0.1`）：
 
 ```bash
-cd gateway-console
-npm ci
-npm run dev
+./deploy/e2e/init-env.sh
+docker compose -p argusgate-e2e --env-file deploy/e2e/.runtime/compose.env \
+  -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml \
+  up -d --wait nacos redis postgres fake-llm
+python3 deploy/e2e/seed.py nacos
+docker compose -p argusgate-e2e --env-file deploy/e2e/.runtime/compose.env \
+  -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml \
+  up -d --build --wait demo-provider-a demo-provider-b gateway-core gateway-center console
+python3 deploy/e2e/seed.py center
 ```
 
-打开 Vite 输出的地址（默认 `http://127.0.0.1:5173`）。开发服务器将 `/actuator` 转发至 `127.0.0.1:18081`。总览默认每 5 秒刷新，可切换指标窗口或暂停。用上面的 curl 命令发送请求，等待一次采样和页面刷新即可看到 QPS 与状态码分布。
+打开 `http://127.0.0.1:8088`（令牌与测试 Key 在 `deploy/e2e/.runtime/secrets.env` 中查看，不要提交或粘贴到日志），按以下顺序可在 5 分钟内走完主流程：
 
-路由和配置快照展示网关实际加载的配置。默认静态模式下，实例页显示服务发现未启用。按 [Nacos 双实例示例](deploy/nacos/README.md) 启动后可查看服务分组、版本、权重和健康状态。代理地址和构建方式见 [控制台说明](gateway-console/README.md)。
+1. **登录配置中心（`/center`）**：输入 `E2E_ADMIN_TOKEN` 登录（HttpOnly、`SameSite=Strict` 会话 Cookie，固定 15 分钟有效，令牌不落浏览器存储）。
+2. **总览 / 路由 / 实例 / 快照（`/`、`/routes`、`/instances`、`/snapshot`）**：查看健康灯、Nacos 与 Redis 依赖状态、`demo-http` / `demo-dubbo-echo` / `chat` 路由策略与两个健康下游实例。
+3. **请求试验台限流与日志定位（`/playground` → `/logs`）**：输入内存级测试 Key `E2E_API_KEY`，单发 `GET /api/demo/echo/hello` 看到 `200` → 点击「查日志」按 `traceId` 查看脱敏详情 → 返回连发 10 次触发 `429`（容量 5）→ 回到总览等待一次 5 秒采样即可看到 QPS 与 `429` 计数变化。
+4. **LLM 流式试验台（`/playground` → LLM 页签）**：发送对话观察 SSE 逐块打字机输出、首事件延迟、Token 用量与当日配额/成本回显；输入 `[slow]` 可演示中途取消流。
+5. **配置变更、发布、回滚与审计（`/center`）**：基于已确认版本创建草稿 → 修改灰度比例 `candidate-basis-points` → 校验并保存 → 确认发布（`PUBLISHED` 后在 `/snapshot` 核对网关已热加载）→ 一键回滚到 `v1` → 在「审计记录」中核对 `CREATE_DRAFT` / `PUBLISH_REQUESTED` / `PUBLISH_SUCCEEDED` / `ROLLBACK_REQUESTED`。
+
+演示完成后清理环境：`docker compose -p argusgate-e2e --env-file deploy/e2e/.runtime/compose.env -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml down -v --remove-orphans && rm -rf deploy/e2e/.runtime`。
+
+开发期本地调试仍可用 `cd gateway-console && npm ci && npm run dev`（默认 `http://127.0.0.1:5173`），代理配置、构建与 Playwright E2E 说明见 [控制台说明](gateway-console/README.md)。
+
+> 截图占位：在浏览器打开 `http://127.0.0.1:8088` 或在 CI / 本机执行 Playwright 后可补入 `docs/images/` 脱敏截图。
 
 ## 验证与证据
 
@@ -134,7 +150,7 @@ npm run dev
 |---|---|---|
 | `gateway-model` | 共享契约：完整配置候选、路由/鉴权/限流/容错/LLM 模型、严格 JSON 编解码与校验 | 无 |
 | `gateway-core` | 流量治理：Netty 入口、配置快照、过滤器链、限流、灰度、容错、Nacos 适配、HTTP/Dubbo 调用、管理面与观测 | `gateway-model` |
-| `gateway-console` | Vue 只读控制台，展示总览、路由、实例与配置快照（独立 npm 工程） | `gateway-core` 管理面 |
+| `gateway-console` | Vue 控制台：总览、路由/实例/快照、配置中心与 HTTP/Dubbo/LLM 试验台/日志检索（独立 npm 工程） | `gateway-core` / `gateway-center` |
 | `gateway-center` | 配置管理：PostgreSQL 版本、Outbox、租约、审计、幂等、Nacos CAS 发布工作器 | `gateway-model` |
 | `gateway-sdk` | 下游端点注解扫描、校验、Nacos 批量注册与客户端生命周期 | 无 |
 | `demo-provider` | 示例下游，使用 SDK 注册 HTTP 与 Dubbo 端点 | `gateway-sdk` |
@@ -144,7 +160,10 @@ npm run dev
 
 ## 已知限制
 
-- 不是生产级高可用产品：无 TLS 终结、插件市场、Kubernetes 控制器、JWT/管理端前端、计费系统与跨主机高可用。
+- 不是生产级高可用产品：无 TLS 终结、插件市场、Kubernetes 控制器、计费系统与跨主机高可用。
+- **控制台鉴权**：配置中心为单管理令牌（`ARGUSGATE_CENTER_ADMIN_TOKEN_HASH`），无多用户与角色权限；会话固定 15 分钟有效且仅保存在 `gateway-center` 进程内存中（重启失效）。经 nginx 反代后登录失败限速按容器源 IP 共享计数桶。数据面管理端点（`18081`）无账号体系，仅依赖 `127.0.0.1` 回环边界。
+- **日志缓冲**：管理面访问日志查询使用进程内环形缓冲，默认容量 `1000` 条、保留 `30m`、单页上限 `100` 条，进程重启清空，不作长期存储与告警。
+- **指标窗口**：控制台总览窗口统计每 `5s` 采样一次，环形容量 `720` 点（`1h`），固定 `60` 桶，仅支持 `5m | 15m | 1h`，不保留路由/模型维度，进程重启清空。
 - LLM 链路用可控 fake provider 演练，未调用真实收费模型；配额与成本计量逻辑已验证，真实账单未验证。
 - 压测为同机 4 vCPU 本地基线，不能外推生产容量或 SLA。
 - 多配置中心租约竞争、PostgreSQL 行锁交接、长时间 soak、16 条以上 SSE 极限未验证。
@@ -154,7 +173,7 @@ npm run dev
 - [架构与统一语言](docs/architecture.md)
 - [配置参考](docs/config-reference.md)
 - [可观测性与运维契约](docs/observability.md)
-- [本地 Compose 环境](deploy/README.md) · [[LLM 部署示例](deploy/llm/README.md)
+- [本地 Compose 环境](deploy/README.md) · [LLM 部署示例](deploy/llm/README.md)
 
 ## 许可证
 
