@@ -17,7 +17,10 @@ public final class RequestContext {
     }
 
     public static boolean isAdminPath(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = request.getServletPath();
+        if (path.isEmpty()) {
+            path = request.getRequestURI().substring(request.getContextPath().length());
+        }
         return path.equals("/api/v1") || path.startsWith("/api/v1/");
     }
 

@@ -1,6 +1,7 @@
 package com.pppp.argusgate.center.audit;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -27,11 +28,23 @@ public class AuditRepository {
                 result, requestId, detailCode);
     }
 
-    public java.util.List<AuditEvent> page(long offset, int limit) {
+    public List<AuditEvent> page(long offset, int limit) {
+        return page(offset, limit, null, null);
+    }
+
+    private static final String FILTER = """
+            WHERE (? = '' OR action = ?)
+              AND (? = '' OR version_id = ? OR source_version_id = ?)
+            """;
+
+    public List<AuditEvent> page(long offset, int limit, String action, UUID versionId) {
+        String version = versionId == null ? "" : versionId.toString();
+        String operation = action == null ? "" : action;
         return jdbc.query("""
                 SELECT id, occurred_at, actor, action, version_id, source_version_id, result, request_id,
                        detail_code
                 FROM audit_event
+                """ + FILTER + """
                 ORDER BY occurred_at DESC, id DESC
                 LIMIT ? OFFSET ?
                 """, (rs, rowNum) -> new AuditEvent(
@@ -40,11 +53,14 @@ public class AuditRepository {
                 rs.getString("actor"), rs.getString("action"),
                 nullUuid(rs.getString("version_id")), nullUuid(rs.getString("source_version_id")),
                 rs.getString("result"), rs.getString("request_id"), rs.getString("detail_code")),
-                limit, offset);
+                operation, operation, version, version, version, limit, offset);
     }
 
-    public long count() {
-        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM audit_event", Long.class);
+    public long count(String action, UUID versionId) {
+        String version = versionId == null ? "" : versionId.toString();
+        String operation = action == null ? "" : action;
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM audit_event " + FILTER, Long.class,
+                operation, operation, version, version, version);
         return count == null ? 0 : count;
     }
 

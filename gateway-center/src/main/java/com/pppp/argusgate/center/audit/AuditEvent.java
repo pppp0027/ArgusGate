@@ -15,6 +15,8 @@ public record AuditEvent(UUID id, Instant occurredAt, String actor, String actio
     public static final String PUBLISH_SUPERSEDED = "PUBLISH_SUPERSEDED";
     public static final String ROLLBACK_REQUESTED = "ROLLBACK_REQUESTED";
     public static final String IMPORT_CURRENT = "IMPORT_CURRENT";
+    public static final String LOGIN = "LOGIN";
+    public static final String LOGOUT = "LOGOUT";
     public static final String SECURITY_REJECTED = "SECURITY_REJECTED";
 
     public static final String SUCCEEDED = "SUCCEEDED";

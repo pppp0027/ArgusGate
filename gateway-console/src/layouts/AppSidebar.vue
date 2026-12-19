@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Lock, SetUp } from '@element-plus/icons-vue'
+import { Lock, SetUp, Unlock } from '@element-plus/icons-vue'
 import { pages } from '@/router/routes'
 import { useLayoutStore } from '@/stores/layout'
 
@@ -24,9 +24,9 @@ const layout = useLayoutStore()
         <span v-if="!layout.collapsed">{{ page.meta.title }}</span>
       </RouterLink>
     </nav>
-    <div class="mode" title="只读模式">
-      <el-icon><Lock /></el-icon>
-      <span v-if="!layout.collapsed">只读模式</span>
+    <div class="mode" :title="$route.name === 'center' ? '配置管理会话' : '只读模式'">
+      <el-icon><component :is="$route.name === 'center' ? Unlock : Lock" /></el-icon>
+      <span v-if="!layout.collapsed">{{ $route.name === 'center' ? '配置管理' : '只读模式' }}</span>
     </div>
   </aside>
 </template>

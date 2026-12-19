@@ -245,15 +245,17 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 | `POST /api/v1/config-versions` | 创建草稿；请求体 `{changeReason, configuration}`，返回 `201` 摘要，不返回全文 |
 | `GET /api/v1/config-versions?page&size` | 按版本号倒序分页；不返回全文或 Key 哈希 |
 | `GET /api/v1/config-versions/{id}` | 版本详情、来源、原因、创建者与期望/确认状态 |
-| `GET /api/v1/config-versions/{id}/content` | 鉴权后返回规范配置全文 |
+| `GET /api/v1/config-versions/{id}/content` | 仅 Bearer 鉴权后返回规范配置全文 |
 | `POST /api/v1/config-versions/{id}/validate` | 按当前能力重新解析和整份校验，不写 Nacos |
 | `POST /api/v1/config-versions/{id}/publish` | 请求体 `{expectedRevision, changeReason}`；成功返回 `202` 与发布任务 |
 | `POST /api/v1/config-versions/{id}/rollback` | 同样使用 `expectedRevision`；复制目标内容创建新版本并进入同一发布流水线 |
 | `GET /api/v1/publication` | 期望版本、已确认版本、修订号、当前任务与阻塞任务及安全原因 |
-| `GET /api/v1/audit-events?page&size` | 追加式审计，按时间倒序，不返回全文或凭据 |
+| `GET /api/v1/audit-events?page&size&action&versionId` | 追加式审计，按时间倒序，可按动作与版本过滤，不返回全文或凭据 |
 | `POST /api/v1/publication/import-current` | 仅当尚无期望版本时导入当前 Nacos 完整配置，保存原文 MD5，不回写 Nacos；已有期望返回 `409` |
 
-创建、发布、回滚与导入支持 `Idempotency-Key`：同主体、同操作、同键和相同请求摘要返回原结果；摘要以带长度编码的操作、目标存在标记、目标版本 ID（发布/回滚）和原始请求体字节计算 SHA-256，创建/导入使用空目标。同操作同键但目标或原始请求体不同返回 `409 IDEMPOTENCY_CONFLICT`，不创建版本或任务、不改变期望修订号。操作之间仍独立隔离。旧摘要算法的幂等记录不做兼容匹配，重试可返回冲突；如需保留旧记录必须先设计迁移。
+创建、发布、回滚与导入支持 `Idempotency-Key`：同主体、同操作、同键和相同请求摘要返回原结果；摘要以带长度编码的操作、目标存在标记、目标版本 ID（发布/回滚，或创建草稿时的 `X-Base-Version`）和原始请求体字节计算 SHA-256，未带基准的创建与导入使用空目标。同操作同键但目标或原始请求体不同返回 `409 IDEMPOTENCY_CONFLICT`，不创建版本或任务、不改变期望修订号。操作之间仍独立隔离。旧摘要算法的幂等记录不做兼容匹配，重试可返回冲突；如需保留旧记录必须先设计迁移。
+
+控制台会话、脱敏预览与草稿校验接口的完整契约见[可观测性契约](observability.md#配置中心控制台)。
 
 版本和审计列表统一要求 `page >= 0`、`1 <= size <= 100`，以 `long` 计算 offset；合法极大页码无数据时返回空列表及正确总数。非法参数返回 `400 INVALID_REQUEST`，字段为 `$.page` 或 `$.size`，分页响应结构与排序不变。
 

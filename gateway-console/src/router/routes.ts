@@ -1,4 +1,4 @@
-import { DataAnalysis, Guide, Connection, Document } from '@element-plus/icons-vue'
+import { DataAnalysis, Guide, Connection, Document, SetUp } from '@element-plus/icons-vue'
 import type { RouteRecordRaw } from 'vue-router'
 
 export const pages = [
@@ -25,5 +25,11 @@ export const pages = [
     name: 'snapshot',
     component: () => import('@/views/snapshot/index.vue'),
     meta: { title: '配置快照', icon: Document },
+  },
+  {
+    path: '/center',
+    name: 'center',
+    component: () => import('@/views/center/index.vue'),
+    meta: { title: '配置中心', icon: SetUp },
   },
 ] satisfies RouteRecordRaw[]

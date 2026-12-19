@@ -1,6 +1,7 @@
 package com.pppp.argusgate.center.api;
 
 import java.util.List;
+import java.util.UUID;
 
 import com.pppp.argusgate.center.audit.AuditEvent;
 import com.pppp.argusgate.center.audit.AuditService;
@@ -58,10 +59,12 @@ public class PublicationController {
 
     @GetMapping("/audit-events")
     public PageView<AuditView> auditEvents(@RequestParam(defaultValue = "0") int page,
-                                           @RequestParam(defaultValue = "20") int size) {
-        List<AuditEvent> events = audit.page(page, size);
+                                           @RequestParam(defaultValue = "20") int size,
+                                           @RequestParam(required = false) String action,
+                                           @RequestParam(required = false) UUID versionId) {
+        List<AuditEvent> events = audit.page(page, size, action, versionId);
         return new PageView<>(events.stream().map(PublicationController::view).toList(),
-                page, size, audit.count());
+                page, size, audit.count(action, versionId));
     }
 
     private static AuditView view(AuditEvent event) {

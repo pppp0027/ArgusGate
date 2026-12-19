@@ -13,7 +13,8 @@ public final class Views {
     }
 
     public record VersionView(UUID versionId, long versionNumber, String contentSha256, int routeCount,
-                              int keyCount, UUID sourceVersionId, Instant createdAt) {
+                              int keyCount, UUID sourceVersionId, Instant createdAt,
+                              String changeReason, String createdBy) {
     }
 
     public record VersionDetailView(UUID versionId, long versionNumber, String contentSha256,
@@ -39,7 +40,7 @@ public final class Views {
     }
 
     public record PublicationView(VersionView desiredVersion, VersionView confirmedVersion,
-                                  long stateRevision, TaskView task, TaskView blockingTask,
+                                  long stateRevision, TaskView task, TaskView activeTask, TaskView blockingTask,
                                   String blockingReason, String updatedBy, Instant updatedAt) {
     }
 }

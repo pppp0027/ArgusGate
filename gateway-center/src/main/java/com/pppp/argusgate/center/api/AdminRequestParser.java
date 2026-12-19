@@ -25,6 +25,9 @@ public class AdminRequestParser {
     public record CreateDraftCommand(String changeReason, String configurationJson) {
     }
 
+    public record ValidateDraftCommand(String configurationJson) {
+    }
+
     public record PublishCommand(long expectedRevision, String changeReason) {
     }
 
@@ -32,6 +35,14 @@ public class AdminRequestParser {
     }
 
     public CreateDraftCommand createDraft(byte[] body) {
+        return draft(body, true);
+    }
+
+    public ValidateDraftCommand validateDraft(byte[] body) {
+        return new ValidateDraftCommand(draft(body, false).configurationJson());
+    }
+
+    private CreateDraftCommand draft(byte[] body, boolean requireReason) {
         try (JsonParser parser = factory.createParser(body)) {
             Set<String> seen = new HashSet<>();
             String reason = null;
@@ -59,7 +70,7 @@ public class AdminRequestParser {
                 }
             }
             requireEnd(parser);
-            if (!hasReason || !hasConfiguration) {
+            if ((requireReason && !hasReason) || !hasConfiguration) {
                 throw ApiException.badRequest("$");
             }
             return new CreateDraftCommand(reason, configuration);

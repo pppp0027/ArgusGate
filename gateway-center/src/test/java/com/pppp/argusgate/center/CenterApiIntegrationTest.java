@@ -1,6 +1,7 @@
 package com.pppp.argusgate.center;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -30,6 +31,7 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -37,6 +39,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -95,6 +98,86 @@ class CenterApiIntegrationTest {
                 """);
         remote.reset();
         clock.set(Instant.parse("2026-01-01T00:00:00Z"));
+    }
+
+    private static final String SESSION = "/api/v1/console/session";
+    private static final String CONSOLE = "X-ArgusGate-Console";
+
+    private MockHttpSession login() throws Exception {
+        return (MockHttpSession) mvc.perform(post(SESSION).header(CONSOLE, "1").header("Authorization", TOKEN))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.remainingSeconds").value(900))
+                .andReturn().getRequest().getSession(false);
+    }
+
+    @Test
+    void consoleSessionsExpireEvenWithActivityAndLogoutRevokesAccess() throws Exception {
+        MockHttpSession first = login();
+        mvc.perform(get("/api/v1/publication").session(first)).andExpect(status().isForbidden());
+        clock.advance(Duration.ofMinutes(14));
+        mvc.perform(get(SESSION).session(first).header(CONSOLE, "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.remainingSeconds").value(60));
+        clock.advance(Duration.ofMinutes(1));
+        mvc.perform(get("/api/v1/publication").session(first).header(CONSOLE, "1"))
+                .andExpect(status().isUnauthorized());
+        assertThat(first.isInvalid()).isTrue();
+        MockHttpSession second = login();
+        mvc.perform(delete(SESSION).session(second).header(CONSOLE, "1")).andExpect(status().isNoContent());
+        assertThat(second.isInvalid()).isTrue();
+        assertThat(audits.page(0, 10)).extracting(AuditEvent::action)
+                .containsExactlyInAnyOrder(AuditEvent.LOGIN, AuditEvent.LOGIN, AuditEvent.LOGOUT);
+    }
+
+    @Test
+    void loginFailureWindowLimitsAttemptsAndRecovers() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            mvc.perform(post(SESSION).header(CONSOLE, "1").header("Authorization", "Bearer wrong"))
+                    .andExpect(status().isUnauthorized());
+        }
+        mvc.perform(post(SESSION).header(CONSOLE, "1").header("Authorization", TOKEN))
+                .andExpect(status().isTooManyRequests());
+        assertThat(audits.page(0, 10)).extracting(AuditEvent::detailCode).contains("RATE_LIMITED");
+        clock.advance(Duration.ofMinutes(1));
+        login();
+    }
+
+    @Test
+    void consolePreviewsHideHashesAndDraftsInheritOnlyMatchingKeys() throws Exception {
+        String hash = "a".repeat(64);
+        String config = VALID_CONFIG.replace("\"api-keys\":[]", """
+                "api-keys":[{"key-id":"client","owner":"team","key-hash":"%s",
+                "status":"ACTIVE","allowed-routes":["demo"]}]
+                """.formatted(hash));
+        String base = createDraft("initial", config, null);
+        String rotated = createDraft("rotate", config.replace(hash, "b".repeat(64)), null);
+        MockHttpSession session = login();
+        String path = "/api/v1/config-versions";
+        mvc.perform(get(path + "/" + base + "/content").session(session).header(CONSOLE, "1"))
+                .andExpect(status().isForbidden());
+        String preview = mvc.perform(get(path + "/" + rotated + "/preview").param("compareTo", base)
+                        .session(session).header(CONSOLE, "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.changedKeyIds[0]").value("client"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(preview).doesNotContain("key-hash", hash, "b".repeat(64));
+        String masked = mapper.readTree(preview).path("configuration").toString();
+        mvc.perform(post(path + "/validate").header(CONSOLE, "1").session(session)
+                        .header("X-Base-Version", base).contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody("new", masked.replace("client", "new-client"))))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.field").value("$.api-keys[0].key-hash"));
+        mvc.perform(post(path + "/validate").header(CONSOLE, "1").session(session)
+                        .header("X-Base-Version", base).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"configuration\":" + masked + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.configuration.api-keys[0].key-hash").doesNotExist());
+        String draft = mvc.perform(post(path).header(CONSOLE, "1").session(session)
+                        .header("X-Base-Version", base).contentType(MediaType.APPLICATION_JSON)
+                        .content(createBody("copy", masked)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        String id = mapper.readTree(draft).path("versionId").asText();
+        assertThat(versions.findById(java.util.UUID.fromString(id)).orElseThrow().content()).contains(hash);
+        mvc.perform(get("/api/v1/audit-events").session(session).header(CONSOLE, "1")
+                        .param("versionId", id).param("action", "CREATE_DRAFT"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].versionId").value(id));
     }
 
     @Test
