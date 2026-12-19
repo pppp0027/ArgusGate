@@ -236,6 +236,30 @@ services:
     restart: "no"
     stop_grace_period: 10s
 
+  console:
+    image: argusgate/gateway-console:0.1.0-SNAPSHOT
+    build:
+      context: ../gateway-console
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8088:8080"
+    networks:
+      argusgate:
+        ipv4_address: 172.28.0.12
+    depends_on:
+      gateway-core:
+        condition: service_healthy
+      gateway-center:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz | grep -q ok"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    restart: "no"
+    stop_grace_period: 10s
+
 networks:
   argusgate:
     driver: bridge

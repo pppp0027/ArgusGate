@@ -7,3 +7,9 @@ deploy/.env
 deploy/nacos/README.md
 deploy/redis/README.md
 docs
+gateway-console/node_modules
+gateway-console/dist
+gateway-console/.vite
+gateway-console/coverage
+gateway-console/playwright-report
+gateway-console/test-results
