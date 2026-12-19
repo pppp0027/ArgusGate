@@ -5,6 +5,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.dependency.Dependency;
@@ -18,12 +20,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class NacosGatewayRuntimeTest {
 
@@ -80,6 +82,13 @@ class NacosGatewayRuntimeTest {
     void discoveryStaysDegradedUntilCoordinatorConfirmsRecovery() {
         NacosConfigSource source = mock(NacosConfigSource.class);
         ServiceSubscriptionCoordinator subscriptions = mock(ServiceSubscriptionCoordinator.class);
+        AtomicBoolean connected = new AtomicBoolean(true);
+        AtomicBoolean degraded = new AtomicBoolean(true);
+        AtomicReference<Instant> lastSuccess = new AtomicReference<>(Instant.parse("2026-12-16T00:00:00Z"));
+        // Stub before start() so the background argusgate-nacos-status thread never races with Mockito stubbing.
+        when(subscriptions.connected()).thenAnswer(invocation -> connected.get());
+        when(subscriptions.degraded()).thenAnswer(invocation -> degraded.get());
+        when(subscriptions.lastSuccessfulSync()).thenAnswer(invocation -> lastSuccess.get());
         GatewayConfigStore store = new GatewayConfigStore(
                 candidate("first", "lb://demo-provider"), Clock.systemUTC(), true, null);
         DependencyStateRegistry dependencies = new DependencyStateRegistry();
@@ -89,14 +98,11 @@ class NacosGatewayRuntimeTest {
             runtime.start();
             verify(subscriptions).reconcile(1, Set.of("demo-provider"));
 
-            doReturn(true).when(subscriptions).connected();
-            doReturn(true).when(subscriptions).degraded();
-            doReturn(Instant.parse("2026-12-16T00:00:00Z")).when(subscriptions).lastSuccessfulSync();
             runtime.checkConnectionsOnce();
             assertThat(dependencies.status(Dependency.NACOS_DISCOVERY).state())
                     .isEqualTo(DependencyState.DEGRADED);
 
-            doReturn(false).when(subscriptions).degraded();
+            degraded.set(false);
             runtime.checkConnectionsOnce();
             assertThat(dependencies.status(Dependency.NACOS_DISCOVERY).state())
                     .isEqualTo(DependencyState.UP);

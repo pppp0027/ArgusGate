@@ -12,11 +12,14 @@ test.beforeAll(() => {
 async function loginCenter(page: Page) {
   await page.goto('/center')
   const tokenInput = page.locator('input[name="admin-token"]')
-  if (await tokenInput.isVisible({ timeout: 3000 }).catch(() => false)) {
+  const workspace = page.getByText('配置管理会话')
+  // Wait for initial session check to settle (isVisible() does not wait in Playwright).
+  await expect(tokenInput.or(workspace)).toBeVisible()
+  if (await tokenInput.isVisible()) {
     await tokenInput.fill(ADMIN_TOKEN)
     await page.getByRole('button', { name: '登录' }).click()
   }
-  await expect(page.getByText('配置管理会话')).toBeVisible()
+  await expect(workspace).toBeVisible()
 }
 
 test.describe.serial('ArgusGate 控制台主流程', () => {
@@ -116,20 +119,19 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await expect(page.getByRole('button', { name: '基于此版本建草稿' })).toBeVisible()
     await page.getByRole('button', { name: '基于此版本建草稿' }).click()
 
-    // 通过 Monaco 内建替换将 candidate-basis-points 从 1000 改为 2000
+    // 等待编辑器加载完毕后，通过 Monaco 内建替换将 candidate-basis-points 从 1000 改为 2000
     const monacoTextbox = page.getByRole('textbox', { name: '配置 JSON 编辑器' })
     await expect(monacoTextbox).toBeVisible({ timeout: 15_000 })
+    await expect(page.locator('.monaco-editor .view-lines')).toContainText('candidate-basis-points')
     await monacoTextbox.focus()
     await page.keyboard.press('Control+h')
     await page
-      .locator('.find-widget input[placeholder="Find"], .find-widget textarea.input')
-      .first()
+      .locator('.find-widget textarea[placeholder="Find"]')
       .fill('"candidate-basis-points": 1000')
     await page
-      .locator('.find-widget input[placeholder="Replace"], .find-widget textarea.input')
-      .nth(1)
+      .locator('.find-widget textarea[placeholder="Replace"]')
       .fill('"candidate-basis-points": 2000')
-    await page.locator('.find-widget .codicon-replace-all').click()
+    await page.getByRole('button', { name: 'Replace All' }).click()
     await page.keyboard.press('Escape')
 
     await page.locator('#change-reason').fill('e2e bump gray basis points')
@@ -169,7 +171,9 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     // 回到版本列表，回滚到 v1
     await page.getByRole('tab', { name: '版本列表与 Diff' }).click()
     await page.getByRole('button', { name: '刷新列表' }).click()
-    const v1Row = page.locator('tbody tr', { hasText: 'v1' }).first()
+    const v1Row = page
+      .locator('tbody tr')
+      .filter({ has: page.locator('strong', { hasText: /^v1$/ }) })
     await v1Row.getByRole('button', { name: '回滚' }).click()
     await expect(page.getByRole('button', { name: '确认回滚' })).toBeVisible()
     await page.getByPlaceholder('说明为什么回滚').fill('e2e rollback to v1')
