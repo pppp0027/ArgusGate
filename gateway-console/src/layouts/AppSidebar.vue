@@ -9,7 +9,9 @@ const layout = useLayoutStore()
 <template>
   <aside :class="{ collapsed: layout.collapsed }">
     <RouterLink class="brand" to="/" aria-label="ArgusGate 总览">
-      <el-icon><SetUp /></el-icon>
+      <span class="brand-mark" aria-hidden="true">
+        <el-icon><SetUp /></el-icon>
+      </span>
       <span v-if="!layout.collapsed">ArgusGate</span>
     </RouterLink>
     <nav aria-label="控制台">
@@ -24,7 +26,7 @@ const layout = useLayoutStore()
         <span v-if="!layout.collapsed">{{ page.meta.title }}</span>
       </RouterLink>
     </nav>
-    <div class="mode" :title="$route.name === 'center' ? '配置管理会话' : '只读模式'">
+    <div class="mode" :title="$route.name === 'center' ? '配置管理会话' : '只读观测'">
       <el-icon><component :is="$route.name === 'center' ? Unlock : Lock" /></el-icon>
       <span v-if="!layout.collapsed">{{ $route.name === 'center' ? '配置管理' : '只读模式' }}</span>
     </div>

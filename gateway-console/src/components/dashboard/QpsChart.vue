@@ -16,8 +16,14 @@ let observer: globalThis.ResizeObserver | undefined
 function draw() {
   chart?.setOption({
     animation: false,
-    grid: { top: 16, right: 24, bottom: 30, left: 48 },
-    tooltip: { trigger: 'axis', valueFormatter: formatNumber },
+    grid: { top: 14, right: 16, bottom: 26, left: 44 },
+    tooltip: {
+      trigger: 'axis',
+      backgroundColor: '#18181b',
+      borderColor: '#18181b',
+      textStyle: { color: '#ffffff', fontSize: 12 },
+      valueFormatter: formatNumber,
+    },
     xAxis: {
       type: 'category',
       data: props.points.map(({ timestamp }) =>
@@ -25,23 +31,38 @@ function draw() {
       ),
       boundaryGap: false,
       axisTick: { show: false },
-      axisLine: { lineStyle: { color: '#dce5eb' } },
-      axisLabel: { color: '#576c7e', hideOverlap: true },
+      axisLine: { lineStyle: { color: '#e5e7eb' } },
+      axisLabel: { color: '#6b7280', fontSize: 11, hideOverlap: true },
     },
     yAxis: {
       type: 'value',
       min: 0,
       splitNumber: 4,
-      splitLine: { lineStyle: { type: 'dashed', color: '#dce5eb' } },
+      axisLabel: { color: '#6b7280', fontSize: 11 },
+      splitLine: { lineStyle: { type: 'dashed', color: '#eceff3' } },
     },
     series: [
       {
         type: 'line',
         name: 'QPS',
-        color: '#087f75',
-        lineStyle: { width: 2.5 },
-        areaStyle: { color: '#def5ef' },
+        color: '#18181b',
+        smooth: 0.15,
+        lineStyle: { width: 2 },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: 'rgba(24, 24, 27, 0.10)' },
+              { offset: 1, color: 'rgba(24, 24, 27, 0.00)' },
+            ],
+          },
+        },
         showSymbol: props.points.length < 12,
+        symbolSize: 5,
         data: props.points.map(({ qps }) => qps),
       },
     ],
@@ -67,7 +88,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .chart {
-  height: 218px;
-  margin: 8px -6px 0;
+  height: 212px;
+  margin: 8px -4px 0;
 }
 </style>

@@ -20,10 +20,10 @@ const probes = { NONE: '—', WAITING: '等待探测', ELIGIBLE: '等待请求�
     <div v-if="directory.degraded" class="notice" role="alert">
       服务发现降级，当前显示缓存目录。最近同步 {{ formatTime(directory.lastSuccessfulSync) }}
     </div>
-    <section v-if="!directory.discoveryEnabled" class="panel">
+    <section v-if="!directory.discoveryEnabled" class="panel empty-panel">
       未启用服务发现，静态上游没有实例目录。
     </section>
-    <section v-else-if="!directory.services.length" class="panel">
+    <section v-else-if="!directory.services.length" class="panel empty-panel">
       当前配置没有引用发现服务的路由。
     </section>
     <section v-for="service in directory.services" :key="service.serviceName" class="panel">
@@ -33,7 +33,7 @@ const probes = { NONE: '—', WAITING: '等待探测', ELIGIBLE: '等待请求�
         </h2>
         <span class="muted">最近同步 {{ formatTime(service.lastSuccessfulSync) }}</span>
       </div>
-      <p v-if="!service.instances.length" class="muted">
+      <p v-if="!service.instances.length" class="muted empty-inline">
         {{ service.lastSuccessfulSync ? '目录中暂无实例' : '等待首次同步' }}
       </p>
       <div v-else class="scroll">
@@ -79,7 +79,7 @@ const probes = { NONE: '—', WAITING: '等待探测', ELIGIBLE: '等待请求�
         </table>
       </div>
     </section>
-    <div v-if="directory.total > directory.size" class="row">
+    <div v-if="directory.total > directory.size" class="row pagination">
       <button
         type="button"
         :disabled="directory.page === 1"
@@ -87,7 +87,9 @@ const probes = { NONE: '—', WAITING: '等待探测', ELIGIBLE: '等待请求�
       >
         上一页
       </button>
-      第 {{ directory.page }} / {{ Math.ceil(directory.total / directory.size) }} 页
+      <span class="muted"
+        >第 {{ directory.page }} / {{ Math.ceil(directory.total / directory.size) }} 页</span
+      >
       <button
         type="button"
         :disabled="directory.page * directory.size >= directory.total"
@@ -97,31 +99,55 @@ const probes = { NONE: '—', WAITING: '等待探测', ELIGIBLE: '等待请求�
       </button>
     </div>
   </template>
-  <p v-else role="status">正在读取实例目录…</p>
+  <p v-else class="muted" role="status">正在读取实例目录…</p>
 </template>
 
 <style scoped>
+.empty-panel {
+  color: var(--muted);
+  text-align: center;
+  padding: 36px 20px;
+}
+.empty-inline {
+  margin: 14px 0 0;
+}
 .scroll {
   overflow-x: auto;
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
 }
 table {
   width: 100%;
   white-space: nowrap;
   border-collapse: collapse;
-  margin-top: 16px;
+  font-size: 13px;
 }
 th,
 td {
   text-align: left;
-  padding: 12px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--line);
 }
+tbody tr:last-child td {
+  border-bottom: 0;
+}
 th {
-  background: var(--canvas);
-  font-size: 13px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
+}
+tbody tr:hover {
+  background: var(--surface-subtle);
+}
+td code {
+  font-size: 12.5px;
 }
 td small {
   display: block;
+}
+.pagination {
+  justify-content: flex-end;
 }
 </style>

@@ -286,19 +286,19 @@ onBeforeUnmount(cancel)
             <span>最大输出 Token</span>
             <ElInputNumber v-model="maxTokens" :min="1" :max="32768" placeholder="默认" />
           </label>
-          <label class="switch-field">
+          <div class="switch-field">
             <span>流式 (SSE)</span>
             <ElSwitch v-model="stream" />
-          </label>
+          </div>
         </div>
 
         <div class="messages">
           <div class="row">
-            <span>消息列表</span>
+            <span class="field-label">消息列表</span>
             <ElButton link type="primary" @click="addMessage">添加消息</ElButton>
           </div>
           <div v-for="(msg, index) in messages" :key="index" class="message-row">
-            <ElSelect v-model="msg.role" style="width: 120px" aria-label="消息角色">
+            <ElSelect v-model="msg.role" class="role-select" aria-label="消息角色">
               <ElOption value="system" label="system" />
               <ElOption value="user" label="user" />
               <ElOption value="assistant" label="assistant" />
@@ -327,12 +327,12 @@ onBeforeUnmount(cancel)
 
     <section class="panel result">
       <div class="summary">
-        <ElTag v-if="httpStatus !== null" :type="httpStatus < 300 ? 'success' : 'danger'">
+        <ElTag v-if="httpStatus !== null" :type="httpStatus < 300 ? 'success' : 'danger'" size="small">
           {{ httpStatus }} {{ statusText }}
         </ElTag>
-        <ElTag v-if="streamState === 'streaming'" type="info">流式输出中…</ElTag>
-        <ElTag v-else-if="streamState === 'cancelled'" type="warning">已取消</ElTag>
-        <ElTag v-else-if="streamState === 'done'" type="success">已完成</ElTag>
+        <ElTag v-if="streamState === 'streaming'" type="info" size="small">流式输出中…</ElTag>
+        <ElTag v-else-if="streamState === 'cancelled'" type="warning" size="small">已取消</ElTag>
+        <ElTag v-else-if="streamState === 'done'" type="success" size="small">已完成</ElTag>
         <span v-if="ttftMs !== null" class="meta"
           >首事件延迟 <b>{{ ttftMs }} ms</b></span
         >
@@ -387,7 +387,7 @@ onBeforeUnmount(cancel)
           <span>累计成本</span><b>{{ formatMicrounits(quota.costMicrounits) }}</b>
         </div>
       </div>
-      <p v-else class="muted">输入测试 API Key 并发送请求或点击「刷新配额」查看。</p>
+      <p v-else class="muted empty-quota">输入测试 API Key 并发送请求或点击「刷新配额」查看。</p>
     </section>
   </div>
 </template>
@@ -403,49 +403,62 @@ onBeforeUnmount(cancel)
 }
 .top-controls {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  gap: 12px 16px;
   align-items: end;
 }
 .field {
   display: grid;
   gap: 6px;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+.field :deep(.el-input-number) {
+  width: 100%;
+}
+.field-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .switch-field {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
-  color: var(--muted);
-  height: 32px;
+  height: var(--control-h);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
 }
 .messages {
   display: grid;
   gap: 8px;
-  font-size: 13px;
-  color: var(--muted);
 }
 .message-row {
   display: grid;
-  grid-template-columns: 120px 1fr auto;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: start;
 }
+.role-select {
+  width: 112px;
+}
 .actions {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .summary {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 18px;
+  gap: 8px 16px;
   align-items: center;
+  min-height: 24px;
 }
 .meta {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 .meta b,
@@ -454,28 +467,30 @@ onBeforeUnmount(cancel)
 }
 .output {
   margin: 12px 0 0;
-  padding: 12px;
-  min-height: 120px;
+  padding: 12px 14px;
+  min-height: 112px;
   max-height: 360px;
   overflow: auto;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line);
-  background: var(--canvas);
+  background: var(--surface-subtle);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.65;
+  color: var(--ink);
 }
 .usage {
   margin-top: 12px;
   display: flex;
   gap: 20px;
   flex-wrap: wrap;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 .usage b {
   color: var(--ink);
+  font-weight: 600;
 }
 .quota-grid {
   margin-top: 12px;
@@ -485,8 +500,8 @@ onBeforeUnmount(cancel)
 }
 .quota-grid > div {
   padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
   border: 1px solid var(--line);
   display: grid;
   gap: 4px;
@@ -497,13 +512,28 @@ onBeforeUnmount(cancel)
 }
 .quota-grid b {
   font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
 }
 .ok {
-  color: #118879;
+  color: var(--ok);
+}
+.empty-quota {
+  margin: 12px 0 0;
 }
 .error-text {
   margin: 10px 0 0;
-  color: #cc4759;
+  color: var(--danger);
   font-size: 13px;
+}
+@media (max-width: 900px) {
+  .top-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .top-controls {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

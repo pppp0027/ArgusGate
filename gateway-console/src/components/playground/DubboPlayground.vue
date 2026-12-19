@@ -117,6 +117,10 @@ onBeforeUnmount(stop)
 </template>
 
 <style scoped>
+.dubbo-playground {
+  display: grid;
+  gap: 16px;
+}
 .form-grid {
   display: grid;
   gap: 14px;
@@ -124,18 +128,23 @@ onBeforeUnmount(stop)
 .field {
   display: grid;
   gap: 6px;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .request-line {
   display: grid;
-  grid-template-columns: 1fr auto auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
 }
 .hint {
   margin: 0;
-  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
   color: var(--muted);
 }
 .hint b,
@@ -143,12 +152,12 @@ onBeforeUnmount(stop)
   color: var(--ink);
 }
 .mono :deep(textarea) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
 }
 .error-text {
   margin: 0;
-  color: #cc4759;
+  color: var(--danger);
   font-size: 13px;
 }
 </style>

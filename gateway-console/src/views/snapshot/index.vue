@@ -35,15 +35,18 @@ usePolling(store)
       </dl>
       <div class="metadata muted">
         <span>加载时间 {{ formatTime(snapshot.loadedAt) }}</span>
-        <span>来源修订摘要 {{ snapshot.sourceRevision }}</span>
+        <span>来源修订摘要 <code>{{ snapshot.sourceRevision }}</code></span>
       </div>
     </section>
     <section class="panel">
-      <h2>脱敏快照 JSON</h2>
+      <div class="row">
+        <h2>脱敏快照 JSON</h2>
+        <span class="muted">敏感哈希已脱敏</span>
+      </div>
       <pre tabindex="0">{{ JSON.stringify(snapshot, null, 2) }}</pre>
     </section>
   </template>
-  <p v-else role="status">正在读取配置快照…</p>
+  <p v-else class="muted" role="status">正在读取配置快照…</p>
 </template>
 
 <style scoped>
@@ -52,20 +55,24 @@ usePolling(store)
 }
 .metadata {
   display: flex;
-  gap: 28px;
+  flex-wrap: wrap;
+  gap: 8px 24px;
   border-top: 1px solid var(--line);
-  padding-top: 14px;
+  padding-top: 12px;
   margin-top: 16px;
 }
+.metadata code {
+  color: var(--ink-secondary);
+}
 pre {
-  background: #f4f8fa;
-  border-left: 3px solid var(--teal);
-  padding: 16px 20px;
-  max-height: 60vh;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  max-height: 62vh;
   overflow: auto;
-  font:
-    14px/1.7 'IBM Plex Mono',
-    monospace;
-  margin-bottom: 0;
+  font: 12.5px/1.65 var(--font-mono);
+  color: var(--ink-secondary);
+  margin: 12px 0 0;
 }
 </style>

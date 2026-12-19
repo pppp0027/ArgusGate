@@ -31,10 +31,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <p v-if="centerStore.checking" role="status">正在确认登录会话…</p>
+  <p v-if="centerStore.checking" class="muted" role="status">正在确认登录会话…</p>
   <CenterLogin v-else-if="!centerStore.authenticated" />
   <div v-else class="playground">
-    <ErrorState v-if="snapshotStore.error" :message="snapshotStore.error" @retry="snapshotStore.load()" />
+    <ErrorState
+      v-if="snapshotStore.error"
+      :message="snapshotStore.error"
+      @retry="snapshotStore.load()"
+    />
 
     <section class="panel key-bar">
       <label class="key-field">
@@ -47,7 +51,7 @@ onBeforeUnmount(() => {
           placeholder="仅存浏览器内存，请求经网关业务面真实链路发送"
         />
       </label>
-      <span class="muted">不落盘 · 不进日志 · 离开页面即清空</span>
+      <span class="muted key-note">不落盘 · 不进日志 · 离开页面即清空</span>
     </section>
 
     <ElTabs v-model="activeTab" class="tabs">
@@ -73,7 +77,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 20px;
+  gap: 10px 18px;
+  padding: 14px 18px;
 }
 .key-field {
   flex: 1;
@@ -82,9 +87,16 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   font-size: 13px;
-  color: var(--muted);
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .key-field span {
   white-space: nowrap;
+}
+.key-note {
+  white-space: nowrap;
+}
+.tabs :deep(.el-tabs__header) {
+  margin-bottom: 16px;
 }
 </style>

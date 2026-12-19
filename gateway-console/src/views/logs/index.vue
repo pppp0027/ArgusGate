@@ -50,7 +50,7 @@ function statusTagType(value: string) {
 
 function formatTime(value: string) {
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString('zh-CN', { hour12: false })
 }
 
 async function fetchLogs() {
@@ -133,13 +133,32 @@ onMounted(() => {
 
 <template>
   <div class="logs-view">
-    <section class="panel">
+    <section class="panel filter-panel">
       <div class="filters">
-        <ElInput v-model="traceId" placeholder="traceId 精确匹配" clearable @keyup.enter="search" />
-        <ElInput v-model="routeId" placeholder="routeId 精确匹配" clearable @keyup.enter="search" />
-        <ElInput v-model="status" placeholder="状态码（如 200 / 429）" clearable @keyup.enter="search" />
+        <ElInput
+          v-model="traceId"
+          class="filter-input"
+          placeholder="traceId 精确匹配"
+          clearable
+          @keyup.enter="search"
+        />
+        <ElInput
+          v-model="routeId"
+          class="filter-input"
+          placeholder="routeId 精确匹配"
+          clearable
+          @keyup.enter="search"
+        />
+        <ElInput
+          v-model="status"
+          class="filter-status"
+          placeholder="状态码（如 200 / 429）"
+          clearable
+          @keyup.enter="search"
+        />
         <ElDatePicker
           v-model="timeRange"
+          class="filter-date"
           type="datetimerange"
           range-separator="至"
           start-placeholder="开始时间"
@@ -160,42 +179,46 @@ onMounted(() => {
     <ErrorState v-if="error" :message="error" @retry="fetchLogs" />
 
     <section v-else class="panel">
-      <ElTable
-        v-loading="loading"
-        :data="result?.items ?? []"
-        row-key="traceId"
-        empty-text="暂无匹配日志"
-        class="logs-table"
-      >
-        <ElTableColumn label="时间" width="180">
-          <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>
-        </ElTableColumn>
-        <ElTableColumn label="traceId" min-width="200">
-          <template #default="{ row }">
-            <ElButton link type="primary" @click="selected = row as AccessLogEntry">
-              <code>{{ row.traceId }}</code>
-            </ElButton>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="method" label="方法" width="76" />
-        <ElTableColumn prop="path" label="路径" min-width="180" show-overflow-tooltip />
-        <ElTableColumn prop="routeId" label="路由" width="130" />
-        <ElTableColumn label="状态" width="84">
-          <template #default="{ row }">
-            <ElTag :type="statusTagType(row.status)" size="small">{{ row.status }}</ElTag>
-          </template>
-        </ElTableColumn>
-        <ElTableColumn label="耗时" width="90">
-          <template #default="{ row }">{{ row.durationMs }} ms</template>
-        </ElTableColumn>
-        <ElTableColumn prop="rateLimitOutcome" label="限流" width="100" />
-        <ElTableColumn prop="outcome" label="结果" width="110" />
-        <ElTableColumn label="操作" width="76" fixed="right">
-          <template #default="{ row }">
-            <ElButton link type="primary" @click="selected = row as AccessLogEntry">详情</ElButton>
-          </template>
-        </ElTableColumn>
-      </ElTable>
+      <div class="table-wrap">
+        <ElTable
+          v-loading="loading"
+          :data="result?.items ?? []"
+          row-key="traceId"
+          empty-text="暂无匹配日志"
+          class="logs-table"
+        >
+          <ElTableColumn label="时间" width="180">
+            <template #default="{ row }">{{ formatTime(row.timestamp) }}</template>
+          </ElTableColumn>
+          <ElTableColumn label="traceId" min-width="200">
+            <template #default="{ row }">
+              <ElButton link type="primary" @click="selected = row as AccessLogEntry">
+                <code>{{ row.traceId }}</code>
+              </ElButton>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="method" label="方法" width="76" />
+          <ElTableColumn prop="path" label="路径" min-width="180" show-overflow-tooltip />
+          <ElTableColumn prop="routeId" label="路由" width="130" />
+          <ElTableColumn label="状态" width="84">
+            <template #default="{ row }">
+              <ElTag :type="statusTagType(row.status)" size="small">{{ row.status }}</ElTag>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn label="耗时" width="90">
+            <template #default="{ row }">{{ row.durationMs }} ms</template>
+          </ElTableColumn>
+          <ElTableColumn prop="rateLimitOutcome" label="限流" width="100" />
+          <ElTableColumn prop="outcome" label="结果" width="110" />
+          <ElTableColumn label="操作" width="76" fixed="right">
+            <template #default="{ row }">
+              <ElButton link type="primary" @click="selected = row as AccessLogEntry"
+                >详情</ElButton
+              >
+            </template>
+          </ElTableColumn>
+        </ElTable>
+      </div>
 
       <div v-if="result && result.total > 0" class="pager">
         <ElPagination
@@ -285,28 +308,51 @@ onMounted(() => {
   display: grid;
   gap: 16px;
 }
+.filter-panel {
+  padding: 16px 18px;
+}
 .filters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: center;
 }
+.filter-input {
+  flex: 1 1 170px;
+  min-width: 160px;
+}
+.filter-status {
+  flex: 0 1 190px;
+  min-width: 185px;
+}
+.filter-date {
+  flex: 1.4 1 320px;
+  max-width: 380px;
+}
 .filter-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+  margin-left: auto;
 }
 .meta-bar {
   margin: 12px 0 0;
-  font-size: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
   color: var(--muted);
 }
 .meta-bar b {
   color: var(--ink);
+  font-weight: 600;
+}
+.table-wrap {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
 }
 .logs-table {
-  --el-table-header-bg-color: var(--canvas);
-  --el-table-text-color: var(--ink);
-  --el-table-header-text-color: var(--muted);
+  width: 100%;
 }
 .pager {
   margin-top: 14px;

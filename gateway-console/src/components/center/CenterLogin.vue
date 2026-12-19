@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Lock, Unlock } from '@element-plus/icons-vue'
+import { Lock } from '@element-plus/icons-vue'
 
 import { useCenterStore } from '@/stores/center'
 
@@ -29,9 +29,6 @@ async function submit() {
 <template>
   <section class="login-shell">
     <div class="login-intro">
-      <span class="eyebrow"
-        ><el-icon><Unlock /></el-icon>配置中心</span
-      >
       <h2>管理网关配置的版本、发布与回滚</h2>
       <p>
         使用配置中心管理令牌登录。会话固定 15 分钟有效，只通过 HttpOnly Cookie
@@ -39,18 +36,20 @@ async function submit() {
       </p>
       <dl>
         <div>
-          <dt>审计</dt>
+          <dt>全链路审计</dt>
           <dd>每次登录、保存草稿、发布与回滚都会留下记录，鉴权拒绝也会审计。</dd>
         </div>
         <div>
-          <dt>保护</dt>
+          <dt>修订号并发保护</dt>
           <dd>发布与回滚携带期望修订号，冲突时中心会拒绝覆盖。</dd>
         </div>
       </dl>
     </div>
     <form class="login-card panel" @submit.prevent="submit">
       <div class="login-heading">
-        <el-icon><Lock /></el-icon>
+        <span class="login-icon" aria-hidden="true">
+          <el-icon><Lock /></el-icon>
+        </span>
         <div>
           <h2>登录配置中心</h2>
           <p class="muted">输入部署时配置的管理令牌</p>
@@ -87,82 +86,79 @@ async function submit() {
 <style scoped>
 .login-shell {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+  grid-template-columns: minmax(0, 1.1fr) minmax(340px, 0.9fr);
   gap: 32px;
   align-items: center;
-  min-height: 430px;
+  min-height: 400px;
+  padding: 12px 0;
 }
 .login-intro {
   display: grid;
   gap: 14px;
   align-content: center;
-  max-width: 620px;
-}
-.eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  width: fit-content;
-  color: var(--teal);
-  font-weight: 700;
-  font-size: 13px;
+  max-width: 580px;
 }
 .login-intro h2 {
-  font-size: 30px;
-  line-height: 1.25;
-  letter-spacing: -0.02em;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.025em;
 }
 .login-intro p {
   margin: 0;
   color: var(--muted);
-  max-width: 60ch;
+  font-size: 14px;
+  line-height: 1.65;
 }
 .login-intro dl {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  margin: 10px 0 0;
+  margin: 6px 0 0;
 }
 .login-intro dl div {
-  padding: 12px 14px;
-  border-left: 3px solid var(--accent);
-  background: white;
-  border-radius: 0 7px 7px 0;
-  border-top: 1px solid var(--line);
-  border-right: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
 }
 .login-intro dt {
   margin-bottom: 4px;
   color: var(--ink);
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
 }
 .login-intro dd {
   margin: 0;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 400;
   color: var(--muted);
   line-height: 1.55;
+  letter-spacing: 0;
 }
 .login-card {
   display: grid;
   gap: 16px;
-  padding: 26px;
-  box-shadow: 0 14px 40px #11273912;
+  padding: 24px;
+  border-radius: var(--radius-lg);
 }
 .login-heading {
   display: flex;
   gap: 12px;
   align-items: center;
 }
-.login-heading > .el-icon {
+.login-icon {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 9px;
-  background: #e3f5f2;
-  color: var(--teal);
-  font-size: 20px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 17px;
+  flex-shrink: 0;
 }
 .login-heading p {
   margin: 2px 0 0;
@@ -170,33 +166,33 @@ async function submit() {
 .field {
   display: grid;
   gap: 6px;
-  font-weight: 600;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .field input {
   font: inherit;
+  font-size: 13.5px;
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
   color: var(--ink);
-  background: white;
+  background: var(--surface);
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 .field input:focus {
-  outline: 3px solid #149eae40;
-  border-color: var(--teal);
-}
-.primary {
-  border-color: var(--teal);
-  background: var(--teal);
-  color: white;
-  font-weight: 600;
-}
-.primary:hover:not(:disabled) {
-  background: #065f56;
-  color: white;
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 .login-submit {
-  padding: 10px 16px;
+  height: 36px;
+  width: 100%;
+  font-size: 13.5px;
 }
 .footnote {
   margin: 0;
@@ -206,9 +202,6 @@ async function submit() {
   .login-shell {
     grid-template-columns: 1fr;
     min-height: 0;
-  }
-  .login-intro h2 {
-    font-size: 24px;
   }
 }
 @media (max-width: 560px) {

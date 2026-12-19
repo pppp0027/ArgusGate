@@ -126,8 +126,8 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 430px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  background: white;
+  background: var(--surface);
 }
 </style>

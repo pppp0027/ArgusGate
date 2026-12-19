@@ -57,13 +57,13 @@ const ratioSegments = computed(() => {
   const s = burstSummary.value
   if (s.total === 0) return []
   return [
-    { label: '2xx', count: s.succeeded, pct: (s.succeeded / s.total) * 100, color: '#118879' },
-    { label: '429', count: s.rateLimited, pct: (s.rateLimited / s.total) * 100, color: '#ce7b16' },
+    { label: '2xx', count: s.succeeded, pct: (s.succeeded / s.total) * 100, color: '#16a34a' },
+    { label: '429', count: s.rateLimited, pct: (s.rateLimited / s.total) * 100, color: '#d97706' },
     {
       label: '其他错误',
       count: s.clientErrors + s.serverErrors + s.networkErrors,
       pct: ((s.clientErrors + s.serverErrors + s.networkErrors) / s.total) * 100,
-      color: '#cc4759',
+      color: '#dc2626',
     },
   ].filter((item) => item.count > 0)
 })
@@ -186,7 +186,7 @@ onBeforeUnmount(stopActive)
         </label>
 
         <div class="request-line">
-          <ElSelect v-model="method" style="width: 120px" aria-label="HTTP 方法">
+          <ElSelect v-model="method" class="method-select" aria-label="HTTP 方法">
             <ElOption v-for="m in ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']" :key="m" :value="m" />
           </ElSelect>
           <ElInput v-model="path" placeholder="/api/demo/echo" aria-label="请求路径" />
@@ -200,7 +200,7 @@ onBeforeUnmount(stopActive)
 
         <div class="headers-editor">
           <div class="row">
-            <span>请求头</span>
+            <span class="field-label">请求头</span>
             <ElButton link type="primary" @click="addHeader">添加 Header</ElButton>
           </div>
           <div v-for="(row, index) in headers" :key="index" class="header-row">
@@ -228,30 +228,37 @@ onBeforeUnmount(stopActive)
     <section class="panel burst">
       <div class="row">
         <h2>连发限流演示</h2>
-        <span class="muted">有界上限：≤ {{ MAX_BURST_COUNT }} 次 · 并发 ≤ {{ MAX_BURST_CONCURRENCY }}</span>
+        <span class="muted">上限 ≤ {{ MAX_BURST_COUNT }} 次 · 并发 ≤ {{ MAX_BURST_CONCURRENCY }}</span>
       </div>
       <div class="burst-controls">
-        <label>
+        <label class="burst-field">
           <span>总次数</span>
           <ElInputNumber v-model="burstCount" :min="1" :max="MAX_BURST_COUNT" />
         </label>
-        <label>
+        <label class="burst-field">
           <span>并发</span>
           <ElInputNumber v-model="burstConcurrency" :min="1" :max="MAX_BURST_CONCURRENCY" />
         </label>
-        <label>
+        <label class="burst-field">
           <span>间隔 (ms)</span>
-          <ElInputNumber v-model="burstIntervalMs" :min="0" :max="MAX_BURST_INTERVAL_MS" :step="50" />
+          <ElInputNumber
+            v-model="burstIntervalMs"
+            :min="0"
+            :max="MAX_BURST_INTERVAL_MS"
+            :step="50"
+          />
         </label>
-        <ElButton
-          type="warning"
-          :loading="burstRunning"
-          :disabled="sending"
-          @click="startBurst"
-        >
-          开始连发
-        </ElButton>
-        <ElButton v-if="burstRunning" @click="stopActive">停止</ElButton>
+        <div class="burst-actions">
+          <ElButton
+            type="primary"
+            :loading="burstRunning"
+            :disabled="sending"
+            @click="startBurst"
+          >
+            开始连发
+          </ElButton>
+          <ElButton v-if="burstRunning" @click="stopActive">停止</ElButton>
+        </div>
       </div>
 
       <ElProgress
@@ -292,7 +299,7 @@ onBeforeUnmount(stopActive)
           ></div>
         </div>
         <div class="status-tags">
-          <ElTag v-for="(count, code) in burstSummary.statusCounts" :key="code" size="small">
+          <ElTag v-for="(count, code) in burstSummary.statusCounts" :key="code" size="small" type="info">
             {{ code }}: {{ count }}
           </ElTag>
         </div>
@@ -302,6 +309,10 @@ onBeforeUnmount(stopActive)
 </template>
 
 <style scoped>
+.http-playground {
+  display: grid;
+  gap: 16px;
+}
 .form-grid {
   display: grid;
   gap: 14px;
@@ -309,51 +320,61 @@ onBeforeUnmount(stopActive)
 .field {
   display: grid;
   gap: 6px;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+.field-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 .request-line {
   display: grid;
-  grid-template-columns: 120px 1fr auto auto;
+  grid-template-columns: 112px minmax(0, 1fr) auto auto;
   gap: 8px;
   align-items: center;
+}
+.method-select {
+  width: 112px;
 }
 .headers-editor {
   display: grid;
   gap: 8px;
-  font-size: 13px;
-  color: var(--muted);
 }
 .header-row {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
 }
 .error-text {
   margin: 0;
-  color: #cc4759;
+  color: var(--danger);
   font-size: 13px;
 }
 .mono :deep(textarea) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 12px;
-}
-.burst {
-  margin-top: 16px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
 }
 .burst-controls {
-  margin-top: 12px;
+  margin-top: 14px;
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 20px;
+  gap: 12px 16px;
   align-items: flex-end;
 }
-.burst-controls label {
+.burst-field {
   display: grid;
   gap: 6px;
-  font-size: 13px;
-  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+.burst-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .progress {
   margin-top: 14px;
@@ -365,13 +386,13 @@ onBeforeUnmount(stopActive)
 }
 .stat-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 10px;
 }
 .stat-cards > div {
   padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
   border: 1px solid var(--line);
   display: grid;
   gap: 4px;
@@ -382,24 +403,25 @@ onBeforeUnmount(stopActive)
 }
 .stat-cards b {
   font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
 }
 .ok {
-  color: #118879;
+  color: var(--ok);
 }
 .warn {
-  color: #ce7b16;
+  color: var(--warn);
 }
 .ratio-bar {
-  height: 12px;
-  border-radius: 6px;
+  height: 10px;
+  border-radius: 999px;
   overflow: hidden;
   display: flex;
-  background: var(--canvas);
-  border: 1px solid var(--line);
+  background: var(--surface-active);
 }
 .status-tags {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 </style>
