@@ -20,8 +20,6 @@ __pycache__/
 /gateway-console/coverage/
 
 # 开发过程、演练与压测记录（仅保留本地，不进入公开仓库）
-/AGENTS.md
-/CLAUDE.md
 /docs/evidence/
 /docs/benchmark.md
 /docs/fault-drills.md
