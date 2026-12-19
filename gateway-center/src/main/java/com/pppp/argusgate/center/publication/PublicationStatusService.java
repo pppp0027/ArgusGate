@@ -38,7 +38,8 @@ public class PublicationStatusService {
         }
         return new PublicationView(versionView(state.desiredVersionId()),
                 versionView(state.confirmedVersionId()), state.stateRevision(),
-                PublicationService.taskView(task), PublicationService.taskView(blocking),
+                PublicationService.taskView(task), PublicationService.taskView(active),
+                PublicationService.taskView(blocking),
                 blockingReason, state.updatedBy(), state.updatedAt());
     }
 

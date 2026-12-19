@@ -432,3 +432,22 @@ counter 历史在进程重启后清零；gauge 在路由/服务删除后被清�
 所有流只在终态记一次访问日志。追加 `llmModel`、`llmDeployment`、`llmStream`、`promptTokens`、`completionTokens`、`totalTokens`、`costMicrounits`、`quotaResult`、`failover`、`streamResult`。`streamResult` 取 `none`、`completed`、`aborted`、`cancelled`、`idle_timeout`、`max_duration`。没有 `[DONE]` 的上游结束记为 `aborted`，网关 HTTP 指标使用 `STREAM_ABORTED`。不要单靠 200 判断流成功。流取消时 `streamResult` 保持 `cancelled`，访问日志 `outcome` 与请求指标区分 `shutdown_cancelled` 和 `client_disconnected`；已提交部分事件被取消时只直接关闭连接，配额只按唯一流终态结算一次。
 
 `upstreamService` 为最终 provider ID，`providerStatus` 只记录状态类别。未知用量和成本显示 `-`。`usage_unknown=true` 也可能表示主部署是否计费未知而备用已成功，需结合 `failover` 和实际用量排查。`usageMismatch` 表示总数不一致，`costOverflow` 表示整数计量饱和。日志不含提示词、工具参数、输出、凭据或预扣 ID。既有可信身份只出现在访问日志，不作为指标标签。
+
+## 配置中心控制台
+
+配置中心使用同源 `/api/v1`。只读网关页面仍使用 `/actuator`。控制台采用单实例服务端会话，固定有效期 15 分钟，重启后重新登录。Servlet 仅通过路径为 `/api/v1` 的 HttpOnly、SameSite=Strict Cookie 传递随机会话 ID。HTTPS 部署应设置 `SERVER_SERVLET_SESSION_COOKIE_SECURE=true`。控制台请求均带 `X-ArgusGate-Console: 1`，跨域站点不得获准携带此头访问。管理令牌只在登录时作为 Bearer 凭据发送，页面随即清空输入，浏览器存储和服务端会话均不保存令牌。管理响应禁止缓存。
+
+| 方法与路径（相对 /api/v1） | 契约 |
+| --- | --- |
+| POST /console/session | 管理令牌登录，轮换会话，返回 `actor`、`expiresAt` 和 `remainingSeconds`。按直连 IP 在一分钟内累计失败 5 次后限速至窗口结束。 |
+| GET /console/session | 查询当前会话，返回同上，过期或未登录返回 401。 |
+| DELETE /console/session | 注销并使服务端会话失效，成功返回 204。登录、退出和登录拒绝均记录审计。 |
+| GET /config-versions | 从第 0 页开始，列表含 changeReason 和 createdBy。按 /publication 的 desiredVersion、confirmedVersion 标记版本。 |
+| GET /config-versions/{id}/preview?compareTo={uuid} | 返回去除 key-hash 的 configuration 和相对指定版本哈希发生变化的同名 Key ID 数组 changedKeyIds。完整 /content 仅允许 Bearer 访问。 |
+| POST /config-versions/validate | configuration 必填，changeReason 可选，只校验，可带 compareTo，成功返回与 preview 同结构的规范化脱敏结果。 |
+| GET /publication | task 为期望任务，activeTask 为实际执行任务，blockingTask、blockingReason 标明前置阻塞。 |
+| GET /audit-events?action=...&versionId=... | 可选动作与版本 UUID 同时过滤，版本匹配事件版本或来源版本，total 使用相同条件。 |
+
+校验和创建草稿可带 `X-Base-Version`（不可变版本 UUID）。缺少 key-hash 时，中心仅按基准版本中相同 key-id 补全。新增或换密通过独立粘贴框提交新哈希，编辑器、Diff 和列表均隐藏哈希。创建草稿的幂等摘要包含基准 UUID。保存、发布、回滚复用既有 POST 接口和 Idempotency-Key，重试同一请求复用键。发布与回滚提交确认时看到的 expectedRevision，202 后轮询中心状态，网关实际应用情况以配置快照为准。首次接管已有 Nacos 配置按 [部署步骤](../deploy/README.md#3-启动配置中心并接管现有配置) 导入基线。
+
+错误体含 code、requestId、message 和可选 field。400 按 field 定位 JSON，401 重新登录，403 检查控制台请求头或完整内容权限，409 REVISION_CONFLICT 需刷新并重新核对，429 按 Retry-After 等待，503 检查 PostgreSQL 等依赖后重试。漂移 CONFLICT 需管理员恢复已确认内容后重新发布，前置任务未决时先核查任务与审计。

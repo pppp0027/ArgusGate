@@ -127,11 +127,13 @@ public class VersionService {
 
     public static VersionView versionView(ConfigVersion version) {
         return new VersionView(version.id(), version.versionNumber(), version.contentSha256(),
-                version.routeCount(), version.keyCount(), version.sourceVersionId(), version.createdAt());
+                version.routeCount(), version.keyCount(), version.sourceVersionId(), version.createdAt(),
+                version.changeReason(), version.createdBy());
     }
 
     public static VersionView versionView(ConfigVersionSummary version) {
         return new VersionView(version.id(), version.versionNumber(), version.contentSha256(),
-                version.routeCount(), version.keyCount(), version.sourceVersionId(), version.createdAt());
+                version.routeCount(), version.keyCount(), version.sourceVersionId(), version.createdAt(),
+                version.changeReason(), version.createdBy());
     }
 }

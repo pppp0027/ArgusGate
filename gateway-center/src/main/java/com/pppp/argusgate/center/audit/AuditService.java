@@ -48,11 +48,13 @@ public class AuditService {
         }
     }
 
-    public List<AuditEvent> page(int page, int size) {
-        return repository.page(RequestRules.offset(page, size), size);
+    public List<AuditEvent> page(int page, int size, String action, UUID versionId) {
+        long offset = RequestRules.offset(page, size);
+        return action == null && versionId == null ? repository.page(offset, size)
+                : repository.page(offset, size, action, versionId);
     }
 
-    public long count() {
-        return repository.count();
+    public long count(String action, UUID versionId) {
+        return repository.count(action, versionId);
     }
 }

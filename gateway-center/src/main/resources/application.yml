@@ -9,6 +9,15 @@ spring:
     enabled: true
 
 server:
+  servlet:
+    session:
+      tracking-modes: cookie
+      timeout: 15m
+      cookie:
+        name: ARGUSGATE_SESSION
+        path: /api/v1
+        http-only: true
+        same-site: strict
   port: ${ARGUSGATE_CENTER_PORT:8081}
 
 logging:
