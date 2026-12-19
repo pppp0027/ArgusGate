@@ -80,8 +80,10 @@ class ServiceSubscriptionCoordinatorTest {
         assertThat(client.fetches).isEqualTo(1);
         assertThat(directory.instances("demo")).extracting(UpstreamInstance::instanceId).containsExactly("A");
         assertThat(coordinator.lastSuccessfulSync()).isNotNull();
+        assertThat(coordinator.lastSuccessfulSync("demo")).isEqualTo(coordinator.lastSuccessfulSync());
         coordinator.reconcile(2, Set.of());
         runControl();
+        assertThat(coordinator.lastSuccessfulSync("demo")).isNull();
         assertThat(client.unsubscribes).isEqualTo(1);
         assertThat(directory.instances("demo")).isEmpty();
     }

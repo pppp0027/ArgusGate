@@ -149,6 +149,13 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
         return lastSuccessfulSync;
     }
 
+    public Instant lastSuccessfulSync(String service) {
+        synchronized (gate) {
+            Subscription subscription = subscriptions.get(service);
+            return subscription == null ? null : subscription.lastSuccessfulSync;
+        }
+    }
+
     /** Last observed discovery connection state; null until the status check runs. */
     public Boolean connected() {
         synchronized (gate) {
@@ -422,6 +429,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
         subscription.emptyConfirmations = 0;
         directory.replace(subscription.service, instances);
         lastSuccessfulSync = clock.instant();
+        subscription.lastSuccessfulSync = lastSuccessfulSync;
         boolean recovered = hadFailure || wasRecoveryPending;
         subscription.attempted = true;
         if (recovered) {
@@ -629,6 +637,7 @@ public final class ServiceSubscriptionCoordinator implements AutoCloseable, Disc
         private boolean active = true;
         private boolean subscribed;
         private boolean attempted;
+        private Instant lastSuccessfulSync;
         private long generation;
         private long sequence;
         private int failures;

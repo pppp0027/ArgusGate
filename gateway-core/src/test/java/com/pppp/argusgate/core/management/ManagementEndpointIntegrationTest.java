@@ -45,7 +45,7 @@ class ManagementEndpointIntegrationTest {
     private ObjectMapper objectMapper;
 
     @Test
-    void managementPlaneExposesOnlyHealthPrometheusAndConfigSnapshot() throws Exception {
+    void managementPlaneExposesReadOnlyEndpoints() throws Exception {
         HttpResponse<String> health = get(managementPort, "/actuator/health");
         assertThat(health.statusCode()).isEqualTo(200);
         assertThat(health.body()).contains("\"status\":\"UP\"", "\"argusgateLiveness\"",
@@ -81,6 +81,24 @@ class ManagementEndpointIntegrationTest {
             assertThat(get(managementPort, "/actuator/" + sensitive).statusCode())
                     .as("exposed sensitive endpoint %s", sensitive).isEqualTo(404);
         }
+    }
+
+    @Test
+    void consoleValidatesParametersAndStaysOnManagementPort() throws Exception {
+        String path = "/actuator/console/";
+        for (String window : new String[]{"5m", "15m", "1h"}) {
+            var response = get(managementPort, path + "metrics?window=" + window);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(objectMapper.readTree(response.body()).path("window").asText()).isEqualTo(window);
+        }
+        assertThat(get(managementPort, path + "metrics").body()).contains("\"window\":\"5m\"");
+        assertThat(get(managementPort, path + "metrics?window=2h").statusCode()).isEqualTo(400);
+        assertThat(get(managementPort, path + "instances?size=101").statusCode()).isEqualTo(400);
+        assertThat(get(managementPort, path + "instances?page=0").statusCode()).isEqualTo(400);
+        assertThat(get(managementPort, path + "instances").body())
+                .contains("\"discoveryEnabled\":false", "\"services\":[]");
+        assertThat(get(managementPort, path + "unknown").statusCode()).isEqualTo(404);
+        assertThat(get(nettyServer.port(), path + "metrics").statusCode()).isEqualTo(404);
     }
 
     @Test

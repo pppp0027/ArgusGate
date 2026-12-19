@@ -188,6 +188,16 @@ public final class ServiceDirectory {
         return entry == null ? List.of() : entry.instances;
     }
 
+    public record InstanceView(UpstreamInstance instance, InstanceHealthState.Snapshot health) { }
+
+    public record InstancePage(int total, List<InstanceView> instances) { }
+
+    /** Read membership and passive health together, without selecting or reserving a probe. */
+    public InstancePage snapshot(String service, long offset, int limit) {
+        Entry entry = services.get(service);
+        return entry == null ? new InstancePage(0, List.of()) : entry.snapshot(offset, limit, clock.instant());
+    }
+
     /** Non-probe selection kept for callers that do not run resilience orchestration. */
     public Optional<UpstreamInstance> select(String service) {
         Entry entry = services.get(service);
@@ -349,6 +359,17 @@ public final class ServiceDirectory {
                 InstanceHealthState state = health.get(InstanceKey.of(instance));
                 return state == null || state.ejectedUntil() == null;
             });
+        }
+
+        private synchronized InstancePage snapshot(long offset, int limit, Instant now) {
+            if (offset >= instances.size() || limit == 0) {
+                return new InstancePage(instances.size(), List.of());
+            }
+            int from = Math.toIntExact(offset);
+            int to = from + Math.min(limit, instances.size() - from);
+            return new InstancePage(instances.size(), instances.subList(from, to).stream()
+                    .map(instance -> new InstanceView(instance, health.get(InstanceKey.of(instance)).snapshot(now)))
+                    .toList());
         }
 
         private synchronized int count(boolean ejected) {
