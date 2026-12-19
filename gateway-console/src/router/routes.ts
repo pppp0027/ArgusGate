@@ -1,4 +1,12 @@
-import { DataAnalysis, Guide, Connection, Document, SetUp } from '@element-plus/icons-vue'
+import {
+  DataAnalysis,
+  Guide,
+  Connection,
+  Document,
+  Promotion,
+  Tickets,
+  SetUp,
+} from '@element-plus/icons-vue'
 import type { RouteRecordRaw } from 'vue-router'
 
 export const pages = [
@@ -25,6 +33,18 @@ export const pages = [
     name: 'snapshot',
     component: () => import('@/views/snapshot/index.vue'),
     meta: { title: '配置快照', icon: Document },
+  },
+  {
+    path: '/playground',
+    name: 'playground',
+    component: () => import('@/views/playground/index.vue'),
+    meta: { title: '试验台', icon: Promotion },
+  },
+  {
+    path: '/logs',
+    name: 'logs',
+    component: () => import('@/views/logs/index.vue'),
+    meta: { title: '访问日志', icon: Tickets },
   },
   {
     path: '/center',

@@ -11,6 +11,7 @@ target/
 /CLAUDE.local.md
 *.log
 logs/
+!/gateway-console/src/views/logs/
 __pycache__/
 *.py[cod]
 
