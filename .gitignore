@@ -20,6 +20,8 @@ __pycache__/
 /gateway-console/dist/
 /gateway-console/.vite/
 /gateway-console/coverage/
+/gateway-console/playwright-report/
+/gateway-console/test-results/
 
 # 开发过程、演练与压测记录（仅保留本地，不进入公开仓库）
 /docs/evidence/
@@ -30,3 +32,4 @@ __pycache__/
 /deploy/drill/
 /deploy/docker-compose.drill.yml
 /deploy/docker-compose.drill-limits.yml
+/deploy/e2e/.runtime/

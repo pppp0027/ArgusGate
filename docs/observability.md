@@ -23,6 +23,8 @@
 | `GET /actuator/configsnapshot` | 当前进程实际加载的配置快照 |
 | `GET /actuator/console/metrics?window=5m` | 当前进程的请求、治理与 LLM 窗口统计 |
 | `GET /actuator/console/instances?page=1&size=50` | 按服务分组的脱敏实例目录及被动健康状态 |
+| `GET /actuator/console/logs` | 内存环形缓冲内的脱敏访问日志检索（容量 `1000` 条、保留 `30m`、单页上限 `100`） |
+| `GET /actuator/console/llm-quota` | 按 `routeId`、`model`、`keyHash` 查询当日 LLM Token 用量、余量与成本累计 |
 
 `env`、`configprops`、`beans`、`loggers`、`heapdump`、`threaddump`、`mappings` 等端点未暴露，访问返回 `404`。业务 Netty 端口不注册 Actuator 路由；`/actuator/**` 在业务面按普通路由处理，默认配置下返回 `404 ROUTE_NOT_FOUND`。反向配置同理：管理面不加载业务路由。
 

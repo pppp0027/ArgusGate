@@ -1,6 +1,6 @@
 # 本地 Compose 环境
 
-本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis 和 Prometheus。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发环境，不是生产部署方案。
+本目录提供完整本地环境：`gateway-core`、`gateway-center`、两个同时提供 HTTP 与 Dubbo 的 `demo-provider` 实例、Nacos、PostgreSQL、Redis、Prometheus 和控制台 `console`（nginx 静态托管与同源反向代理）。所有镜像使用固定版本，所有宿主机端口只绑定 `127.0.0.1`；PostgreSQL 不向宿主机发布端口。这是开发环境，不是生产部署方案。
 
 ## 1. 准备本地变量
 
@@ -143,16 +143,18 @@ SDK 按 `service/group` 一次提交同组全部端口，两个不同名服务�
 
 固定版本：
 
-- `gateway-core` / `gateway-center` / `demo-provider`：本地构建，标签 `0.1.0-SNAPSHOT`；
+- `gateway-core` / `gateway-center` / `demo-provider` / `gateway-console`：本地构建，标签 `0.1.0-SNAPSHOT`；
 - `nacos/nacos-server:v3.3.0`；
 - `postgres:17.2-alpine`；
 - `redis:8.12.0-alpine`；
-- `prom/prometheus:v3.1.0`。
+- `prom/prometheus:v3.1.0`；
+- `nginxinc/nginx-unprivileged:1.27-alpine`（控制台运行时镜像）。
 
 ## 5. 检查入口
 
 | 用途 | 地址 |
 |---|---|
+| 控制台 UI | `http://127.0.0.1:8088`（同源代理 `/actuator/`、`/api/v1/`、`/gateway/`，SSE 已关缓冲） |
 | 业务请求 | `http://127.0.0.1:8080/api/demo/echo` |
 | 健康总览 | `http://127.0.0.1:18081/actuator/health` |
 | liveness | `http://127.0.0.1:18081/actuator/health/liveness` |

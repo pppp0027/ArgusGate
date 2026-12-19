@@ -23,6 +23,6 @@ export default defineConfig(({ mode }) => {
             }
           : undefined,
     },
-    test: { environment: 'jsdom' },
+    test: { environment: 'jsdom', include: ['tests/**/*.test.ts'] },
   }
 })

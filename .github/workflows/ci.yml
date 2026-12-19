@@ -1,0 +1,147 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Maven + Lua)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Run Maven tests
+        run: mvn -B test
+
+      - name: Install Lua 5.1 and run quota contract test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.1
+          lua5.1 gateway-core/src/test/lua/token-quota-contract.lua
+
+  frontend:
+    name: Frontend (Build + Test + Lint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: gateway-console
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: gateway-console/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build and type-check
+        run: npm run build
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Lint
+        run: npm run lint
+
+  e2e:
+    name: Console E2E (Isolated Compose)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT: argusgate-e2e
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: gateway-console/package-lock.json
+
+      - name: Generate isolated E2E env
+        run: ./deploy/e2e/init-env.sh
+
+      - name: Start infrastructure and seed Nacos
+        run: |
+          docker compose -p "$COMPOSE_PROJECT" \
+            --env-file deploy/e2e/.runtime/compose.env \
+            -f deploy/docker-compose.yml \
+            -f deploy/docker-compose.e2e.yml \
+            up -d --wait nacos redis postgres fake-llm
+          python3 deploy/e2e/seed.py nacos
+
+      - name: Build and start full stack and seed center
+        run: |
+          docker compose -p "$COMPOSE_PROJECT" \
+            --env-file deploy/e2e/.runtime/compose.env \
+            -f deploy/docker-compose.yml \
+            -f deploy/docker-compose.e2e.yml \
+            up -d --build --wait demo-provider-a demo-provider-b gateway-core gateway-center console
+          python3 deploy/e2e/seed.py center
+
+      - name: Install Playwright and Chromium
+        working-directory: gateway-console
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        working-directory: gateway-console
+        run: |
+          set -a
+          . ../deploy/e2e/.runtime/secrets.env
+          set +a
+          npm run test:e2e
+
+      - name: Upload Playwright report and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e-artifacts
+          path: |
+            gateway-console/playwright-report/
+            gateway-console/test-results/
+          retention-days: 7
+
+      - name: Print Compose logs on failure
+        if: failure()
+        run: |
+          docker compose -p "$COMPOSE_PROJECT" \
+            --env-file deploy/e2e/.runtime/compose.env \
+            -f deploy/docker-compose.yml \
+            -f deploy/docker-compose.e2e.yml \
+            logs --tail=120 || true
+
+      - name: Tear down isolated Compose stack
+        if: always()
+        run: |
+          docker compose -p "$COMPOSE_PROJECT" \
+            --env-file deploy/e2e/.runtime/compose.env \
+            -f deploy/docker-compose.yml \
+            -f deploy/docker-compose.e2e.yml \
+            down -v --remove-orphans || true
+          rm -rf deploy/e2e/.runtime
