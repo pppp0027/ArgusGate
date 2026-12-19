@@ -111,7 +111,10 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await expect(page.getByText(/已取消|cancelled/i).first()).toBeVisible({ timeout: 10_000 })
   })
 
-  test('配置中心：基于确认版本建草稿 → 校验 → 保存 → 发布 → 回滚 → 审计', async ({ page }) => {
+  test('配置中心：基于确认版本建草稿 → 校验 → 保存 → 发布 → 回滚 → 审计', async ({
+    page,
+    context,
+  }) => {
     await loginCenter(page)
 
     // 读取当前确认版本详情并基于此建草稿
@@ -119,22 +122,38 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
     await expect(page.getByRole('button', { name: '基于此版本建草稿' })).toBeVisible()
     await page.getByRole('button', { name: '基于此版本建草稿' }).click()
 
-    // Monaco 虚拟滚动只渲染可视区（routes 按字母序排，chat 在前），确认 schemaVersion 已加载后再全量替换
+    // MonacoEditor 仅按需引入 editor.api（不含查找替换插件），通过剪贴板全选粘贴修改脱敏配置 JSON
     const monacoTextbox = page.getByRole('textbox', { name: '配置 JSON 编辑器' })
     await expect(monacoTextbox).toBeVisible({ timeout: 15_000 })
     await expect(page.locator('.monaco-editor .view-lines')).toContainText('schemaVersion')
-    await monacoTextbox.focus()
-    await page.keyboard.press('Control+h')
-    const findInput = page.locator('.find-widget textarea[placeholder="Find"]')
-    const replaceInput = page.locator('.find-widget textarea[placeholder="Replace"]')
-    await expect(findInput).toBeVisible()
-    await findInput.fill('"candidate-basis-points": 1000')
-    await replaceInput.fill('"candidate-basis-points": 2000')
-    await expect(page.locator('.find-widget .matchesCount')).toContainText('1')
-    const replaceAllBtn = page.getByRole('button', { name: 'Replace All' })
-    await expect(replaceAllBtn).toBeEnabled()
-    await replaceAllBtn.click()
-    await page.keyboard.press('Escape')
+
+    const pubResp = await page.request.get('/api/v1/publication', {
+      headers: { 'X-ArgusGate-Console': '1' },
+    })
+    expect(pubResp.ok()).toBeTruthy()
+    const pub = (await pubResp.json()) as { confirmedVersion: { versionId: string } }
+    const previewResp = await page.request.get(
+      `/api/v1/config-versions/${pub.confirmedVersion.versionId}/preview`,
+      { headers: { 'X-ArgusGate-Console': '1' } },
+    )
+    expect(previewResp.ok()).toBeTruthy()
+    const preview = (await previewResp.json()) as {
+      configuration: { routes: Array<Record<string, unknown>> }
+    }
+    const demoHttp = preview.configuration.routes.find((r) => r['route-id'] === 'demo-http')
+    expect(demoHttp).toBeTruthy()
+    const gray = demoHttp!.gray as Record<string, unknown>
+    gray['candidate-basis-points'] = 2000
+    const updatedJson = JSON.stringify(preview.configuration, null, 2) + '\n'
+
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await page.evaluate(async (text) => {
+      await navigator.clipboard.writeText(text)
+    }, updatedJson)
+    await page.locator('.monaco-editor .view-lines').click()
+    await page.keyboard.press('Control+a')
+    await page.keyboard.press('Control+v')
+    await expect(page.getByText('有未保存修改')).toBeVisible()
 
     await page.locator('#change-reason').fill('e2e bump gray basis points')
     await page.getByRole('button', { name: '校验配置' }).click()
@@ -145,9 +164,11 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
 
     // 发布草稿
     await page.getByRole('button', { name: '发布', exact: true }).click()
-    await expect(page.getByRole('button', { name: '确认发布' })).toBeVisible()
+    const confirmPublishBtn = page.getByRole('button', { name: '确认发布' })
+    await expect(confirmPublishBtn).toBeVisible()
+    await expect(confirmPublishBtn).toBeEnabled()
     await page.getByPlaceholder('说明本次发布').fill('e2e publish v2')
-    await page.getByRole('button', { name: '确认发布' }).click()
+    await confirmPublishBtn.click()
     await expect(page.getByText(/已接受发布/)).toBeVisible()
 
     // 等待发布任务收敛为 confirmed
@@ -177,9 +198,11 @@ test.describe.serial('ArgusGate 控制台主流程', () => {
       .locator('tbody tr')
       .filter({ has: page.locator('strong', { hasText: /^v1$/ }) })
     await v1Row.getByRole('button', { name: '回滚' }).click()
-    await expect(page.getByRole('button', { name: '确认回滚' })).toBeVisible()
+    const confirmRollbackBtn = page.getByRole('button', { name: '确认回滚' })
+    await expect(confirmRollbackBtn).toBeVisible()
+    await expect(confirmRollbackBtn).toBeEnabled()
     await page.getByPlaceholder('说明为什么回滚').fill('e2e rollback to v1')
-    await page.getByRole('button', { name: '确认回滚' }).click()
+    await confirmRollbackBtn.click()
     await expect(page.getByText(/已接受回滚/)).toBeVisible()
 
     // 等待回滚发布完成并检查审计记录
