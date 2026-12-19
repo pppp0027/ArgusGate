@@ -1,0 +1,46 @@
+# Isolated E2E overlay used with deploy/docker-compose.yml:
+#   docker compose -p argusgate-e2e --env-file deploy/e2e/.runtime/compose.env \
+#     -f deploy/docker-compose.yml -f deploy/docker-compose.e2e.yml up -d
+services:
+  fake-llm:
+    image: node:22-alpine
+    command: ["node", "/app/fake-llm.mjs"]
+    environment:
+      PORT: "8090"
+      FAKE_LLM_API_KEY: ${E2E_LLM_PROVIDER_KEY:?Set E2E_LLM_PROVIDER_KEY in compose.env}
+      FAKE_LLM_CHUNK_DELAY_MS: "120"
+    volumes:
+      - ./e2e/fake-llm.mjs:/app/fake-llm.mjs:ro
+    networks:
+      argusgate:
+        ipv4_address: 172.28.0.30
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz | grep -q ok"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 3s
+    restart: "no"
+    stop_grace_period: 5s
+
+  gateway-core:
+    environment:
+      SPRING_APPLICATION_JSON: >-
+        {"argusgate":{"llm":{"enabled":true,"providers":{"provider-a":{"base-url":"http://fake-llm:8090","api-key":"${E2E_LLM_PROVIDER_KEY}","connect-timeout":"5s","first-byte-timeout":"15s","idle-timeout":"30s","max-duration":"5m","input-price-microunits-per-million":150000,"output-price-microunits-per-million":600000}}}}}
+    depends_on:
+      fake-llm:
+        condition: service_healthy
+
+  gateway-center:
+    environment:
+      SPRING_APPLICATION_JSON: >-
+        {"argusgate":{"center":{"gateway-capabilities":{"service-discovery":true,"dubbo":true,"rate-limit":true,"llm":true,"llm-provider-ids":["provider-a"]}}}}
+
+  console:
+    depends_on:
+      gateway-core:
+        condition: service_healthy
+      gateway-center:
+        condition: service_healthy
+      fake-llm:
+        condition: service_healthy

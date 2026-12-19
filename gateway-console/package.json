@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vue-tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit && vite build",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
@@ -27,6 +28,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^22.18.0",
     "@vitejs/plugin-vue": "^6.0.1",
     "eslint": "^9.39.0",

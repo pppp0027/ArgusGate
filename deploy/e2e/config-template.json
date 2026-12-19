@@ -1,0 +1,73 @@
+{
+  "schemaVersion": 1,
+  "routes": [
+    {
+      "route-id": "demo-http",
+      "path-pattern": "/api/demo/**",
+      "methods": ["GET", "POST"],
+      "upstream-uri": "lb://demo-provider",
+      "strip-prefix": 2,
+      "auth-policy": "API_KEY",
+      "rate-limit": {
+        "capacity": 5,
+        "refill-tokens": 1,
+        "refill-period-ms": 10000,
+        "dimension": "OWNER"
+      },
+      "gray": {
+        "baseline-version": "v1",
+        "candidate-version": "v2",
+        "candidate-basis-points": 1000,
+        "key": "API_KEY_ID",
+        "fallback": "BASELINE"
+      }
+    },
+    {
+      "route-id": "demo-dubbo-echo",
+      "path-pattern": "/api/dubbo/echo",
+      "methods": ["POST"],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "dubbo": {
+        "service": "demo-dubbo-provider",
+        "interface": "com.pppp.argusgate.demo.dubbo.DemoEchoService",
+        "method": "echo",
+        "parameter-types": ["java.lang.String"]
+      }
+    },
+    {
+      "route-id": "chat",
+      "path-pattern": "/v1/chat/completions",
+      "methods": ["POST"],
+      "strip-prefix": 0,
+      "auth-policy": "API_KEY",
+      "llm": {
+        "models": [
+          {
+            "name": "chat-default",
+            "primary": { "provider": "provider-a", "model": "fake-model" },
+            "quota": {
+              "dimension": "OWNER",
+              "window": "DAILY",
+              "token-limit": 100000,
+              "max-output-tokens": 256
+            },
+            "failover": {
+              "enabled": false,
+              "statuses": [502, 503, 504]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "api-keys": [
+    {
+      "key-id": "e2e-demo",
+      "owner": "e2e-local",
+      "key-hash": "REPLACE_WITH_E2E_SHA256_HASH",
+      "status": "ACTIVE",
+      "allowed-routes": ["demo-http", "demo-dubbo-echo", "chat"]
+    }
+  ]
+}
