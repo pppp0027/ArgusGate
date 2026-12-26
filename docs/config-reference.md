@@ -558,7 +558,7 @@ YAML 使用时长字符串，Nacos JSON 使用整数毫秒字段 `refill-period-
 - `ROUTE`：同一路由共享一个桶；
 - `API_KEY`：按路由和可信 `keyId` 分桶，同一 owner 的多把 Key 分别计数；
 - `OWNER`：按路由和可信 `owner` 分桶，Key 轮换不能绕过限流；
-- `CLIENT_IP`：按路由和 Netty 连接的远端地址分桶，不信任 `X-Forwarded-For`；远端地址为 `null` 或空白时归一为共享的 `unknown` 桶，不返回 500。
+普通 HTTP 的 `CLIENT_IP` 以 TCP 对端为信任起点。`argusgate.server.trusted-proxies` 为启动时读取的地址或 CIDR 列表，默认空。例如 `["192.0.2.10", "2001:db8::/64"]`。只有可信对端才从右向左解析 X-Forwarded-For，取首个非可信地址。链内无候选时采用单个有效的 X-Real-IP，畸形链退回对端。限流和上游 X-Forwarded-For、X-Real-IP 共用解析结果。边缘反代应覆盖外部地址头。LLM 入口使用原连接地址。
 
 `API_KEY` 和 `OWNER` 只能用于 `auth-policy: API_KEY` 的路由；公开路由使用这两种维度会在配置编译阶段被拒绝，不会等到请求到达才发现没有身份。
 

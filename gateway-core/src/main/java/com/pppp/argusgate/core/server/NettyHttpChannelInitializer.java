@@ -1,5 +1,7 @@
 package com.pppp.argusgate.core.server;
 
+import com.pppp.argusgate.core.config.GatewayProperties;
+import com.pppp.argusgate.core.request.ClientIpResolver;
 import com.pppp.argusgate.core.handler.GatewayHttpHandler;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
@@ -17,10 +19,12 @@ import io.netty.handler.codec.http.HttpUtil;
 public final class NettyHttpChannelInitializer extends ChannelInitializer<SocketChannel> {
 
     private final int maxRequestSize;
+    private final ClientIpResolver addresses;
     private final GatewayRequestProcessor service;
 
-    public NettyHttpChannelInitializer(int maxRequestSize, GatewayRequestProcessor service) {
-        this.maxRequestSize = maxRequestSize;
+    public NettyHttpChannelInitializer(GatewayProperties.Server server, GatewayRequestProcessor service) {
+        this.maxRequestSize = Math.toIntExact(server.getMaxRequestSize().toBytes());
+        this.addresses = new ClientIpResolver(server.getTrustedProxies());
         this.service = service;
     }
 
@@ -45,6 +49,6 @@ public final class NettyHttpChannelInitializer extends ChannelInitializer<Socket
                         GatewayRequestProcessor.traceId(oversized.headers().get("X-Trace-Id"))));
             }
         });
-        channel.pipeline().addLast(new GatewayHttpHandler(service));
+        channel.pipeline().addLast(new GatewayHttpHandler(service, addresses));
     }
 }

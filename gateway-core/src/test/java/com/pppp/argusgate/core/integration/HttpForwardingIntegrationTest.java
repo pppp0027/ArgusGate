@@ -130,7 +130,7 @@ class HttpForwardingIntegrationTest {
         assertThat(echo.get("path").asText()).isEqualTo("/echo/hello");
         assertThat(echo.get("query").asText()).isEqualTo("name=argus&tag=a&tag=b");
         assertThat(echo.get("traceId").asText()).isEqualTo("trace-ok_1");
-        assertThat(echo.get("forwardedFor").asText()).isEqualTo("203.0.113.9, 127.0.0.1");
+        assertThat(echo.get("forwardedFor").asText()).isEqualTo("127.0.0.1");
         assertThat(echo.get("forwardedHost").asText()).contains("127.0.0.1");
         assertThat(echo.get("forwardedProto").asText()).isEqualTo("http");
     }

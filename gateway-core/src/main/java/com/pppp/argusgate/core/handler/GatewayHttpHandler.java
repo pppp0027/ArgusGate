@@ -14,6 +14,7 @@ import java.util.concurrent.RejectedExecutionException;
 
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.request.ClientIpResolver;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
@@ -35,12 +36,18 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
 
     private static final int MAX_PIPELINED_REQUESTS = 8;
     private final GatewayRequestProcessor service;
+    private final ClientIpResolver addresses;
     private final Deque<Pending> pending = new ArrayDeque<>();
     private CompletableFuture<GatewayResponse> active;
     private StreamWriter writer;
     private boolean closing;
 
     public GatewayHttpHandler(GatewayRequestProcessor service) {
+        this(service, new ClientIpResolver(List.of()));
+    }
+
+    public GatewayHttpHandler(GatewayRequestProcessor service, ClientIpResolver addresses) {
+        this.addresses = addresses;
         this.service = service;
     }
 
@@ -65,7 +72,11 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             String remote = ctx.channel().remoteAddress() instanceof InetSocketAddress address
                     ? address.getAddress().getHostAddress() : "unknown";
             // The HTTP/1 decoder maps each header octet to the corresponding Latin-1 character.
-            GatewayRequest adapted = new GatewayRequest(request.method().name(), URI.create(request.uri()),
+            URI target = URI.create(request.uri());
+            if (!"/v1/chat/completions".equals(target.getRawPath())) {
+                remote = addresses.resolve(remote, headers);
+            }
+            GatewayRequest adapted = new GatewayRequest(request.method().name(), target,
                     headers, body, remote, traceId, java.nio.charset.StandardCharsets.ISO_8859_1);
             enqueue(ctx, new Pending(adapted, null, request.protocolVersion(), HttpUtil.isKeepAlive(request), head));
         } catch (IllegalArgumentException exception) {

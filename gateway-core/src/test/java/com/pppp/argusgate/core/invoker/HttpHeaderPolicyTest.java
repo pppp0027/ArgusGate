@@ -29,7 +29,7 @@ class HttpHeaderPolicyTest {
         Map<String, List<String>> forwarded = policy.requestHeaders(request, null);
         assertThat(forwarded).doesNotContainKeys("connection", "x-internal", "keep-alive", "transfer-encoding",
                 "host", "content-length", "proxy-authorization");
-        assertThat(forwarded).containsEntry("x-forwarded-for", List.of("192.0.2.1, 127.0.0.1"))
+        assertThat(forwarded).containsEntry("x-forwarded-for", List.of("127.0.0.1"))
                 .containsEntry("x-forwarded-host", List.of("gateway.test:8080"))
                 .containsEntry("x-forwarded-proto", List.of("http"))
                 .containsEntry("x-trace-id", List.of("trace_test-1"))

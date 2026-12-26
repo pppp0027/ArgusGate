@@ -20,3 +20,7 @@ mvn -B -ntp -pl gateway-core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=
 - RED，原生产代码只加上述测试。独立上游已 flush 并阻塞在放行闩锁，客户端读取首段出现 `[first SSE bytes while upstream is paused] MinimalFuture[Incomplete] ... within 2S ... TimeoutException`。1 失败，0 错误，测试方法 2.198 s。
 - GREEN，同一命令和断言，1 通过，测试类 0.548 s。闩锁放行前按字节断言心跳、事件名、中文和 CRLF，放行后核对余下事件。
 - 同一 Maven 命令替换选择器为 `HttpSse*Test,HttpForwardingIntegrationTest,ResilienceIntegrationTest,RequestCancellationIntegrationTest,Llm*Test,GatewayRequestProcessorTest,RateLimitIntegrationTest,RequestMetricsIntegrationTest`，175 通过，0 失败，0 跳过。包括慢写时暂停需求、空闲超时、客户端断开上游写失败、首段前截断返回 502、首段后截断无 JSON、查询参数二进制下载、JSON 和 LLM 流。
+
+## 1.2 可信代理
+
+沿用 1.1 的 Maven 命令，选择器为 `ClientIpResolverTest,RateLimitDimensionResolverTest,RateLimitIntegrationTest,HttpHeaderPolicyTest,HttpForwardingIntegrationTest,GatewayPropertiesTest,LlmGatewayIntegrationTest`，152 通过，失败和跳过均为 0。原版伪造地址拼接测试红 2 项。真实 Netty 限流入口经可信代理依次收到 200、200、429，直连伪造收到 200、429、429。覆盖 IPv4/IPv6、多字段链、CIDR、畸形代理和 X-Real-IP。

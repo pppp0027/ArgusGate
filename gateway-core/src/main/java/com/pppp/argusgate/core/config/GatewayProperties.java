@@ -183,6 +183,10 @@ public class GatewayProperties {
     public static class Server {
         private int port = 8080;
         private DataSize maxRequestSize = DataSize.ofMegabytes(1);
+        private List<String> trustedProxies = List.of();
+
+        public List<String> getTrustedProxies() { return trustedProxies; }
+        public void setTrustedProxies(List<String> proxies) { trustedProxies = List.copyOf(proxies); }
 
         public int getPort() { return port; }
         public void setPort(int port) { this.port = port; }
