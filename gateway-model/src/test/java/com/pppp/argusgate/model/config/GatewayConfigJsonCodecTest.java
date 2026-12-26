@@ -50,6 +50,16 @@ class GatewayConfigJsonCodecTest {
     private final GatewayConfigJsonCodec codec = new GatewayConfigJsonCodec();
 
     @Test
+    void optionalHttpBodyLimitRoundTripsAndRejectsInvalidSizes() {
+        var json = JSON.replace("\"strip-prefix\": 1", "\"strip-prefix\": 1, \"max-request-size-bytes\": 23068672");
+        assertThat(codec.write(codec.parse(json))).contains("\"max-request-size-bytes\":23068672");
+        assertThat(codec.write(codec.parse(JSON))).doesNotContain("max-request-size-bytes");
+        for (String invalid : List.of("0", "-1", "2147483648", "1.5")) {
+            assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(json.replace("23068672", invalid)));
+        }
+    }
+
+    @Test
     void convertsCompleteJsonToDomainCandidateWithoutChangingFieldSemantics() {
         GatewayConfigCandidate candidate = codec.parse(JSON);
         assertThat(candidate.routes()).singleElement().satisfies(route -> {

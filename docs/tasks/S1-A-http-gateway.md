@@ -28,3 +28,15 @@ mvn -B -ntp -pl gateway-core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=
 ## 1.3 身份头
 
 沿用 1.1 的 Maven 命令，选择器为 `HttpHeaderPolicyTest,HttpForwardingIntegrationTest,LlmGatewayIntegrationTest`，52 通过，失败和跳过均为 0。伪造请求在修复前命中 1 项失败。隔离上游检查重复混合大小写头和内部身份值已剥离，路由为 public、traceId 唯一，业务 Authorization 透传。清单见配置参考。
+
+## 1.4 上传与并发
+
+沿用 1.1 的 Maven 命令，选择器为 `GatewayConfigJsonCodecTest,GatewayRouteYamlValidatorTest,GatewayConfigOriginTest,GatewayPropertiesTest,RequestSizeIntegrationTest,HttpForwardingIntegrationTest,NettyHttpServerTest,GatewayHttpHandlerTest,ConfigUpdateIntegrationTest,RequestMetricsIntegrationTest,LlmGatewayIntegrationTest`，341 通过，失败和跳过均为 0。10 MiB 上传修复前返回 413，修复后 200。已覆盖 multipart 上游 10/20 MiB 拒绝、网关 22 MiB、分块超限、100 Continue、热更新与恢复默认。
+
+每次 9 MiB 文件分块上传，闩锁保持在途。按 22 MiB 预留，预算 128 MiB。每 10 ms 采样同一测试 JVM 的堆和 direct BufferPool，包含客户端、网关、测试上游及前序测试分配。数值为该次运行的观测峰值，约束由放行数、拒绝数和释放后成功重传断言验证。
+
+| 并发 | 放行 | 503 | 预留 MiB | 堆 MiB | direct MiB |
+|---|---|---|---|---|---|
+| 4 | 4 | 0 | 88 | 130 | 60 |
+| 8 | 5 | 3 | 110 | 230 | 65 |
+| 16 | 5 | 11 | 110 | 254 | 65 |

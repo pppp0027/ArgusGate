@@ -45,7 +45,7 @@ final class RouteYamlNodeValidator {
                             RouteYamlSchema.RATE_LIMIT_FIELDS, environment);
                     case "gray" -> validateGray(entry.getValue(), field, environment);
                     case "methods" -> validateMethods(entry.getValue(), field);
-                    case "strip-prefix" -> requireInteger(entry.getValue(), field, environment);
+                    case "strip-prefix", "max-request-size-bytes" -> requireInteger(entry.getValue(), field, environment);
                     default -> requireScalar(entry.getValue(), field, Tag.STR);
                 }
             }

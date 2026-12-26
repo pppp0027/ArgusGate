@@ -10,7 +10,7 @@ final class RouteYamlSchema {
 
     static final String ROOT = "argusgate.routes";
     static final Set<String> ROUTE_FIELDS = Set.of(
-            "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy",
+            "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy", "max-request-size-bytes",
             "rate-limit", "resilience", "dubbo", "gray", "llm");
     static final Set<String> DUBBO_FIELDS = Set.of("service", "interface", "method", "parameter-types",
             "group", "version", "idempotent");

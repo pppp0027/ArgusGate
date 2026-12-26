@@ -36,6 +36,19 @@ class GatewayRouteYamlValidatorTest {
             + "wait-duration-in-open-state: 30s, permitted-calls-in-half-open: 3}";
 
     @Test
+    void uploadLimitBindsToRouteAndChangesRevision() throws Exception {
+        var env = yamlEnvironment(routeYaml("max-request-size-bytes: 23068672"));
+        GatewayRouteYamlValidator.validate(env);
+        var properties = org.springframework.boot.context.properties.bind.Binder.get(env)
+                .bind("argusgate", GatewayProperties.class).get();
+        var candidate = properties.toCandidate();
+        assertThat(candidate.routes().get(0).maxRequestSizeBytes()).isEqualTo(23068672);
+        properties.getRoutes().get(0).setMaxRequestSizeBytes(null);
+        assertThat(GatewayConfigOrigin.staticConfig(candidate))
+                .isNotEqualTo(GatewayConfigOrigin.staticConfig(properties.toCandidate()));
+    }
+
+    @Test
     void permitsAnchorsAliasesAndMergesAtEveryRelevantLevel() throws Exception {
         String yaml = """
                 retry: &retry {max-attempts: 3, initial-backoff: 50ms, max-backoff: 500ms}

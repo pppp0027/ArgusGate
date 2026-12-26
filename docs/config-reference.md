@@ -38,7 +38,8 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `port` | int | `8080` | Netty HTTP 监听端口；`0` 表示系统分配随机端口，主要用于测试 |
-| `max-request-size` | DataSize | `1MB` | 单个请求体上限，超过返回 `413 PAYLOAD_TOO_LARGE`，不会先完整聚合超大请求 |
+| `max-request-size` | DataSize | `1MB` | 缺省请求体上限，超过返回 `413 PAYLOAD_TOO_LARGE` |
+| `large-request-budget` | DataSize | `128MB` | 超过缺省上限的大请求在途正文预算，正数，耗尽返回 503 |
 
 `port` 必须为 `0` 到 `65535`。`max-request-size` 必须为正数且不超过 `2147483647B`。
 
@@ -394,6 +395,7 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 | `strip-prefix` | int | 否（默认 `0`） | 转发前移除的路径段数，必须非负且不超过路径模式字面部分的段数 |
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
+| `max-request-size-bytes` | integer | 否 | 普通 HTTP 单次请求体上限，1～2147483647 字节，省略继承 server.max-request-size，YAML 与 JSON 同名 |
 | `resilience` | object | 否 | 路由容错策略；至少包含 `timeout`、`retry`、`circuit-breaker` 之一，不接受空对象 |
 | `gray` | object | 否 | 灰度路由策略；仅服务发现目标（`lb://` 或 Dubbo）允许，字段见下文 |
 
@@ -910,3 +912,21 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 - 清除 X-User-*（含 Id、Uuid）、X-Team、X-Team-*、X-Role、X-Role-*、X-Roles、X-Admin、X-Is-Admin。
 - 清除 X-Caller-*（User-Id、User-Uuid、Admin）、X-Internal-*（Service-Token、Contract-Version）、X-Remaining-Budget-Ms、X-Operation-Id。
 - 清除 Forwarded、Proxy-Client-IP、WL-Proxy-Client-IP、HTTP_CLIENT_IP，重新生成 X-Forwarded-For、X-Real-IP、X-Forwarded-Host 和 X-Forwarded-Proto。
+
+### ZhiMesh 上传示例
+
+```yaml
+argusgate:
+  server:
+    large-request-budget: 128MB
+  routes:
+    - route-id: zhimesh-upload
+      path-pattern: /api/upload/**
+      methods: [POST]
+      upstream-uri: http://core:9999
+      strip-prefix: 1
+      auth-policy: NONE
+      max-request-size-bytes: 23068672
+```
+
+路径按 S1-B 实际控制器映射配置。22 MiB 为 20 MiB 整次请求额外预留 2 MiB 的 multipart 编码空间，业务仍按实际 multipart 限制整次 20 MiB、单文件 10 MiB。超出路由上限由网关直接拒绝；业务拒绝原样转发。发布含此字段的配置前先升级读取端，回滚先恢复旧配置。
