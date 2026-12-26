@@ -32,9 +32,12 @@ export async function getHealth(signal: AbortSignal) {
   return data
 }
 
-export async function getMetrics(window: MetricsWindow, signal: AbortSignal) {
-  const { data } = await client.get<Metrics>('/console/metrics', { params: { window }, signal })
-  if (data?.window !== window) throw new Error('Invalid metrics response')
+export async function getMetrics(window: MetricsWindow, signal: AbortSignal, routeId = '') {
+  const params = routeId ? { window, routeId } : { window }
+  const { data } = await client.get<Metrics>('/console/metrics', { params, signal })
+  if (data?.window !== window || (data.routeId ?? '') !== routeId) {
+    throw new Error('Invalid metrics response')
+  }
   return data
 }
 

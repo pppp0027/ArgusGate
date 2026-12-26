@@ -3,21 +3,27 @@ package com.pppp.argusgate.core.management;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
+import com.pppp.argusgate.core.observability.MetricLabels;
 import com.pppp.argusgate.core.management.ConsoleMetricsSnapshot.Latency;
 import com.pppp.argusgate.core.management.ConsoleMetricsSnapshot.Llm;
 import com.pppp.argusgate.core.management.ConsoleMetricsSnapshot.Point;
 
-/** Only completed intervals enter the ring. The history never retains route or model dimensions. */
+/** Only completed intervals enter the ring. Each sample retains sparse deltas by route label. */
 final class ConsoleMetricsWindow {
     static final int SAMPLE_SECONDS = 5;
     private static final int CAPACITY = 3600 / SAMPLE_SECONDS;
     private static final int BUCKETS = 60;
     private final Deque<Sample> samples = new ArrayDeque<>(CAPACITY);
 
-    record Sample(long endMillis, long elapsedMillis, Counts counts, long activeStreams) { }
+    record Sample(long endMillis, long elapsedMillis, Counts counts, long activeStreams, Map<String, Counts> routes) {
+        Sample(long endMillis, long elapsedMillis, Counts counts, long activeStreams) {
+            this(endMillis, elapsedMillis, counts, activeStreams, Map.of());
+        }
+    }
 
     static final class Counts {
         final Map<String, Long> statuses = new TreeMap<>();
@@ -72,7 +78,12 @@ final class ConsoleMetricsWindow {
         samples.addLast(sample);
     }
 
-    synchronized ConsoleMetricsSnapshot snapshot(String window, long now) {
+    ConsoleMetricsSnapshot snapshot(String window, long now) {
+        return snapshot(window, now, null, List.of());
+    }
+
+    synchronized ConsoleMetricsSnapshot snapshot(String window, long now, String routeId, List<String> routeIds) {
+        String label = routeId == null ? null : MetricLabels.route(routeId);
         int seconds = switch (window) {
             case "5m" -> 5;
             case "15m" -> 15;
@@ -91,10 +102,13 @@ final class ConsoleMetricsWindow {
                 continue;
             }
             int index = BUCKETS - 1 - (int) ((now - sample.endMillis()) / width);
-            requests[index] += sample.counts().requests;
+            Counts selected = label == null ? sample.counts() : sample.routes().get(label);
+            if (selected != null) {
+                requests[index] += selected.requests;
+                totals.add(selected);
+            }
             elapsed[index] += sample.elapsedMillis();
             ends[index] = sample.endMillis();
-            totals.add(sample.counts());
             active = sample.activeStreams();
         }
         var points = new ArrayList<Point>();
@@ -106,7 +120,8 @@ final class ConsoleMetricsWindow {
             }
         }
         var latency = new Latency(totals.percentile(0.5), totals.percentile(0.95), totals.percentile(0.99));
-        return new ConsoleMetricsSnapshot(window, seconds, totals.requests, points, totals.statuses, totals.outcomes,
-                latency, totals.rejected, totals.opened, new Llm(totals.llmRequests, totals.tokens, totals.cost, active));
+        var llm = label == null ? new Llm(totals.llmRequests, totals.tokens, totals.cost, active) : null;
+        return new ConsoleMetricsSnapshot(window, routeId, routeIds, seconds, totals.requests, points,
+                totals.statuses, totals.outcomes, latency, totals.rejected, totals.opened, llm);
     }
 }

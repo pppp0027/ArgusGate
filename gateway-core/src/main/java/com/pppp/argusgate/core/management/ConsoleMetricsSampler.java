@@ -1,7 +1,9 @@
 package com.pppp.argusgate.core.management;
 
 import java.time.Clock;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -56,6 +58,10 @@ final class ConsoleMetricsSampler implements AutoCloseable {
         return history.snapshot(window, clock.millis());
     }
 
+    ConsoleMetricsSnapshot snapshot(String window, String routeId, List<String> routeIds) {
+        return history.snapshot(window, clock.millis(), routeId, routeIds);
+    }
+
     void sample() {
         long now = clock.millis();
         if (now <= lastSample) {
@@ -63,44 +69,55 @@ final class ConsoleMetricsSampler implements AutoCloseable {
         }
         var current = new IdentityHashMap<Meter, Long>();
         var buckets = new IdentityHashMap<Timer, long[]>();
-        var counts = new Counts();
+        var totals = new Counts();
+        var routes = new HashMap<String, Counts>();
         long active = 0;
         for (Meter meter : registry.getMeters()) {
             var id = meter.getId();
+            String route = id.getTag("route");
             switch (id.getName()) {
                 case MetricsContract.HTTP_REQUESTS -> {
                     long amount = delta(meter, current);
                     if (amount > 0) {
+                        Counts counts = group(routes, route, totals);
                         counts.requests += amount;
                         counts.statuses.merge(id.getTag("status"), amount, Long::sum);
                         counts.outcomes.merge(id.getTag("outcome"), amount, Long::sum);
                     }
                 }
-                case MetricsContract.HTTP_REQUEST_DURATION -> histogram((Timer) meter, buckets, counts);
+                case MetricsContract.HTTP_REQUEST_DURATION -> histogram((Timer) meter, buckets,
+                        group(routes, route, totals));
                 case MetricsContract.RATE_LIMIT_DECISIONS -> {
                     if ("rejected".equals(id.getTag("outcome"))) {
-                        counts.rejected += delta(meter, current);
+                        group(routes, route, totals).rejected += delta(meter, current);
                     }
                 }
                 case MetricsContract.CIRCUIT_TRANSITIONS -> {
                     if ("open".equals(id.getTag("to_state"))) {
-                        counts.opened += delta(meter, current);
+                        group(routes, route, totals).opened += delta(meter, current);
                     }
                 }
-                case "argusgate.llm.duration" -> counts.llmRequests += delta(meter, current);
+                case "argusgate.llm.duration" -> totals.llmRequests += delta(meter, current);
                 case "argusgate.llm.tokens" -> {
                     if ("total".equals(id.getTag("kind"))) {
-                        counts.tokens += delta(meter, current);
+                        totals.tokens += delta(meter, current);
                     }
                 }
-                case "argusgate.llm.cost.microunits" -> counts.cost += delta(meter, current);
+                case "argusgate.llm.cost.microunits" -> totals.cost += delta(meter, current);
                 case "argusgate.llm.streams.active" -> active += (long) ((Gauge) meter).value();
             }
         }
-        history.append(new Sample(now, now - lastSample, counts, active));
+        routes.values().removeIf(counts -> counts.requests == 0 && counts.opened == 0 && counts.rejected == 0
+                && counts.latency.values().stream().allMatch(value -> value == 0));
+        routes.values().forEach(totals::add);
+        history.append(new Sample(now, now - lastSample, totals, active, routes));
         previous = current;
         previousBuckets = buckets;
         lastSample = now;
+    }
+
+    private static Counts group(Map<String, Counts> routes, String route, Counts totals) {
+        return route == null || route.equals("unmatched") ? totals : routes.computeIfAbsent(route, key -> new Counts());
     }
 
     private long delta(Meter meter, Map<Meter, Long> current) {

@@ -633,3 +633,7 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可排�
 ### HTTP 请求体准入
 
 Netty 解码后、聚合前按方法与原始路径匹配同一份配置快照。Content-Length 在 100 Continue 前校验，分块正文逐块扣减。单个监听器的 RequestBodyBudget 由所有连接共享，锁内仅做预留与归还。大于默认上限的请求按声明长度预留，分块请求按路由上限预留。每条连接按 HTTP/1 顺序排队，最终响应头写出时释放一项，断连归还剩余项。该预算计量逻辑正文；聚合缓冲、转发拷贝、JDK 客户端、Netty 池和 JVM 本身另占内存。
+
+### 路由指标窗口
+
+ConsoleMetricsSampler 每个采样周期仅读取一次现有 Meter 的增量。按 route 标签合并不同 method、status、outcome 序列，保留有变化的路由和全局累计。ConsoleMetricsWindow 用同一时间轴计算全局与选定路由的 QPS 和延迟，空闲区间也计入分母。ConsoleEndpoint 从当前配置派生可查询路由，查询只读采样结果。

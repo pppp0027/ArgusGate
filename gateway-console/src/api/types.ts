@@ -70,6 +70,8 @@ export interface Health {
 }
 
 export interface Metrics {
+  routeId: string | null
+  routeIds: string[]
   window: MetricsWindow
   bucketSeconds: number
   requestCount: number
@@ -79,7 +81,7 @@ export interface Metrics {
   latencyMs: { p50: number; p95: number; p99: number }
   rateLimitRejected: number
   circuitOpened: number
-  llm: { requests: number; totalTokens: number; costMicrounits: number; activeStreams: number }
+  llm: { requests: number; totalTokens: number; costMicrounits: number; activeStreams: number } | null
 }
 
 export interface AccessLogLlmSummary {

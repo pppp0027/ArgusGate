@@ -1,10 +1,12 @@
 package com.pppp.argusgate.core.management;
 
 import java.math.BigInteger;
+import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -23,6 +25,9 @@ import com.pppp.argusgate.model.route.AuthPolicy;
 import com.pppp.argusgate.model.route.LlmModel;
 import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.model.route.UpstreamTarget;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,6 +35,43 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ConsoleEndpointTest {
+    @Test
+    void routeQuerySeparatesLatencyStatusesAndQpsAndRejectsUnknownIds() {
+        var routes = List.of("zhimesh", "other").stream().map(name -> new Route(name, "/" + name,
+                Set.of("GET"), URI.create("http://localhost:8082"), 0, AuthPolicy.NONE)).toList();
+        var store = new GatewayConfigStore(new GatewayConfigCandidate(routes, List.of()), Clock.systemUTC());
+        var clock = mock(Clock.class);
+        when(clock.millis()).thenReturn(0L, 5000L, 5000L, 5000L, 305000L);
+        var registry = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        try (var sampler = new ConsoleMetricsSampler(registry, clock)) {
+            var endpoint = new ConsoleEndpoint(sampler, store, null, null, null, null);
+            for (String name : List.of("zhimesh", "other")) {
+                boolean selected = name.equals("zhimesh");
+                registry.counter("argusgate.http.requests", "route", name, "status", selected ? "200" : "404",
+                        "outcome", selected ? "success" : "failure").increment(selected ? 5 : 10);
+                Timer.builder("argusgate.http.request.duration").tag("route", name)
+                        .serviceLevelObjectives(Duration.ofMillis(10), Duration.ofMillis(100))
+                        .register(registry).record(Duration.ofMillis(selected ? 9 : 90));
+            }
+            sampler.sample();
+            var response = endpoint.read("metrics", "5m", null, null, null, "zhimesh", null, null, null, null, null);
+            var result = (ConsoleMetricsSnapshot) response.getBody();
+            assertThat(result.requestCount()).isEqualTo(5);
+            assertThat(result.statusDistribution()).containsExactlyEntriesOf(Map.of("200", 5L));
+            assertThat(result.qps()).containsExactly(new ConsoleMetricsSnapshot.Point(5000, 1.0));
+            assertThat(result.latencyMs().p50()).isEqualTo(5);
+            assertThat(result.latencyMs().p95()).isEqualTo(9.5);
+            assertThat(sampler.snapshot("5m").requestCount()).isEqualTo(15);
+            assertThat(endpoint.read("metrics", "5m", null, null, null, "arbitrary-path",
+                    null, null, null, null, null).getStatus()).isEqualTo(400);
+            sampler.sample();
+            var expired = endpoint.read("metrics", "5m", null, null, null, "zhimesh", null, null, null, null, null);
+            assertThat(((ConsoleMetricsSnapshot) expired.getBody()).requestCount()).isZero();
+        } finally {
+            registry.close();
+        }
+    }
+
     @Test
     void boundedPagesIncludeEmptyServicesAndRedactInstanceIds() throws Exception {
         ServiceDirectory directory = new ServiceDirectory();
