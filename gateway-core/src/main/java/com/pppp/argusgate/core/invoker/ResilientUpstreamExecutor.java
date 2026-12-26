@@ -312,6 +312,9 @@ public final class ResilientUpstreamExecutor {
                         response != null && response.status() >= 500 && response.status() < 600);
                 action = completeUnderLock(response, failure);
             }
+            if (response != null && response.stream() != null && !(action instanceof PostLockAction.Settle)) {
+                response.stream().finish(com.pppp.argusgate.core.stream.StreamResult.CANCELLED);
+            }
             recordAttempt(attempt);
             executeOutsideLock(action);
         }
@@ -431,7 +434,9 @@ public final class ResilientUpstreamExecutor {
                 return PostLockAction.NONE;
             }
             finished = true;
-            context.claimSettlement();
+            if (response == null || response.stream() == null) {
+                context.claimSettlement();
+            }
             if (admission != null) {
                 context.circuitOutcome(switch (outcome) {
                     case SUCCESS -> CircuitOutcome.SUCCESS;

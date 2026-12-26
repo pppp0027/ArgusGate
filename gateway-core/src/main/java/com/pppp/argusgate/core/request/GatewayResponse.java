@@ -9,7 +9,7 @@ import com.pppp.argusgate.core.stream.ResponseStream;
 public record GatewayResponse(int status, Map<String, List<String>> headers, byte[] body, ResponseStream stream) {
 
     public GatewayResponse {
-        if (stream != null && (status != 200 || body.length != 0)) {
+        if (stream != null && (status < 200 || status >= 300 || status == 204 || status == 205 || body.length != 0)) {
             throw new IllegalArgumentException("a stream cannot carry a full response");
         }
     }

@@ -1,0 +1,22 @@
+# S1-A 通用 HTTP 入口
+
+从 44051be 开始，按 SSE、来源地址、身份头、请求大小、Console 指标五个提交实施。仅在隔离环境使用测试上游，密钥由运行环境提供。验收包括首段阻塞红绿记录、断开取消、慢读、错误、JSON/下载/LLM 回归、独立限流、伪造头、上传峰值、分路由窗口、旧配置回退。沿用 ZhiMesh S1 第 6 节停止点，涉及收费或生产切换、SDK 启动改造、网关无法处理 SSE、密钥落库、内部契约或权限变更、旧客户端兼容阻塞时暂停并报告。
+
+## 结构影响
+
+- HTTP 订阅者负责首块、单批需求、超时与取消，复用 JDK HttpClient、ResponseStream 和 Netty 写出生命周期。使用 JDK 串行订阅回调和单批次 future 传递数据。LLM 协议、计费及其超时独立。
+- 客户端地址由启动配置编译成只读信任规则，HTTP 头策略负责净化。保持业务 Authorization。
+- Route 持有可选上限。聚合前按配置快照匹配，进程预算按在途大请求预留并在终态释放。配置存储沿用既有发布协议。
+- Console 采样器沿用单线程采样与有界时间窗口，按已配置路由过滤；管理接口复用现有查询参数。沿用既有指标标签和客户端。
+
+## 1.1 复现与回归
+
+Ubuntu WSL2，JDK 17.0.21.1，Maven 3.9.12。原版 44051be 执行 `mvn -B -ntp clean verify`，1555 通过，失败和跳过均为 0。
+
+```sh
+mvn -B -ntp -pl gateway-core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=HttpSseForwardingIntegrationTest#clientReceivesFirstChunkBeforeUpstreamIsReleased test
+```
+
+- RED，原生产代码只加上述测试。独立上游已 flush 并阻塞在放行闩锁，客户端读取首段出现 `[first SSE bytes while upstream is paused] MinimalFuture[Incomplete] ... within 2S ... TimeoutException`。1 失败，0 错误，测试方法 2.198 s。
+- GREEN，同一命令和断言，1 通过，测试类 0.548 s。闩锁放行前按字节断言心跳、事件名、中文和 CRLF，放行后核对余下事件。
+- 同一 Maven 命令替换选择器为 `HttpSse*Test,HttpForwardingIntegrationTest,ResilienceIntegrationTest,RequestCancellationIntegrationTest,Llm*Test,GatewayRequestProcessorTest,RateLimitIntegrationTest,RequestMetricsIntegrationTest`，175 通过，0 失败，0 跳过。包括慢写时暂停需求、空闲超时、客户端断开上游写失败、首段前截断返回 502、首段后截断无 JSON、查询参数二进制下载、JSON 和 LLM 流。

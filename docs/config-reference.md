@@ -73,7 +73,7 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 | `connect-timeout` | Duration | `2s` | 建立上游连接的超时时间；连接超时返回 `502 BAD_GATEWAY` |
 | `response-timeout` | Duration | `3s` | 未声明路由 `resilience.timeout` 时的单次完整响应时限，超时返回 `504 GATEWAY_TIMEOUT` |
 
-两个超时都必须至少为 `1ms`。`connect-timeout` 继续控制 TCP 连接建立；路由超时不替换它。响应时限覆盖响应头和完整响应体，不以收到响应头为完成。
+两个超时都必须至少为 `1ms`。`connect-timeout` 继续控制 TCP 连接建立；路由超时不替换它。响应时限覆盖完整聚合响应或普通 SSE 首个非空数据块。普通 HTTP 上游返回带正文的 2xx `text/event-stream` 时自动流式转发。启动参数 `argusgate.upstream.sse-idle-timeout` 默认 `6m`、最小 `1ms`，控制首块之后有读需求时的空闲上限。
 
 ## argusgate.dubbo
 

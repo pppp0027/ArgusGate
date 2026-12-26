@@ -63,7 +63,7 @@ SDK 依赖 Spring Boot 自动配置、Spring Context、SLF4J 与 Nacos Client 3.
   -> ResilientUpstreamExecutor（终端：熔断准入、总预算、每次尝试、退避与取消编排）
      -> CircuitBreakerRegistry（按 routeId 准入，最终按逻辑请求记录一次）
      -> UpstreamTargetResolver -> ServiceDirectory（每次尝试重新选择，排除已尝试/摘除实例）
-     -> HttpUpstreamInvoker（单次异步 HTTP，时限覆盖完整响应体）
+     -> HttpUpstreamInvoker（单次异步 HTTP，时限覆盖聚合响应体或 SSE 首块）
      -> 上游（当前为 demo-provider 的 /echo/**）
      -> ServiceDirectory（按本次尝试结果更新被动健康）
      -> 可重试失败且方法/预算允许时，异步退避后回到实例选择
@@ -240,7 +240,7 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 
 `ResilientUpstreamExecutor` 是终端容错编排边界，组合熔断准入、目标解析、单次 HTTP 调用、尝试级健康反馈、延迟重试和最终逻辑结果。`GatewayRequestProcessor` 仍只负责请求边界，`HttpUpstreamInvoker` 只构造并发送一次请求、处理头与完整响应超时。`RetryDecision`、`BackoffCalculator`、`SlidingWindow` 和 `CircuitBreaker` 不依赖 Netty、Nacos、Redis 或 JDK HTTP 类型；`UpstreamFailureClassifier` 在适配层把客户端异常转为规则可识别的故障类别。
 
-连接超时沿用全局配置并映射为 502；路由 timeout 约束从发起尝试到完整响应体接收，响应超时映射为 504。终端开始时以单调时钟固定总预算 `timeout × max-attempts + Σ min(initial-backoff × 2^(i-1), max-backoff)`，每次尝试使用 timeout 与剩余时间的较小值。实际退避在 `[base/2, base]` 中等抖动，base 为 0 则不等待；退避也消耗总预算。剩余时间不足以退避并开始新尝试时保留最后一次失败，超时取消对应 exchange，迟到响应不能覆盖已经完成的结果。
+连接超时沿用全局配置并映射为 502；路由 timeout 约束从发起尝试到聚合响应体或 SSE 首块接收，响应超时映射为 504。终端开始时以单调时钟固定总预算 `timeout × max-attempts + Σ min(initial-backoff × 2^(i-1), max-backoff)`，每次尝试使用 timeout 与剩余时间的较小值。实际退避在 `[base/2, base]` 中等抖动，base 为 0 则不等待；退避也消耗总预算。剩余时间不足以退避并开始新尝试时保留最后一次失败，超时取消对应 exchange，迟到响应不能覆盖已经完成的结果。
 
 重试资格同时要求安全方法和可重试失败：只允许 `GET`、`HEAD`、`OPTIONS`；只处理连接失败/连接超时、响应超时、上游 502/503/504。其他方法即使带 `Idempotency-Key` 也不重试；其他状态码（包括 500）、内部错误、无实例、熔断拒绝、路由/鉴权/限流失败和取消也不重试。每次重建请求，沿用同一请求体、可信身份和 traceId，原始 Key 仍被移除。鉴权与限流在终端前执行一次，因此重试不重复扣令牌。
 
@@ -625,3 +625,7 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可排�
 | `PublicationWorker` / PostgreSQL | 期望/确认状态、Outbox、租约、审计、幂等与 Nacos CAS 发布 | 租约凭证防止旧执行者提交；漂移进入 CONFLICT 不强制覆盖；不承诺网关已应用 |
 | `gateway-sdk` | 端点扫描、批量注册、共享客户端、有序注销 | 失败组尽量清理并逆序回滚；注销为尽力保证；只注册实例不发布路由 |
 | 生命周期与资源 | `GatewayShutdownLifecycle`、`InFlightRequests`、Netty EventLoop、有界 Dubbo 线程池、ByteBuf 引用 | 停机先停止接收、readiness 降级、有界等待后取消；阻塞调用不占 EventLoop；入站请求自动释放，出站响应按引用计数写回 |
+
+### 普通 HTTP SSE
+
+可带正文的 2xx 事件流使用 JDK BodySubscriber 预读一个非空投递批次，首块前失败沿用 HTTP 重试资格和单次时限。错误状态沿用原状态码与响应体处理。交接后，ResponseStream 与 StreamWriter 负责写出、取消和终态。按字节转发，每次写成功且通道可写才请求下一批，单批拷贝上限 64 KiB，异常大批次终止连接。每次等待上游数据启动独立空闲计时，下游背压期间暂停拉取。流中异常关闭连接，由现有请求指标和访问日志记录终态。尝试与熔断在交接时结算，逻辑请求在流结束时结算。

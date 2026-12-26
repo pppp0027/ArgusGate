@@ -49,6 +49,7 @@ public class GatewayProperties {
         lifecycle.validate();
         validateTimeout(upstream.connectTimeout, "connect-timeout");
         validateTimeout(upstream.responseTimeout, "response-timeout");
+        validateTimeout(upstream.sseIdleTimeout, "sse-idle-timeout");
         instanceHealth.validate();
         if (redis.enabled) {
             redis.validate();
@@ -193,6 +194,10 @@ public class GatewayProperties {
         private Duration connectTimeout = Duration.ofSeconds(2);
         private Duration responseTimeout = Duration.ofSeconds(3);
 
+        private Duration sseIdleTimeout = Duration.ofMinutes(6);
+
+        public Duration getSseIdleTimeout() { return sseIdleTimeout; }
+        public void setSseIdleTimeout(Duration value) { this.sseIdleTimeout = value; }
         public Duration getConnectTimeout() { return connectTimeout; }
         public void setConnectTimeout(Duration connectTimeout) { this.connectTimeout = connectTimeout; }
         public Duration getResponseTimeout() { return responseTimeout; }
