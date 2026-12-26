@@ -300,6 +300,29 @@ class HttpForwardingIntegrationTest {
     }
 
     @Test
+    void upstreamReceivesOnlyCanonicalIdentityAndBusinessAuthorization() throws Exception {
+        var request = HttpRequest.newBuilder(uri("/api/public/identity"))
+                .header("Authorization", "business-session-marker")
+                .header("X-Trace-Id", "valid-trace").header("x-trace-id", "other-trace")
+                .header("x-USER-id", "duplicate");
+        for (String name : List.of("X-User-Id", "X-User-Uuid", "X-Team-Id", "X-Team-Role", "X-Role",
+                "X-Roles", "X-Admin", "X-Internal-Service-Token", "X-Internal-Contract-Version",
+                "X-Caller-User-Id", "X-Caller-User-Uuid", "X-Caller-Admin", "X-Remaining-Budget-Ms",
+                "X-Operation-Id", "X-Gateway-Owner", "X-Gateway-Api-Key-Id", "X-Gateway-Route-Id",
+                "X-Route-Id", "Proxy-Client-IP", "WL-Proxy-Client-IP", "HTTP_CLIENT_IP", "X-Real-IP")) {
+            request.header(name, "untrusted");
+        }
+        var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode echo = MAPPER.readTree(response.body());
+        assertThat(echo.get("forged").asBoolean()).isFalse();
+        assertThat(echo.get("businessAuthorization").asBoolean()).isTrue();
+        assertThat(echo.get("route").asText()).isEqualTo("public");
+        assertThat(echo.get("traces").size()).isOne();
+        assertThat(echo.get("traces").get(0).asText()).isEqualTo(response.headers().firstValue("X-Trace-Id").orElseThrow());
+    }
+
+    @Test
     void duplicateKeyHeadersAreRejectedBeforeUpstream() throws Exception {
         int before = UPSTREAM_REQUESTS.get();
         HttpResponse<String> response = client.send(HttpRequest.newBuilder(uri("/api/demo/echo"))
@@ -366,6 +389,14 @@ class HttpForwardingIntegrationTest {
                 return;
             }
             Map<String, Object> echo = new LinkedHashMap<>();
+            if (path.equals("/identity")) {
+                var headers = exchange.getRequestHeaders();
+                echo.put("forged", headers.values().stream().flatMap(List::stream)
+                        .anyMatch(value -> value.equals("untrusted") || value.equals("duplicate")));
+                echo.put("businessAuthorization", "business-session-marker".equals(headers.getFirst("Authorization")));
+                echo.put("route", headers.getFirst("X-Gateway-Route-Id"));
+                echo.put("traces", headers.get("X-Trace-Id"));
+            }
             echo.put("method", exchange.getRequestMethod());
             echo.put("path", path);
             echo.put("query", exchange.getRequestURI().getRawQuery());

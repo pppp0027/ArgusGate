@@ -62,7 +62,8 @@ public final class HttpUpstreamInvoker {
         HttpRequest.Builder builder = HttpRequest.newBuilder(target).timeout(attemptTimeout)
                 .method(request.method(), request.body().length == 0
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(request.body()));
-        headerPolicy.requestHeaders(request, identity).forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
+        headerPolicy.requestHeaders(request, identity, match.route().routeId())
+                .forEach((name, values) -> values.forEach(value -> builder.header(name, value)));
         CompletableFuture<GatewayResponse> result = new CompletableFuture<>();
         var streaming = new AtomicReference<HttpSseBodySubscriber>();
         CompletableFuture<HttpResponse<byte[]>> exchange = client.sendAsync(builder.build(), info -> {

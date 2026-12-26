@@ -901,3 +901,12 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 ## 已知边界与后续范围
 
 主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。普通令牌桶按每逻辑请求消耗 1 个令牌，与 LLM Token 配额独立。暂不支持本地限流兜底、Dubbo Triple、Dubbo 流式调用及回调。配置中心接管后不提供重新导入、强制覆盖与自动漂移修复。普通 HTTP 上游响应体上限尚未实现，Dubbo 返回结果采用本文的 1 MiB 上限。
+
+### 普通 HTTP 请求头边界
+
+核对 ZhiMesh 的 TokenFilter、ExtApiAuthFilter、TraceFilter、IPAddressUtil、InternalKnowledgeHeaders 和 InternalServiceAuthFilter 后，按大小写无关的名字处理所有重复值。
+
+- 保留业务 Authorization。清除外部 X-API-Key、X-Gateway-*、X-Route-Id，按认证结果生成 X-Gateway-Api-Key-Id 和 X-Gateway-Owner。路由名符合 `[A-Za-z0-9._-]+` 时写 X-Gateway-Route-Id。X-Trace-Id 只写网关校验或生成的单值。
+- 清除 X-User-*（含 Id、Uuid）、X-Team、X-Team-*、X-Role、X-Role-*、X-Roles、X-Admin、X-Is-Admin。
+- 清除 X-Caller-*（User-Id、User-Uuid、Admin）、X-Internal-*（Service-Token、Contract-Version）、X-Remaining-Budget-Ms、X-Operation-Id。
+- 清除 Forwarded、Proxy-Client-IP、WL-Proxy-Client-IP、HTTP_CLIENT_IP，重新生成 X-Forwarded-For、X-Real-IP、X-Forwarded-Host 和 X-Forwarded-Proto。

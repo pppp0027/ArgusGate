@@ -24,3 +24,7 @@ mvn -B -ntp -pl gateway-core -am -Dsurefire.failIfNoSpecifiedTests=false -Dtest=
 ## 1.2 可信代理
 
 沿用 1.1 的 Maven 命令，选择器为 `ClientIpResolverTest,RateLimitDimensionResolverTest,RateLimitIntegrationTest,HttpHeaderPolicyTest,HttpForwardingIntegrationTest,GatewayPropertiesTest,LlmGatewayIntegrationTest`，152 通过，失败和跳过均为 0。原版伪造地址拼接测试红 2 项。真实 Netty 限流入口经可信代理依次收到 200、200、429，直连伪造收到 200、429、429。覆盖 IPv4/IPv6、多字段链、CIDR、畸形代理和 X-Real-IP。
+
+## 1.3 身份头
+
+沿用 1.1 的 Maven 命令，选择器为 `HttpHeaderPolicyTest,HttpForwardingIntegrationTest,LlmGatewayIntegrationTest`，52 通过，失败和跳过均为 0。伪造请求在修复前命中 1 项失败。隔离上游检查重复混合大小写头和内部身份值已剥离，路由为 public、traceId 唯一，业务 Authorization 透传。清单见配置参考。
