@@ -67,7 +67,7 @@ public final class NettyHttpServer implements SmartLifecycle {
                     .childOption(ChannelOption.TCP_NODELAY, true)
                     .childOption(ChannelOption.SO_KEEPALIVE, true)
                     .childHandler(new NettyHttpChannelInitializer(
-                            (int) properties.getServer().getMaxRequestSize().toBytes(), service))
+                            properties.getServer(), service))
                     .handler(new ChannelInboundHandlerAdapter() {
                         @Override
                         public void channelRead(ChannelHandlerContext ctx, Object message) {

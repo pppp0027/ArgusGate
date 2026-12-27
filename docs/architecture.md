@@ -2,7 +2,7 @@
 
 ## 当前阶段
 
-Netty 适配请求后固定配置快照，依次执行访问日志、路由、鉴权、限流和可选的灰度归属决策。普通 HTTP 与 Dubbo 复用熔断、实例选择和有限重试。LLM 在独立执行器中处理 Token 配额、主备部署与 SSE。熔断状态留在进程内，Redis 承载共享限流桶和独立的每日 Token 配额。管理面提供健康检查、指标和只读配置快照。
+Netty 接收请求头时固定配置快照，依次执行访问日志、路由、鉴权、限流和可选的灰度归属决策。普通 HTTP 与 Dubbo 复用熔断、实例选择和有限重试。LLM 在独立执行器中处理 Token 配额、主备部署与 SSE。熔断状态留在进程内，Redis 承载共享限流桶和独立的每日 Token 配额。管理面提供健康检查、指标和只读配置快照。
 
 默认使用静态 YAML，启用 Nacos 后使用远程完整 JSON。SDK 注册下游端点，配置中心使用 PostgreSQL 保存版本、发布状态、Outbox、审计和幂等记录，工作器通过 Nacos CAS 发布。网关独立复核候选并原子更新，在途请求继续使用原快照。
 
@@ -63,7 +63,7 @@ SDK 依赖 Spring Boot 自动配置、Spring Context、SLF4J 与 Nacos Client 3.
   -> ResilientUpstreamExecutor（终端：熔断准入、总预算、每次尝试、退避与取消编排）
      -> CircuitBreakerRegistry（按 routeId 准入，最终按逻辑请求记录一次）
      -> UpstreamTargetResolver -> ServiceDirectory（每次尝试重新选择，排除已尝试/摘除实例）
-     -> HttpUpstreamInvoker（单次异步 HTTP，时限覆盖完整响应体）
+     -> HttpUpstreamInvoker（单次异步 HTTP，时限覆盖聚合响应体或 SSE 首块）
      -> 上游（当前为 demo-provider 的 /echo/**）
      -> ServiceDirectory（按本次尝试结果更新被动健康）
      -> 可重试失败且方法/预算允许时，异步退避后回到实例选择
@@ -226,7 +226,7 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 
 `OWNER` 与 `API_KEY` 分开，是因为两者保护的对象不同：`API_KEY` 按单把 Key 计数，适合 Key 级配额和问题定位；`OWNER` 按调用方聚合，同一 owner 轮换或新增 Key 不能绕过限流。两者都只使用鉴权成功后的可信身份，未认证请求不消耗令牌。
 
-`CLIENT_IP` 只使用 Netty 连接的远端地址，不使用客户端提交的 `X-Forwarded-For`。当前没有可信代理链配置，转发头可以被任意客户端伪造，信任它会让攻击者通过换头绕过 IP 桶。远端地址缺失或空白时归一为共享的 `unknown` 桶，不伪造 IP，也不返回 500。可信代理链解析不在当前范围内。
+普通 HTTP 的 `CLIENT_IP` 以 TCP 对端为信任起点。`argusgate.server.trusted-proxies` 为启动时读取的地址或 CIDR 列表，默认空。例如 `["192.0.2.10", "2001:db8::/64"]`。只有可信对端才从右向左解析 X-Forwarded-For，取首个非可信地址。链内无候选时采用单个有效的 X-Real-IP，畸形链退回对端。限流和上游 X-Forwarded-For、X-Real-IP 共用解析结果。边缘反代应覆盖外部地址头。LLM 入口使用原连接地址。
 
 `FAIL_OPEN` 优先保证可用性：Redis 故障、超时、非法返回或并发已满时放行，但不能保证故障期间的限流强度；`FAIL_CLOSED` 优先保护下游：同类故障返回 503，代价是 Redis 故障被放大为限流路由不可用。两种模式都把结果记为 `degraded`；`rejected` 只表示令牌不足的 429。未限流路由不受 Redis 故障影响，恢复后自动恢复判断，不需要重启。故障期间不实现 Redis 熔断器、本地令牌桶兜底、排队或自动重试。
 
@@ -240,7 +240,7 @@ Redis Key 对路由 ID、维度类型和维度值做长度前缀编码后计算 
 
 `ResilientUpstreamExecutor` 是终端容错编排边界，组合熔断准入、目标解析、单次 HTTP 调用、尝试级健康反馈、延迟重试和最终逻辑结果。`GatewayRequestProcessor` 仍只负责请求边界，`HttpUpstreamInvoker` 只构造并发送一次请求、处理头与完整响应超时。`RetryDecision`、`BackoffCalculator`、`SlidingWindow` 和 `CircuitBreaker` 不依赖 Netty、Nacos、Redis 或 JDK HTTP 类型；`UpstreamFailureClassifier` 在适配层把客户端异常转为规则可识别的故障类别。
 
-连接超时沿用全局配置并映射为 502；路由 timeout 约束从发起尝试到完整响应体接收，响应超时映射为 504。终端开始时以单调时钟固定总预算 `timeout × max-attempts + Σ min(initial-backoff × 2^(i-1), max-backoff)`，每次尝试使用 timeout 与剩余时间的较小值。实际退避在 `[base/2, base]` 中等抖动，base 为 0 则不等待；退避也消耗总预算。剩余时间不足以退避并开始新尝试时保留最后一次失败，超时取消对应 exchange，迟到响应不能覆盖已经完成的结果。
+连接超时沿用全局配置并映射为 502；路由 timeout 约束从发起尝试到聚合响应体或 SSE 首块接收，响应超时映射为 504。终端开始时以单调时钟固定总预算 `timeout × max-attempts + Σ min(initial-backoff × 2^(i-1), max-backoff)`，每次尝试使用 timeout 与剩余时间的较小值。实际退避在 `[base/2, base]` 中等抖动，base 为 0 则不等待；退避也消耗总预算。剩余时间不足以退避并开始新尝试时保留最后一次失败，超时取消对应 exchange，迟到响应不能覆盖已经完成的结果。
 
 重试资格同时要求安全方法和可重试失败：只允许 `GET`、`HEAD`、`OPTIONS`；只处理连接失败/连接超时、响应超时、上游 502/503/504。其他方法即使带 `Idempotency-Key` 也不重试；其他状态码（包括 500）、内部错误、无实例、熔断拒绝、路由/鉴权/限流失败和取消也不重试。每次重建请求，沿用同一请求体、可信身份和 traceId，原始 Key 仍被移除。鉴权与限流在终端前执行一次，因此重试不重复扣令牌。
 
@@ -625,3 +625,15 @@ ArgusGate 的目标是把网关核心机制做成可讲清、可测试、可排�
 | `PublicationWorker` / PostgreSQL | 期望/确认状态、Outbox、租约、审计、幂等与 Nacos CAS 发布 | 租约凭证防止旧执行者提交；漂移进入 CONFLICT 不强制覆盖；不承诺网关已应用 |
 | `gateway-sdk` | 端点扫描、批量注册、共享客户端、有序注销 | 失败组尽量清理并逆序回滚；注销为尽力保证；只注册实例不发布路由 |
 | 生命周期与资源 | `GatewayShutdownLifecycle`、`InFlightRequests`、Netty EventLoop、有界 Dubbo 线程池、ByteBuf 引用 | 停机先停止接收、readiness 降级、有界等待后取消；阻塞调用不占 EventLoop；入站请求自动释放，出站响应按引用计数写回 |
+
+### 普通 HTTP SSE
+
+可带正文的 2xx 事件流使用 JDK BodySubscriber 预读一个非空投递批次，首块前失败沿用 HTTP 重试资格和单次时限。错误状态沿用原状态码与响应体处理。交接后，ResponseStream 与 StreamWriter 负责写出、取消和终态。按字节转发，每次写成功且通道可写才请求下一批，单批拷贝上限 64 KiB，异常大批次终止连接。每次等待上游数据启动独立空闲计时，下游背压期间暂停拉取。流中异常关闭连接，由现有请求指标和访问日志记录终态。尝试与熔断在交接时结算，逻辑请求在流结束时结算。
+
+### HTTP 请求体准入
+
+Netty 解码后、聚合前按方法与原始路径匹配同一份配置快照。Content-Length 在 100 Continue 前校验，分块正文逐块扣减。单个监听器的 RequestBodyBudget 由所有连接共享，锁内仅做预留与归还。大于默认上限的请求按声明长度预留，分块请求按路由上限预留。每条连接按 HTTP/1 顺序排队，最终响应头写出时释放一项，断连归还剩余项。该预算计量逻辑正文；聚合缓冲、转发拷贝、JDK 客户端、Netty 池和 JVM 本身另占内存。
+
+### 路由指标窗口
+
+ConsoleMetricsSampler 每个采样周期仅读取一次现有 Meter 的增量。按 route 标签合并不同 method、status、outcome 序列，保留有变化的路由和全局累计。ConsoleMetricsWindow 用同一时间轴计算全局与选定路由的 QPS 和延迟，空闲区间也计入分母。ConsoleEndpoint 从当前配置派生可查询路由，查询只读采样结果。

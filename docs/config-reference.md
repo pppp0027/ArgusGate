@@ -38,7 +38,8 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 | 配置项 | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `port` | int | `8080` | Netty HTTP 监听端口；`0` 表示系统分配随机端口，主要用于测试 |
-| `max-request-size` | DataSize | `1MB` | 单个请求体上限，超过返回 `413 PAYLOAD_TOO_LARGE`，不会先完整聚合超大请求 |
+| `max-request-size` | DataSize | `1MB` | 缺省请求体上限，超过返回 `413 PAYLOAD_TOO_LARGE` |
+| `large-request-budget` | DataSize | `128MB` | 超过缺省上限的大请求在途正文预算，正数，耗尽返回 503 |
 
 `port` 必须为 `0` 到 `65535`。`max-request-size` 必须为正数且不超过 `2147483647B`。
 
@@ -73,7 +74,7 @@ Nacos 模式额外维护两个内容摘要：最近处理摘要和当前生效�
 | `connect-timeout` | Duration | `2s` | 建立上游连接的超时时间；连接超时返回 `502 BAD_GATEWAY` |
 | `response-timeout` | Duration | `3s` | 未声明路由 `resilience.timeout` 时的单次完整响应时限，超时返回 `504 GATEWAY_TIMEOUT` |
 
-两个超时都必须至少为 `1ms`。`connect-timeout` 继续控制 TCP 连接建立；路由超时不替换它。响应时限覆盖响应头和完整响应体，不以收到响应头为完成。
+两个超时都必须至少为 `1ms`。`connect-timeout` 继续控制 TCP 连接建立；路由超时不替换它。响应时限覆盖完整聚合响应或普通 SSE 首个非空数据块。普通 HTTP 上游返回带正文的 2xx `text/event-stream` 时自动流式转发。启动参数 `argusgate.upstream.sse-idle-timeout` 默认 `6m`、最小 `1ms`，控制首块之后有读需求时的空闲上限。
 
 ## argusgate.dubbo
 
@@ -394,6 +395,7 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 | `strip-prefix` | int | 否（默认 `0`） | 转发前移除的路径段数，必须非负且不超过路径模式字面部分的段数 |
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
+| `max-request-size-bytes` | integer | 否 | 普通 HTTP 单次请求体上限，1～2147483647 字节，省略继承 server.max-request-size，YAML 与 JSON 同名 |
 | `resilience` | object | 否 | 路由容错策略；至少包含 `timeout`、`retry`、`circuit-breaker` 之一，不接受空对象 |
 | `gray` | object | 否 | 灰度路由策略；仅服务发现目标（`lb://` 或 Dubbo）允许，字段见下文 |
 
@@ -558,7 +560,7 @@ YAML 使用时长字符串，Nacos JSON 使用整数毫秒字段 `refill-period-
 - `ROUTE`：同一路由共享一个桶；
 - `API_KEY`：按路由和可信 `keyId` 分桶，同一 owner 的多把 Key 分别计数；
 - `OWNER`：按路由和可信 `owner` 分桶，Key 轮换不能绕过限流；
-- `CLIENT_IP`：按路由和 Netty 连接的远端地址分桶，不信任 `X-Forwarded-For`；远端地址为 `null` 或空白时归一为共享的 `unknown` 桶，不返回 500。
+普通 HTTP 的 `CLIENT_IP` 以 TCP 对端为信任起点。`argusgate.server.trusted-proxies` 为启动时读取的地址或 CIDR 列表，默认空。例如 `["192.0.2.10", "2001:db8::/64"]`。只有可信对端才从右向左解析 X-Forwarded-For，取首个非可信地址。链内无候选时采用单个有效的 X-Real-IP，畸形链退回对端。限流和上游 X-Forwarded-For、X-Real-IP 共用解析结果。边缘反代应覆盖外部地址头。LLM 入口使用原连接地址。
 
 `API_KEY` 和 `OWNER` 只能用于 `auth-policy: API_KEY` 的路由；公开路由使用这两种维度会在配置编译阶段被拒绝，不会等到请求到达才发现没有身份。
 
@@ -901,3 +903,30 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 ## 已知边界与后续范围
 
 主动健康探活、跨网关共享熔断、慢调用熔断、熔断管理 API、隔离舱和请求排队尚未实现。普通令牌桶按每逻辑请求消耗 1 个令牌，与 LLM Token 配额独立。暂不支持本地限流兜底、Dubbo Triple、Dubbo 流式调用及回调。配置中心接管后不提供重新导入、强制覆盖与自动漂移修复。普通 HTTP 上游响应体上限尚未实现，Dubbo 返回结果采用本文的 1 MiB 上限。
+
+### 普通 HTTP 请求头边界
+
+核对 ZhiMesh 的 TokenFilter、ExtApiAuthFilter、TraceFilter、IPAddressUtil、InternalKnowledgeHeaders 和 InternalServiceAuthFilter 后，按大小写无关的名字处理所有重复值。
+
+- 保留业务 Authorization。清除外部 X-API-Key、X-Gateway-*、X-Route-Id，按认证结果生成 X-Gateway-Api-Key-Id 和 X-Gateway-Owner。路由名符合 `[A-Za-z0-9._-]+` 时写 X-Gateway-Route-Id。X-Trace-Id 只写网关校验或生成的单值。
+- 清除 X-User-*（含 Id、Uuid）、X-Team、X-Team-*、X-Role、X-Role-*、X-Roles、X-Admin、X-Is-Admin。
+- 清除 X-Caller-*（User-Id、User-Uuid、Admin）、X-Internal-*（Service-Token、Contract-Version）、X-Remaining-Budget-Ms、X-Operation-Id。
+- 清除 Forwarded、Proxy-Client-IP、WL-Proxy-Client-IP、HTTP_CLIENT_IP，重新生成 X-Forwarded-For、X-Real-IP、X-Forwarded-Host 和 X-Forwarded-Proto。
+
+### ZhiMesh 上传示例
+
+```yaml
+argusgate:
+  server:
+    large-request-budget: 128MB
+  routes:
+    - route-id: zhimesh-upload
+      path-pattern: /api/upload/**
+      methods: [POST]
+      upstream-uri: http://core:9999
+      strip-prefix: 1
+      auth-policy: NONE
+      max-request-size-bytes: 23068672
+```
+
+路径按 S1-B 实际控制器映射配置。22 MiB 为 20 MiB 整次请求额外预留 2 MiB 的 multipart 编码空间，业务仍按实际 multipart 限制整次 20 MiB、单文件 10 MiB。超出路由上限由网关直接拒绝；业务拒绝原样转发。发布含此字段的配置前先升级读取端，回滚先恢复旧配置。

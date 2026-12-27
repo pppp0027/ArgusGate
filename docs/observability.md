@@ -21,7 +21,8 @@
 | `GET /actuator/health/readiness` | 是否可以接收并处理业务请求 |
 | `GET /actuator/prometheus` | Prometheus 文本格式指标 |
 | `GET /actuator/configsnapshot` | 当前进程实际加载的配置快照 |
-| `GET /actuator/console/metrics?window=5m` | 当前进程的请求、治理与 LLM 窗口统计 |
+| `GET /actuator/console/metrics?window=5m` | 当前进程的请求、治理与 LLM 窗口统计及可选 routeIds |
+| `GET /actuator/console/metrics?window=5m&routeId=zhimesh` | 指定配置路由的 QPS、请求数、状态码、结果、延迟与治理事件 |
 | `GET /actuator/console/instances?page=1&size=50` | 按服务分组的脱敏实例目录及被动健康状态 |
 | `GET /actuator/console/logs` | 内存环形缓冲内的脱敏访问日志检索（容量 `1000` 条、保留 `30m`、单页上限 `100`） |
 | `GET /actuator/console/llm-quota` | 按 `routeId`、`model`、`keyHash` 查询当日 LLM Token 用量、余量与成本累计 |
@@ -453,3 +454,11 @@ counter 历史在进程重启后清零；gauge 在路由/服务删除后被清�
 校验和创建草稿可带 `X-Base-Version`（不可变版本 UUID）。缺少 key-hash 时，中心仅按基准版本中相同 key-id 补全。新增或换密通过独立粘贴框提交新哈希，编辑器、Diff 和列表均隐藏哈希。创建草稿的幂等摘要包含基准 UUID。保存、发布、回滚复用既有 POST 接口和 Idempotency-Key，重试同一请求复用键。发布与回滚提交确认时看到的 expectedRevision，202 后轮询中心状态，网关实际应用情况以配置快照为准。首次接管已有 Nacos 配置按 [部署步骤](../deploy/README.md#3-启动配置中心并接管现有配置) 导入基线。
 
 错误体含 code、requestId、message 和可选 field。400 按 field 定位 JSON，401 重新登录，403 检查控制台请求头或完整内容权限，409 REVISION_CONFLICT 需刷新并重新核对，429 按 Retry-After 等待，503 检查 PostgreSQL 等依赖后重试。漂移 CONFLICT 需管理员恢复已确认内容后重新发布，前置任务未决时先核查任务与审计。
+
+## Console 按路由查询
+
+在总览选择路由和 5m、15m、1h 窗口。每 5 秒采集已完成逻辑请求的增量，按 5、15、60 秒分桶，QPS 使用实际采样时长，P50/P95/P99 按累积直方图桶插值，单位 ms。SSE 延迟计至结束或中止。全局 LLM 用量仅在全部路由视图展示。
+
+查询只接受当前配置中能映射到唯一 `route` 标签的 routeId。保留标签 `unmatched` 及归一化后冲突的名称仅进入全局视图。未知或歧义名称返回 400。请求路径、用户、traceId 只用于查日志。历史最多保留 720 个采样区间，当前窗口没有请求时返回空 QPS 序列。
+
+可复现示例见 `ConsoleEndpointTest.routeQuerySeparatesLatencyStatusesAndQpsAndRejectsUnknownIds`。同一 5 秒区间全局 15 次，选择 zhimesh 后返回 5 次 200、QPS 1.0。使用 10 和 100 ms 的测试桶，插值得到 P50 5.0、P95 9.5 ms。

@@ -152,7 +152,8 @@ public class GatewayConfiguration {
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
-        return new HttpUpstreamInvoker(client, properties.getUpstream().getResponseTimeout(), new HttpHeaderPolicy());
+        return new HttpUpstreamInvoker(client, properties.getUpstream().getResponseTimeout(),
+                new HttpHeaderPolicy(), properties.getUpstream().getSseIdleTimeout());
     }
 
     @Bean

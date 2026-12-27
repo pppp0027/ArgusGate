@@ -35,7 +35,7 @@ final class StreamWriter implements Flow.Subscriber<byte[]> {
         if (stream.isFinished()) {
             return;
         }
-        DefaultHttpResponse headers = new DefaultHttpResponse(version, HttpResponseStatus.OK);
+        DefaultHttpResponse headers = new DefaultHttpResponse(version, HttpResponseStatus.valueOf(response.status()));
         response.headers().forEach((name, values) -> headers.headers().set(name, values));
         headers.headers().remove(HttpHeaderNames.CONTENT_LENGTH);
         HttpUtil.setTransferEncodingChunked(headers, version.equals(HttpVersion.HTTP_1_1));

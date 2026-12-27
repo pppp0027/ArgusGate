@@ -6,6 +6,7 @@ import { client } from '@/api/client'
 import { useMetricsStore } from '@/stores/metrics'
 
 const empty = {
+  routeIds: ['zhimesh', 'other'],
   requestCount: 0,
   qps: [],
   latencyMs: { p50: 0, p95: 0, p99: 0 },
@@ -30,7 +31,8 @@ beforeEach(async () => {
           components: { argusgateReadiness: { details: { configVersion: 7, components: [] } } },
         },
       }
-    return { data: { ...empty, window: (options?.params as { window: string }).window } }
+    const params = options?.params as { window: string; routeId?: string }
+    return { data: { ...empty, ...params } }
   })
 })
 afterEach(() => {
@@ -120,4 +122,30 @@ it.each([
   await expect.poll(() => root.querySelector('[role=alert]')?.textContent).toContain(message)
   root.querySelector<HTMLButtonElement>('[role=alert] button')!.click()
   await expect.poll(() => root.textContent).toContain('窗口内暂无请求')
+})
+
+it('按路由切换指标并在更换窗口后保留选择', async () => {
+  app.mount(root)
+  const select = () => root.querySelector<HTMLSelectElement>('select[aria-label="指标路由"]')!
+  await expect.poll(() => select()?.options.length).toBe(3)
+  select().value = 'zhimesh'
+  select().dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(get).toHaveBeenCalledWith(
+    '/console/metrics',
+    expect.objectContaining({ params: { window: '5m', routeId: 'zhimesh' } }),
+  )
+  await useMetricsStore().select('15m')
+  expect(select().value).toBe('zhimesh')
+  expect(get).toHaveBeenCalledWith(
+    '/console/metrics',
+    expect.objectContaining({ params: { window: '15m', routeId: 'zhimesh' } }),
+  )
+  select().value = ''
+  select().dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(get).toHaveBeenLastCalledWith(
+    '/console/metrics',
+    expect.objectContaining({ params: { window: '15m' } }),
+  )
 })

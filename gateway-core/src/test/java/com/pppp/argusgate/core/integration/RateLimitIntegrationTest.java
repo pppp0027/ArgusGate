@@ -26,6 +26,10 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.pppp.argusgate.core.auth.ApiKeyFilter;
 import com.pppp.argusgate.model.config.GatewayConfigCapabilities;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
+import com.pppp.argusgate.core.config.GatewayProperties;
+import com.pppp.argusgate.core.lifecycle.GatewayLifecycleState;
+import com.pppp.argusgate.core.lifecycle.InFlightRequests;
+import com.pppp.argusgate.core.server.NettyHttpServer;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
 import com.pppp.argusgate.core.error.GatewayException;
@@ -457,6 +461,44 @@ class RateLimitIntegrationTest {
         GatewayRequestProcessor processor = GatewayTestProcessors.create(store, filters, invoker,
                 Duration.ofSeconds(1), new GatewayErrors(MAPPER));
         return new Fixture(processor, store, checker, forwarded);
+    }
+
+    @Test
+    void onlyWhitelistedPeerCanSplitClientIpBuckets() throws Exception {
+        for (boolean trusted : List.of(false, true)) {
+            var properties = new GatewayProperties();
+            properties.getServer().setPort(0);
+            if (trusted) {
+                properties.getServer().setTrustedProxies(List.of("127.0.0.0/8"));
+            }
+            var seen = java.util.concurrent.ConcurrentHashMap.<String>newKeySet();
+            RateLimitChecker checker = (id, policy, address) -> CompletableFuture.completedFuture(
+                    new RateLimitDecision(seen.add(address), 0, 1000, 1000));
+            var policy = new RateLimitPolicy(1, 1, Duration.ofMinutes(1), RateLimitDimension.CLIENT_IP);
+            var route = new Route("ip", "/ip", Set.of("GET"), URI.create("http://localhost:8082"),
+                    0, AuthPolicy.NONE, policy);
+            var store = new GatewayConfigStore(new GatewayConfigCandidate(List.of(route), List.of()),
+                    Clock.systemUTC(), new GatewayConfigCapabilities(true, true), null);
+            var inFlight = new InFlightRequests();
+            var processor = new GatewayRequestProcessor(store, List.of(new RouteFilter(),
+                    new RateLimitFilter(checker, true, RateLimitFailureMode.FAIL_CLOSED, GatewayMetrics.NOOP)),
+                    context -> CompletableFuture.completedFuture(new GatewayResponse(200, Map.of(), new byte[0])),
+                    new GatewayErrors(MAPPER), inFlight, GatewayMetrics.NOOP);
+            var server = new NettyHttpServer(properties, processor, inFlight, new GatewayLifecycleState());
+            server.start();
+            try {
+                var client = HttpClient.newHttpClient();
+                var statuses = new ArrayList<Integer>();
+                for (String address : List.of("192.0.2.1", "192.0.2.2", "192.0.2.1")) {
+                    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/ip"))
+                            .header("X-Forwarded-For", address).build();
+                    statuses.add(client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode());
+                }
+                assertThat(statuses).containsExactly(200, trusted ? 200 : 429, 429);
+            } finally {
+                server.stop();
+            }
+        }
     }
 
     private static HttpClient successfulClient(AtomicInteger forwarded) {

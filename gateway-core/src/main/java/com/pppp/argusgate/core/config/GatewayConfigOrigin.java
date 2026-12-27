@@ -54,6 +54,9 @@ public record GatewayConfigOrigin(String source, String revision) {
                 field(digest, route.upstreamUri().toASCIIString());
             }
             field(digest, Integer.toString(route.stripPrefix()));
+            if (route.maxRequestSizeBytes() != null) {
+                field(digest, "max-request-size-bytes:" + route.maxRequestSizeBytes());
+            }
             field(digest, route.authPolicy().name());
             var rateLimit = route.rateLimitPolicy();
             if (rateLimit == null) {

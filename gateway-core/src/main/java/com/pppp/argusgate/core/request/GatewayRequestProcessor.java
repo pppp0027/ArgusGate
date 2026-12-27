@@ -14,6 +14,7 @@ import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.error.GatewayException;
 import com.pppp.argusgate.core.filter.AccessLogFilter;
 import com.pppp.argusgate.core.filter.FilterChain;
 import com.pppp.argusgate.core.filter.GatewayFilter;
@@ -49,13 +50,25 @@ public final class GatewayRequestProcessor {
         this.chain = new FilterChain(filters, terminal, errors);
     }
 
+    public GatewayConfigSnapshot snapshot() {
+        return configStore.current();
+    }
+
     public CompletableFuture<GatewayResponse> process(GatewayRequest request) {
-        GatewayConfigSnapshot snapshot = configStore.current();
+        return process(request, snapshot());
+    }
+
+    public CompletableFuture<GatewayResponse> process(GatewayRequest request, GatewayConfigSnapshot snapshot) {
         return execute(new RequestContext(request, snapshot));
     }
 
     public CompletableFuture<GatewayResponse> reject(GatewayErrorCode code, String method, String target, String traceId) {
-        GatewayConfigSnapshot snapshot = configStore.current();
+        return reject(code, method, target, traceId, snapshot());
+    }
+
+    public CompletableFuture<GatewayResponse> reject(GatewayErrorCode code, String method, String target,
+                                                     String traceId, GatewayConfigSnapshot admission) {
+        GatewayConfigSnapshot snapshot = admission == null ? snapshot() : admission;
         URI parsed = null;
         try {
             parsed = target == null ? null : URI.create(target);
@@ -64,7 +77,16 @@ public final class GatewayRequestProcessor {
         }
         GatewayRequest request = new GatewayRequest(method == null ? "-" : method, parsed, Map.of(),
                 new byte[0], "unknown", traceId);
-        return execute(new RequestContext(request, code, snapshot));
+        var context = new RequestContext(request, code, snapshot);
+        if (parsed != null && parsed.getRawPath() != null && !parsed.isAbsolute()
+                && (code == GatewayErrorCode.PAYLOAD_TOO_LARGE || code == GatewayErrorCode.SERVICE_UNAVAILABLE)) {
+            try {
+                context.routeMatch(snapshot.routes().match(request.method(), parsed.getRawPath()));
+            } catch (GatewayException unmatched) {
+                // Keep the original admission error and the unmatched metric label.
+            }
+        }
+        return execute(context);
     }
 
     public GatewayResponse error(GatewayErrorCode code, String traceId) {

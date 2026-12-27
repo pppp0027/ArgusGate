@@ -11,9 +11,12 @@ import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 
+import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.error.GatewayErrorCode;
 import com.pppp.argusgate.core.error.GatewayErrors;
+import com.pppp.argusgate.core.request.ClientIpResolver;
 import com.pppp.argusgate.core.request.GatewayRequest;
 import com.pppp.argusgate.core.request.GatewayResponse;
 import com.pppp.argusgate.core.request.GatewayRequestProcessor;
@@ -35,12 +38,21 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
 
     private static final int MAX_PIPELINED_REQUESTS = 8;
     private final GatewayRequestProcessor service;
+    private final ClientIpResolver addresses;
+    private final Supplier<GatewayConfigSnapshot> snapshot;
     private final Deque<Pending> pending = new ArrayDeque<>();
     private CompletableFuture<GatewayResponse> active;
     private StreamWriter writer;
     private boolean closing;
 
     public GatewayHttpHandler(GatewayRequestProcessor service) {
+        this(service, new ClientIpResolver(List.of()), service::snapshot);
+    }
+
+    public GatewayHttpHandler(GatewayRequestProcessor service, ClientIpResolver addresses,
+                              Supplier<GatewayConfigSnapshot> snapshot) {
+        this.snapshot = snapshot;
+        this.addresses = addresses;
         this.service = service;
     }
 
@@ -65,9 +77,13 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             String remote = ctx.channel().remoteAddress() instanceof InetSocketAddress address
                     ? address.getAddress().getHostAddress() : "unknown";
             // The HTTP/1 decoder maps each header octet to the corresponding Latin-1 character.
-            GatewayRequest adapted = new GatewayRequest(request.method().name(), URI.create(request.uri()),
+            URI target = URI.create(request.uri());
+            if (!"/v1/chat/completions".equals(target.getRawPath())) {
+                remote = addresses.resolve(remote, headers);
+            }
+            GatewayRequest adapted = new GatewayRequest(request.method().name(), target,
                     headers, body, remote, traceId, java.nio.charset.StandardCharsets.ISO_8859_1);
-            enqueue(ctx, new Pending(adapted, null, request.protocolVersion(), HttpUtil.isKeepAlive(request), head));
+            enqueue(ctx, new Pending(adapted, null, request.protocolVersion(), HttpUtil.isKeepAlive(request), head, snapshot.get()));
         } catch (IllegalArgumentException exception) {
             reject(ctx, new RejectedRequest(GatewayErrorCode.BAD_REQUEST,
                     request.method().name(), request.uri(), traceId));
@@ -76,7 +92,7 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
     }
 
     private void reject(ChannelHandlerContext ctx, RejectedRequest rejected) {
-        enqueue(ctx, new Pending(null, rejected, HttpVersion.HTTP_1_1, false, "HEAD".equals(rejected.method())));
+        enqueue(ctx, new Pending(null, rejected, HttpVersion.HTTP_1_1, false, "HEAD".equals(rejected.method()), snapshot.get()));
     }
 
     @Override
@@ -113,9 +129,9 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
             }
             return;
         }
-        active = next.rejection() == null ? service.process(next.request())
+        active = next.rejection() == null ? service.process(next.request(), next.snapshot())
                 : service.reject(next.rejection().code(), next.rejection().method(),
-                        next.rejection().target(), next.rejection().traceId());
+                        next.rejection().target(), next.rejection().traceId(), next.snapshot());
         if (next.request() != null && "/v1/chat/completions".equals(next.request().path())) {
             ctx.channel().config().setAutoRead(true);
         }
@@ -233,6 +249,6 @@ public final class GatewayHttpHandler extends SimpleChannelInboundHandler<FullHt
     public record RejectedRequest(GatewayErrorCode code, String method, String target, String traceId) { }
 
     private record Pending(GatewayRequest request, RejectedRequest rejection, HttpVersion version,
-                           boolean keepAlive, boolean head) {
+                           boolean keepAlive, boolean head, GatewayConfigSnapshot snapshot) {
     }
 }

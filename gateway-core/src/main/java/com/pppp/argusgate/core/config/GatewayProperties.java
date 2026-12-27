@@ -46,9 +46,13 @@ public class GatewayProperties {
                 || server.maxRequestSize.toBytes() > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("argusgate.server.max-request-size must be between 1B and 2147483647B");
         }
+        if (server.largeRequestBudget == null || server.largeRequestBudget.toBytes() < 1) {
+            throw new IllegalArgumentException("argusgate.server.large-request-budget must be positive");
+        }
         lifecycle.validate();
         validateTimeout(upstream.connectTimeout, "connect-timeout");
         validateTimeout(upstream.responseTimeout, "response-timeout");
+        validateTimeout(upstream.sseIdleTimeout, "sse-idle-timeout");
         instanceHealth.validate();
         if (redis.enabled) {
             redis.validate();
@@ -81,7 +85,7 @@ public class GatewayProperties {
             try {
                 result.add(new Route(item.routeId, item.pathPattern,
                         item.methods == null ? null : new LinkedHashSet<>(item.methods),
-                        item.toTarget(), item.stripPrefix, policy, rateLimit, resilience, gray));
+                        item.toTarget(), item.stripPrefix, policy, rateLimit, resilience, gray, item.maxRequestSizeBytes));
             } catch (IllegalArgumentException exception) {
                 throw new IllegalArgumentException(prefix + "." + exception.getMessage());
             }
@@ -182,6 +186,13 @@ public class GatewayProperties {
     public static class Server {
         private int port = 8080;
         private DataSize maxRequestSize = DataSize.ofMegabytes(1);
+        private DataSize largeRequestBudget = DataSize.ofMegabytes(128);
+        private List<String> trustedProxies = List.of();
+
+        public DataSize getLargeRequestBudget() { return largeRequestBudget; }
+        public void setLargeRequestBudget(DataSize value) { largeRequestBudget = value; }
+        public List<String> getTrustedProxies() { return trustedProxies; }
+        public void setTrustedProxies(List<String> proxies) { trustedProxies = List.copyOf(proxies); }
 
         public int getPort() { return port; }
         public void setPort(int port) { this.port = port; }
@@ -193,6 +204,10 @@ public class GatewayProperties {
         private Duration connectTimeout = Duration.ofSeconds(2);
         private Duration responseTimeout = Duration.ofSeconds(3);
 
+        private Duration sseIdleTimeout = Duration.ofMinutes(6);
+
+        public Duration getSseIdleTimeout() { return sseIdleTimeout; }
+        public void setSseIdleTimeout(Duration value) { this.sseIdleTimeout = value; }
         public Duration getConnectTimeout() { return connectTimeout; }
         public void setConnectTimeout(Duration connectTimeout) { this.connectTimeout = connectTimeout; }
         public Duration getResponseTimeout() { return responseTimeout; }
@@ -362,6 +377,7 @@ public class GatewayProperties {
         private boolean dubboPresent;
         private LlmRouteProperties llm;
         private int stripPrefix;
+        private Integer maxRequestSizeBytes;
         private String authPolicy;
         private RateLimitProperties rateLimit;
         private ResilienceProperties resilience;
@@ -404,6 +420,8 @@ public class GatewayProperties {
             dubboPresent = true;
             this.dubbo = dubbo;
         }
+        public Integer getMaxRequestSizeBytes() { return maxRequestSizeBytes; }
+        public void setMaxRequestSizeBytes(Integer value) { maxRequestSizeBytes = value; }
         public int getStripPrefix() { return stripPrefix; }
         public void setStripPrefix(int stripPrefix) { this.stripPrefix = stripPrefix; }
         public String getAuthPolicy() { return authPolicy; }

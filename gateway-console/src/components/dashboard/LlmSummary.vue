@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Metrics } from '@/api/types'
 import { formatCost, formatNumber } from '@/utils/format'
-defineProps<{ llm: Metrics['llm'] }>()
+defineProps<{ llm: NonNullable<Metrics['llm']> }>()
 </script>
 
 <template>

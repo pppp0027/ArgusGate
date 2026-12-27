@@ -160,6 +160,9 @@ public final class GatewayConfigJsonCodec {
         } else {
             generator.writeStringField("upstream-uri", route.upstreamUri().toString());
         }
+        if (route.maxRequestSizeBytes() != null) {
+            generator.writeNumberField("max-request-size-bytes", route.maxRequestSizeBytes());
+        }
         if (route.stripPrefix() != 0) {
             generator.writeNumberField("strip-prefix", route.stripPrefix());
         }
@@ -325,6 +328,7 @@ public final class GatewayConfigJsonCodec {
         UpstreamTarget.Dubbo dubbo = null;
         UpstreamTarget.Llm llm = null;
         Integer strip = null;
+        Integer maxRequestSizeBytes = null;
         String policy = null;
         RateLimitPolicy rateLimit = null;
         ResiliencePolicy resilience = null;
@@ -363,6 +367,10 @@ public final class GatewayConfigJsonCodec {
                 case "methods" -> {
                     duplicate(fields, name, field, parser);
                     methods = readStringArray(parser, field, false);
+                }
+                case "max-request-size-bytes" -> {
+                    duplicate(fields, name, field, parser);
+                    maxRequestSizeBytes = readInt(parser, field);
                 }
                 case "strip-prefix" -> {
                     duplicate(fields, name, field, parser);
@@ -409,7 +417,7 @@ public final class GatewayConfigJsonCodec {
         }
         try {
             return new Route(routeId, pattern, new LinkedHashSet<>(methods), target,
-                    strip == null ? 0 : strip, authPolicy, rateLimit, resilience, gray);
+                    strip == null ? 0 : strip, authPolicy, rateLimit, resilience, gray, maxRequestSizeBytes);
         } catch (IllegalArgumentException exception) {
             throw new IllegalArgumentException(exception.getMessage() + " at " + path + "."
                     + routeField(exception.getMessage()) + location(parser.currentLocation()));
@@ -860,6 +868,9 @@ public final class GatewayConfigJsonCodec {
         }
         if (lower.contains("upstream-uri") || lower.contains("upstream")) {
             return "upstream-uri";
+        }
+        if (lower.contains("max-request-size-bytes")) {
+            return "max-request-size-bytes";
         }
         if (lower.contains("strip-prefix")) {
             return "strip-prefix";

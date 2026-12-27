@@ -3,6 +3,7 @@ package com.pppp.argusgate.core.management;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import com.pppp.argusgate.core.config.GatewayConfigSnapshot;
 import com.pppp.argusgate.core.config.GatewayConfigStore;
@@ -10,6 +11,8 @@ import com.pppp.argusgate.core.llm.quota.TokenQuota;
 import com.pppp.argusgate.core.registry.ServiceDirectory;
 import com.pppp.argusgate.core.registry.ServiceSubscriptionCoordinator;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
+import com.pppp.argusgate.core.observability.MetricLabels;
+import com.pppp.argusgate.model.route.Route;
 import com.pppp.argusgate.model.route.LlmModel;
 import org.springframework.boot.actuate.endpoint.annotation.ReadOperation;
 import org.springframework.boot.actuate.endpoint.annotation.Selector;
@@ -49,7 +52,7 @@ public final class ConsoleEndpoint {
                                        @Nullable String model,
                                        @Nullable String keyHash) {
         return switch (resource) {
-            case "metrics" -> metrics(window == null ? "5m" : window);
+            case "metrics" -> metrics(window == null ? "5m" : window, routeId);
             case "instances" -> instances(page == null ? 1 : page, size == null ? 50 : size);
             case "logs" -> logs(traceId, routeId, status, from, to,
                     page == null ? 1 : page, size == null ? AccessLogBuffer.DEFAULT_PAGE_SIZE : size);
@@ -58,9 +61,19 @@ public final class ConsoleEndpoint {
         };
     }
 
-    private WebEndpointResponse<?> metrics(String window) {
+    private WebEndpointResponse<?> metrics(String window, String routeId) {
+        var ids = configs.current().routes().routes().stream().map(Route::routeId).toList();
+        var frequency = ids.stream().collect(Collectors.groupingBy(
+                MetricLabels::route, Collectors.counting()));
+        var selectable = ids.stream().filter(id -> {
+            String label = MetricLabels.route(id);
+            return !label.equals("unmatched") && frequency.get(label) == 1;
+        }).sorted().toList();
+        if (routeId != null && !selectable.contains(routeId)) {
+            return new WebEndpointResponse<>(400);
+        }
         try {
-            return new WebEndpointResponse<>(metrics.snapshot(window));
+            return new WebEndpointResponse<>(metrics.snapshot(window, routeId, selectable));
         } catch (IllegalArgumentException invalidWindow) {
             return new WebEndpointResponse<>(400);
         }

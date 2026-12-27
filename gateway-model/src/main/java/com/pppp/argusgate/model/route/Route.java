@@ -8,7 +8,14 @@ import java.util.Set;
 public record Route(String routeId, String pathPattern, Set<String> methods,
                     UpstreamTarget target, int stripPrefix, AuthPolicy authPolicy,
                     RateLimitPolicy rateLimitPolicy, ResiliencePolicy resiliencePolicy,
-                    GrayPolicy grayPolicy) {
+                    GrayPolicy grayPolicy, Integer maxRequestSizeBytes) {
+
+    public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
+                 int stripPrefix, AuthPolicy authPolicy, RateLimitPolicy rateLimitPolicy,
+                 ResiliencePolicy resiliencePolicy, GrayPolicy grayPolicy) {
+        this(routeId, pathPattern, methods, target, stripPrefix, authPolicy, rateLimitPolicy,
+                resiliencePolicy, grayPolicy, null);
+    }
 
     public Route(String routeId, String pathPattern, Set<String> methods, UpstreamTarget target,
                  int stripPrefix, AuthPolicy authPolicy) {
@@ -80,6 +87,10 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
         methods = Set.copyOf(normalized);
         if (target == null) {
             throw new IllegalArgumentException("upstream-uri target must not be null");
+        }
+        if (maxRequestSizeBytes != null && (maxRequestSizeBytes <= 0
+                || target instanceof UpstreamTarget.Llm || target instanceof UpstreamTarget.Dubbo)) {
+            throw new IllegalArgumentException("max-request-size-bytes requires a positive HTTP body limit");
         }
         if (target instanceof UpstreamTarget.Llm) {
             if (!"/v1/chat/completions".equals(pathPattern)) {

@@ -19,7 +19,20 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
 
 <template>
   <div class="dashboard-bar">
-    <span class="muted">进程内采样窗口与上游依赖健康状态</span>
+    <label class="row">
+      路由
+      <select
+        aria-label="指标路由"
+        :value="metrics.routeId"
+        @change="metrics.selectRoute(($event.target as HTMLSelectElement).value)"
+      >
+        <option value="">全部路由</option>
+        <option v-for="id in metrics.data?.routeIds" :key="id" :value="id">{{ id }}</option>
+        <option v-if="metrics.routeId && !metrics.data" :value="metrics.routeId">
+          {{ metrics.routeId }}
+        </option>
+      </select>
+    </label>
     <div class="toolbar" role="group" aria-label="指标窗口">
       <button
         v-for="(name, key) in windows"
@@ -83,7 +96,7 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
         </dl>
       </section>
     </div>
-    <LlmSummary :llm="metrics.data.llm" />
+    <LlmSummary v-if="metrics.data.llm" :llm="metrics.data.llm" />
   </template>
   <p v-else class="muted" role="status">正在读取网关指标…</p>
 </template>
@@ -96,6 +109,9 @@ const windows = { '5m': '5 分钟', '15m': '15 分钟', '1h': '1 小时' } as co
   gap: 12px;
   flex-wrap: wrap;
   margin-top: -6px;
+}
+select {
+  max-width: min(60vw, 320px);
 }
 .grid {
   display: grid;
