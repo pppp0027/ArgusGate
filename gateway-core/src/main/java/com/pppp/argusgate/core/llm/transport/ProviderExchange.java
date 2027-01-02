@@ -35,6 +35,8 @@ final class ProviderExchange extends CompletableFuture<ProviderReply> implements
 
     private final ScheduledExecutorService timers;
     private final Duration idleTimeout;
+    private final int maxResponseBytes;
+    private final SseFrameTransform frameTransform;
     private final Consumer<ProviderExchange> release;
     private final ByteArrayOutputStream body = new ByteArrayOutputStream();
     private final SseEventDecoder decoder = new SseEventDecoder();
@@ -52,9 +54,12 @@ final class ProviderExchange extends CompletableFuture<ProviderReply> implements
     private volatile boolean stopped;
 
     ProviderExchange(ScheduledExecutorService timers, Duration idleTimeout, boolean stream,
+                     int maxResponseBytes, SseFrameTransform frameTransform,
                      Consumer<ProviderExchange> release, Consumer<String> eventData, Runnable firstByte) {
         this.timers = timers;
         this.idleTimeout = idleTimeout;
+        this.maxResponseBytes = maxResponseBytes;
+        this.frameTransform = frameTransform;
         this.release = release;
         this.eventData = eventData;
         this.firstByte = firstByte;
@@ -81,7 +86,7 @@ final class ProviderExchange extends CompletableFuture<ProviderReply> implements
                 List<String> types = reply.headers().allValues("Content-Type");
                 protocolError = events != null
                         ? types.size() != 1 || !"text/event-stream".equalsIgnoreCase(types.get(0).split(";", 2)[0].trim())
-                        : reply.headers().firstValueAsLong("Content-Length").orElse(0) > ProviderClient.MAX_RESPONSE_BYTES;
+                        : reply.headers().firstValueAsLong("Content-Length").orElse(0) > maxResponseBytes;
             }
             // Even a rejected/late response must be subscribed and cancelled to release the socket.
             reply.body().subscribe(this);
@@ -161,7 +166,7 @@ final class ProviderExchange extends CompletableFuture<ProviderReply> implements
 
     private void collect(List<ByteBuffer> buffers) {
         for (ByteBuffer buffer : buffers) {
-            if (buffer.remaining() > ProviderClient.MAX_RESPONSE_BYTES - body.size()) {
+            if (buffer.remaining() > maxResponseBytes - body.size()) {
                 throw new TransportFailure(Kind.PROTOCOL);
             }
             if (buffer.hasRemaining()) {
@@ -193,8 +198,11 @@ final class ProviderExchange extends CompletableFuture<ProviderReply> implements
                 if (event == null) {
                     break;
                 }
-                batch.add(event);
-                eventData.accept(decoder.payload());
+                String payload = decoder.payload();
+                byte[] outgoing = (frameTransform == SseFrameTransform.IDENTITY || decoder.done() || payload == null)
+                        ? event : frameTransform.apply(event, payload);
+                batch.add(outgoing);
+                eventData.accept(payload);
                 if (!startedBody) {
                     progress();
                     complete(new ProviderReply(status, new byte[0], events, events::cancel, failure));

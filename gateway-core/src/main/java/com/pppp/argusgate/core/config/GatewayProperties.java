@@ -376,6 +376,7 @@ public class GatewayProperties {
         private DubboRouteProperties dubbo;
         private boolean dubboPresent;
         private LlmRouteProperties llm;
+        private Boolean llmCatalog;
         private int stripPrefix;
         private Integer maxRequestSizeBytes;
         private String authPolicy;
@@ -384,14 +385,19 @@ public class GatewayProperties {
         private GrayProperties gray;
 
         private UpstreamTarget toTarget() {
+            int declared = (upstreamUriPresent ? 1 : 0) + (dubboPresent ? 1 : 0)
+                    + (llm != null ? 1 : 0) + (llmCatalog != null ? 1 : 0);
+            if (declared != 1) {
+                throw new IllegalArgumentException("upstream-uri, dubbo, llm or llm-catalog must declare exactly one target");
+            }
             if (llm != null) {
-                if (upstreamUriPresent || dubboPresent) {
-                    throw new IllegalArgumentException("llm conflicts with upstream-uri or dubbo");
-                }
                 return llm.toTarget();
             }
-            if (upstreamUriPresent == dubboPresent) {
-                throw new IllegalArgumentException("upstream-uri or dubbo must declare exactly one target");
+            if (llmCatalog != null) {
+                if (!Boolean.TRUE.equals(llmCatalog)) {
+                    throw new IllegalArgumentException("llm-catalog must be true");
+                }
+                return UpstreamTarget.LlmCatalog.INSTANCE;
             }
             if (dubboPresent) {
                 if (dubbo == null) {
@@ -416,6 +422,8 @@ public class GatewayProperties {
         public DubboRouteProperties getDubbo() { return dubbo; }
         public LlmRouteProperties getLlm() { return llm; }
         public void setLlm(LlmRouteProperties llm) { this.llm = llm; }
+        public Boolean getLlmCatalog() { return llmCatalog; }
+        public void setLlmCatalog(Boolean llmCatalog) { this.llmCatalog = llmCatalog; }
         public void setDubbo(DubboRouteProperties dubbo) {
             dubboPresent = true;
             this.dubbo = dubbo;

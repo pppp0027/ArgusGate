@@ -25,7 +25,7 @@ class LlmProtocolTest {
             """.strip();
 
     private ChatCompletions.Request parse(String query, byte[] body) {
-        return ChatCompletions.parse(new GatewayRequest("POST", URI.create("/v1/chat/completions" + query),
+        return ChatCompletions.INSTANCE.parse(new GatewayRequest("POST", URI.create("/v1/chat/completions" + query),
                 Map.of("Content-Type", List.of("application/json; charset=utf-8")), body, "local", "test"), TARGET);
     }
 

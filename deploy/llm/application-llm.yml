@@ -7,6 +7,7 @@ argusgate:
     enabled: true
     providers:
       provider-a:
+        dialect: OPENAI
         base-url: ${LLM_PROVIDER_A_BASE_URL:https://primary.example.invalid}
         api-key: ${LLM_PROVIDER_A_API_KEY}
         connect-timeout: 5s
@@ -15,23 +16,34 @@ argusgate:
         max-duration: 10m
         input-price-microunits-per-million: 150000
         output-price-microunits-per-million: 600000
+        image-price-microunits-per-image: 40000
+        max-response-bytes: 16777216
       provider-b:
+        dialect: DASHSCOPE
         base-url: ${LLM_PROVIDER_B_BASE_URL:https://fallback.example.invalid}
         api-key: ${LLM_PROVIDER_B_API_KEY}
         connect-timeout: 5s
         first-byte-timeout: 30s
         idle-timeout: 60s
         max-duration: 10m
+        thinking-budgets:
+          low: 1024
+          medium: 4096
+          high: 16384
         input-price-microunits-per-million: 200000
         output-price-microunits-per-million: 800000
+        rerank-price-microunits-per-call: 1000
   routes:
     - route-id: chat
       path-pattern: /v1/chat/completions
       methods: [POST]
       auth-policy: API_KEY
+      max-request-size-bytes: 23068672
       llm:
         models:
           - name: chat-default
+            display-name: Chat Default
+            model-type: chat
             primary: {provider: provider-a, model: model-a}
             fallback: {provider: provider-b, model: model-b}
             quota:
@@ -42,9 +54,88 @@ argusgate:
             failover:
               enabled: true
               statuses: [408, 429, 500, 502, 503, 504]
+            capabilities:
+              input-modalities: [text, image]
+              output-modalities: [text]
+              context-window: 128000
+              max-output-tokens: 4096
+              tool-calling: true
+              structured-output: [json_object, json_schema]
+              web-search: false
+              thinking:
+                mode: OPTIONAL
+                supported-efforts: [low, medium, high]
+                default-effort: none
+                compatible-with-tools: true
+
+    - route-id: llm-embeddings
+      path-pattern: /v1/embeddings
+      methods: [POST]
+      auth-policy: API_KEY
+      llm:
+        models:
+          - name: embedding-default
+            display-name: Embedding Default
+            model-type: embedding
+            primary: {provider: provider-a, model: embedding-a}
+            quota:
+              dimension: OWNER
+              window: DAILY
+              token-limit: 50000000
+            capabilities:
+              input-modalities: [text]
+              output-modalities: [text]
+              context-window: 8191
+            spec:
+              dimension: 1536
+
+    - route-id: llm-images
+      path-pattern: /v1/images/generations
+      methods: [POST]
+      auth-policy: API_KEY
+      llm:
+        models:
+          - name: image-default
+            display-name: Image Default
+            model-type: image_gen
+            primary: {provider: provider-a, model: image-a}
+            quota:
+              dimension: OWNER
+              window: DAILY
+              token-limit: 200
+            capabilities:
+              input-modalities: [text]
+              output-modalities: [image]
+            spec:
+              sizes: ["1024x1024", "1536x1024"]
+              qualities: ["low", "medium", "high"]
+              max-images: 4
+
+    - route-id: llm-models
+      path-pattern: /v1/models
+      methods: [GET]
+      auth-policy: API_KEY
+      llm-catalog: true
+
+    - route-id: llm-rerank
+      path-pattern: /v1/rerank
+      methods: [POST]
+      auth-policy: API_KEY
+      llm:
+        models:
+          - name: rerank-default
+            display-name: Rerank Default
+            model-type: rerank
+            primary: {provider: provider-b, model: rerank-b}
+            quota:
+              dimension: OWNER
+              window: DAILY
+              token-limit: 5000000
+            spec:
+              max-documents: 256
   api-keys:
     - key-id: chat-client
       owner: chat-team
       key-hash: ${LLM_CLIENT_KEY_SHA256}
       status: ACTIVE
-      allowed-routes: [chat]
+      allowed-routes: [chat, llm-embeddings, llm-images, llm-models, llm-rerank]

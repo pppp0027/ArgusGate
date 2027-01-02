@@ -27,7 +27,7 @@ class ApiKeyAuthenticatorTest {
     void validKeyAuthenticatesAndHasRoutePermission() throws Exception {
         ApiKeyAuthenticator authenticator = authenticator(ApiKey.Status.ACTIVE, NOW.plusSeconds(1));
         assertThat(authenticator.authenticate(List.of(TEST_KEY), "demo"))
-                .isEqualTo(new ApiKeyAuthenticator.Result(new ApiKeyIdentity("test", "owner"), null));
+                .isEqualTo(new ApiKeyAuthenticator.Result(new ApiKeyIdentity("test", "owner"), null, Set.of("demo")));
     }
 
     @Test

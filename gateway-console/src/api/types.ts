@@ -1,12 +1,40 @@
 export type MetricsWindow = '5m' | '15m' | '1h'
 
+export interface LlmModelSummary {
+  name: string
+  displayName?: string | null
+  modelType?: 'CHAT' | 'EMBEDDING' | 'RERANK' | 'IMAGE_GEN'
+  capabilities?: {
+    inputModalities?: string[]
+    outputModalities?: string[]
+    contextWindow?: number
+    maxOutputTokens?: number | null
+    toolCalling?: boolean
+    structuredOutput?: string[]
+    webSearch?: boolean
+    thinking?: {
+      mode?: 'NONE' | 'OPTIONAL' | 'ALWAYS_ON'
+      supportedEfforts?: string[]
+      defaultEffort?: 'none' | 'low' | 'medium' | 'high'
+      compatibleWithTools?: boolean
+    }
+  }
+  spec?: {
+    dimension?: number | null
+    maxDocuments?: number | null
+    sizes?: string[]
+    qualities?: string[]
+    maxImages?: number | null
+  }
+}
+
 export interface RouteSummary {
   routeId: string
-  targetKind: 'STATIC' | 'SERVICE' | 'DUBBO' | 'LLM'
+  targetKind: 'STATIC' | 'SERVICE' | 'DUBBO' | 'LLM' | 'LLM_CATALOG'
   serviceName?: string
   interfaceName?: string
   method?: string
-  models?: { name: string }[]
+  models?: LlmModelSummary[]
   authPolicy: string
   rateLimitEnabled: boolean
   resilienceEnabled: boolean

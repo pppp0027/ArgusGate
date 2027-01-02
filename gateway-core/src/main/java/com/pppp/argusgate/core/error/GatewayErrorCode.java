@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.error;
 
 public enum GatewayErrorCode {
     BAD_REQUEST(400, "bad request"),
+    INVALID_CAPABILITY(400, "invalid capability"),
     UNAUTHORIZED(401, "unauthorized"),
     FORBIDDEN(403, "forbidden"),
     ROUTE_NOT_FOUND(404, "route not found"),

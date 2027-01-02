@@ -14,7 +14,8 @@ import com.pppp.argusgate.model.route.LlmModel;
 
 final class LlmAccounting {
     private final RequestContext context;
-    private final ChatCompletions.Request request;
+    private final LlmOperation operation;
+    private final LlmOperation.ParsedRequest request;
     private final TokenQuota quota;
     private final ScheduledExecutorService timers;
     private final LlmMetrics.Handle metrics;
@@ -28,9 +29,10 @@ final class LlmAccounting {
     private boolean possiblyBilled;
     private volatile String statusClass = "-";
 
-    LlmAccounting(RequestContext context, ChatCompletions.Request request, TokenQuota quota,
-                  ScheduledExecutorService timers, LlmMetrics recorder) {
+    LlmAccounting(RequestContext context, LlmOperation operation, LlmOperation.ParsedRequest request,
+                  TokenQuota quota, ScheduledExecutorService timers, LlmMetrics recorder) {
         this.context = context;
+        this.operation = operation;
         this.request = request;
         this.quota = quota;
         this.timers = timers;
@@ -74,7 +76,7 @@ final class LlmAccounting {
     }
 
     void event(String data) {
-        TokenUsage observed = ChatCompletions.eventUsage(data);
+        TokenUsage observed = operation.decodeStreamUsage(data);
         if (observed != null) {
             usage = observed;
         }
@@ -96,8 +98,11 @@ final class LlmAccounting {
         TokenUsage actual = usage;
         boolean conservative = actual == null && (possiblyBilled || primaryUnknown);
         String result = rejected ? "rejected" : "unknown";
-        var cost = actual == null ? null : actual.cost(prices.inputPriceMicrounitsPerMillion(),
-                prices.outputPriceMicrounitsPerMillion());
+        TokenUsage.Cost cost = actual != null && prices != null
+                ? operation.computeCost(actual, prices)
+                : ("success".equals(outcome) && prices != null && operation.endpointKind() == ProviderRegistry.LlmEndpointKind.RERANK
+                && prices.rerankPriceMicrounitsPerCall() > 0
+                ? TokenUsage.fixedCost(prices.rerankPriceMicrounitsPerCall()) : null);
         if (held != null) {
             Long tokens = actual != null ? Long.valueOf(actual.total())
                     : conservative ? Long.valueOf(held.tokens()) : null;
@@ -109,12 +114,24 @@ final class LlmAccounting {
         String role = prices == null ? "none" : failover == null ? "primary" : "fallback";
         long elapsed = context.elapsedNanos();
         long latency = firstWrite == 0 ? firstByte : context.elapsedAt(firstWrite);
-        var report = new LlmMetrics.Result(role, request.stream(), outcome,
+        var report = new LlmMetrics.Result(
+                operation.endpointKind().tagValue(),
+                role,
+                request.stream(),
+                outcome,
                 terminal == null ? "none" : terminal.name().toLowerCase(Locale.ROOT),
-                result, failover, conservative || primaryUnknown, conservative,
-                actual != null && actual.inconsistent(), cost != null && cost.overflow(),
-                actual == null ? null : actual.prompt(), actual == null ? null : actual.completion(),
-                cost == null ? null : cost.microunits(), latency, elapsed);
+                result,
+                failover,
+                conservative || primaryUnknown,
+                conservative,
+                actual != null && actual.inconsistent(),
+                cost != null && cost.overflow(),
+                actual == null ? null : actual.prompt(),
+                actual == null ? null : actual.completion(),
+                actual == null ? null : actual.reasoning(),
+                cost == null ? null : cost.microunits(),
+                latency,
+                elapsed);
         logFields.complete(report.logFields(request.model().name()) + " providerStatus=" + statusClass);
         observe(() -> metrics.completed(report));
     }
@@ -124,13 +141,13 @@ final class LlmAccounting {
     }
 
     private String finishQuota(Reservation held, Long tokens, long costMicrounits, int attempt) {
-        CompletableFuture<Void> operation;
+        CompletableFuture<Void> operationFuture;
         try {
-            operation = tokens == null ? quota.release(held) : quota.settle(held, tokens, costMicrounits);
+            operationFuture = tokens == null ? quota.release(held) : quota.settle(held, tokens, costMicrounits);
         } catch (RuntimeException failure) {
-            operation = CompletableFuture.failedFuture(failure);
+            operationFuture = CompletableFuture.failedFuture(failure);
         }
-        operation.whenComplete((ignored, error) -> {
+        operationFuture.whenComplete((ignored, error) -> {
             if (error != null) {
                 observe(() -> metrics.quotaFailure(tokens == null ? "release" : "settle"));
                 if (attempt < 2) {
@@ -141,10 +158,10 @@ final class LlmAccounting {
                 }
             }
         });
-        if (!operation.isDone()) {
+        if (!operationFuture.isDone()) {
             return "reserved";
         }
-        return operation.isCompletedExceptionally() ? "unknown" : tokens == null ? "released" : "settled";
+        return operationFuture.isCompletedExceptionally() ? "unknown" : tokens == null ? "released" : "settled";
     }
 
     private static void observe(Runnable record) {

@@ -157,6 +157,8 @@ public final class GatewayConfigJsonCodec {
             writeDubbo(generator, dubbo);
         } else if (route.target() instanceof UpstreamTarget.Llm llm) {
             LlmRouteJsonCodec.write(generator, llm);
+        } else if (route.target() instanceof UpstreamTarget.LlmCatalog) {
+            generator.writeBooleanField("llm-catalog", true);
         } else {
             generator.writeStringField("upstream-uri", route.upstreamUri().toString());
         }
@@ -327,6 +329,7 @@ public final class GatewayConfigJsonCodec {
         String upstream = null;
         UpstreamTarget.Dubbo dubbo = null;
         UpstreamTarget.Llm llm = null;
+        boolean llmCatalog = false;
         Integer strip = null;
         Integer maxRequestSizeBytes = null;
         String policy = null;
@@ -364,6 +367,13 @@ public final class GatewayConfigJsonCodec {
                     duplicate(fields, name, field, parser);
                     llm = LlmRouteJsonCodec.parse(parser, path);
                 }
+                case "llm-catalog" -> {
+                    duplicate(fields, name, field, parser);
+                    if (token(parser, field) != JsonToken.VALUE_TRUE) {
+                        throw invalid(field, parser);
+                    }
+                    llmCatalog = true;
+                }
                 case "methods" -> {
                     duplicate(fields, name, field, parser);
                     methods = readStringArray(parser, field, false);
@@ -394,9 +404,11 @@ public final class GatewayConfigJsonCodec {
         if (routeId == null) { throw missing(path + ".route-id", parser); }
         if (pattern == null) { throw missing(path + ".path-pattern", parser); }
         if (methods == null) { throw missing(path + ".methods", parser); }
-        if ((upstream == null ? 0 : 1) + (dubbo == null ? 0 : 1) + (llm == null ? 0 : 1) != 1) {
-            throw new IllegalArgumentException("exactly one of upstream-uri, dubbo or llm must be set at " + path
-                    + location(parser.currentLocation()));
+        if ((upstream == null ? 0 : 1) + (dubbo == null ? 0 : 1)
+                + (llm == null ? 0 : 1) + (llmCatalog ? 1 : 0) != 1) {
+            throw new IllegalArgumentException(
+                    "exactly one of upstream-uri, dubbo, llm or llm-catalog must be set at " + path
+                            + location(parser.currentLocation()));
         }
         if (policy == null) { throw missing(path + ".auth-policy", parser); }
         AuthPolicy authPolicy;
@@ -406,7 +418,7 @@ public final class GatewayConfigJsonCodec {
             throw new IllegalArgumentException("invalid auth-policy at " + path + ".auth-policy"
                     + location(parser.currentLocation()));
         }
-        UpstreamTarget target = llm != null ? llm : dubbo;
+        UpstreamTarget target = llm != null ? llm : llmCatalog ? UpstreamTarget.LlmCatalog.INSTANCE : dubbo;
         if (upstream != null) {
             try {
                 target = UpstreamTarget.parse(URI.create(upstream));
@@ -859,6 +871,10 @@ public final class GatewayConfigJsonCodec {
     }
 
     private static String routeField(String message) {
+        if (message != null && message.startsWith("llm.")) {
+            int space = message.indexOf(' ');
+            return space > 0 ? message.substring(0, space) : message;
+        }
         String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
         if (lower.contains("path-pattern") || lower.contains("wildcard") || lower.contains("absolute path") || lower.contains("uri path")) {
             return "path-pattern";

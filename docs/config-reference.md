@@ -146,19 +146,26 @@ Redis 限流是可选能力，默认关闭。关闭时不创建 Lettuce 客户�
 
 ## argusgate.llm
 
-默认 `enabled=false`，关闭时不创建模型客户端与 Token 配额组件。开启要求 `argusgate.redis.enabled=true` 且 `providers` 非空。下表字段均相对于 `argusgate.llm.providers.<provider-id>`，全部必填。provider ID 区分大小写，限 1～128 个 ASCII 字母、数字、点、下划线或连字符。示例见 [application-llm.yml](../deploy/llm/application-llm.yml)。
+默认 `enabled=false`，关闭时不创建模型客户端与 Token 配额组件。开启要求 `argusgate.redis.enabled=true` 且 `providers` 非空。下表字段均相对于 `argusgate.llm.providers.<provider-id>`。provider ID 区分大小写，限 1～128 个 ASCII 字母、数字、点、下划线或连字符。示例见 [application-llm.yml](../deploy/llm/application-llm.yml)。
 
 | 字段 | 规则 |
 |---|---|
-| `base-url` | HTTP 或 HTTPS origin，可带固定基础路径。禁止用户信息、查询、片段和非规范路径。生产使用 HTTPS。网关固定追加 `/v1/chat/completions` |
-| `api-key` | 由环境变量或安全配置注入。缺失、空白、不可用于请求头或未解析占位符导致启动失败 |
-| `connect-timeout` | 连接超时，1 ms～1 h |
-| `first-byte-timeout` | 等待首个非流式正文片段或完整 SSE 事件，1 ms～1 h |
-| `idle-timeout` | 正文开始后的空闲上限，1 ms～1 h |
-| `max-duration` | 总时长上限，1 ms～1 h |
-| `input-price-microunits-per-million`、`output-price-microunits-per-million` | 每百万 Token 的输入、输出单价，取非负 `long`，单位为部署约定币种的百万分之一 |
+| `base-url` | 必填。HTTP 或 HTTPS origin，可带固定基础路径。禁止用户信息、查询、片段和非规范路径。生产使用 HTTPS。按端点拼接相对路径并自动去重 `/v1/v1` |
+| `api-key` | 必填。由环境变量或安全配置注入。缺失、空白、不可用于请求头或未解析占位符导致启动失败 |
+| `connect-timeout` | 必填。连接超时，1 ms～1 h |
+| `first-byte-timeout` | 必填。等待首个非流式正文片段或完整 SSE 事件，1 ms～1 h |
+| `idle-timeout` | 必填。正文开始后的空闲上限，1 ms～1 h |
+| `max-duration` | 必填。总时长上限，1 ms～1 h |
+| `input-price-microunits-per-million`、`output-price-microunits-per-million` | 必填。每百万 Token 的输入、输出单价，取非负 `long`，单位为部署约定币种的百万分之一 |
+| `dialect` | 可选，默认 `OPENAI`。支持 `OPENAI`、`DEEPSEEK`、`DASHSCOPE`、`OPENROUTER`、`OLLAMA`、`VLLM` |
+| `thinking-budgets` | 可选，默认 `{low: 1024, medium: 4096, high: 16384}`。要求 `0 < low <= medium <= high <= 1000000`，供按 Token 预算控制思考深度的方言（如 `DASHSCOPE`）使用 |
+| `endpoint-paths` | 可选，含 `chat`、`embeddings`、`rerank`、`images` 四个相对路径覆写项；须以 `/` 开头，无查询、片段、空白或控制字符 |
+| `image-price-microunits-per-image` | 可选，默认 `0`。每张生成图片的成本（非负整数 microunits） |
+| `rerank-price-microunits-per-call` | 可选，默认 `0`。每次重排调用的固定成本（非负整数 microunits）；为 `0` 时按 `input-price-microunits-per-million` × token 计算 |
+| `max-response-bytes` | 可选，默认 `4194304`（4 MiB），允许 `65536..33554432`（64 KiB～32 MiB），作用于非流式响应体上限（如含 `b64_json` 的生图响应） |
+| `supports-reasoning-history` | 可选布尔覆写项。控制是否向上游透传多轮 `messages[].reasoning_content`；省略时 `OPENAI` 默认 `false`，其余方言默认 `true` |
 
-注册表只在进程启动时加载。新增 provider、轮换凭据、修改价格或超时需滚动重启。所有实例和中心应先同步能力与 provider ID，再发布路由。网关启动及热更新都会复核，热更新失败保留旧快照。动态文档禁止放注册表、URL、价格和凭据。
+注册表只在进程启动时加载。新增 provider、轮换凭据、修改价格、方言或超时需滚动重启。所有实例和中心应先同步能力与 provider ID，再发布路由。网关启动及热更新都会复核，热更新失败保留旧快照。动态文档禁止放注册表、URL、价格、方言和凭据。
 
 ## argusgate.nacos
 
@@ -389,13 +396,14 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 | `route-id` | string | 是 | 路由唯一标识，不可为空或重复 |
 | `path-pattern` | string | 是 | 精确路径或以 `/**` 结尾的前缀模式 |
 | `methods` | string[] | 是 | 允许的 HTTP 方法，统一转为大写 |
-| `upstream-uri` | URI | 三选一 | 静态目标为 HTTP(S) origin 或基础路径，服务目标为 `lb://服务名[/基础路径]`，仅在启用服务发现时允许 |
-| `dubbo` | object | 三选一 | 配置允许调用的 Dubbo 服务、接口、方法和参数类型 |
-| `llm` | object | 三选一 | 非空的逻辑模型列表，只用于 Chat Completions |
+| `upstream-uri` | URI | 四选一 | 静态目标为 HTTP(S) origin 或基础路径，服务目标为 `lb://服务名[/基础路径]`，仅在启用服务发现时允许 |
+| `dubbo` | object | 四选一 | 配置允许调用的 Dubbo 服务、接口、方法和参数类型 |
+| `llm` | object | 四选一 | 非空的逻辑模型列表，支持 `/v1/chat/completions`、`/v1/embeddings`、`/v1/rerank`、`/v1/images/generations` |
+| `llm-catalog` | boolean | 四选一 | 仅允许 `true`，固定 `GET /v1/models`，按 API Key 授权范围返回逻辑模型目录与健康态 |
 | `strip-prefix` | int | 否（默认 `0`） | 转发前移除的路径段数，必须非负且不超过路径模式字面部分的段数 |
 | `auth-policy` | string | 是，无默认值 | 严格使用 `NONE` 或 `API_KEY`；未声明或值非法时启动失败 |
 | `rate-limit` | object | 否 | 令牌桶限流策略；缺失表示不限流，出现时四个子字段全部必填，不使用隐含默认值 |
-| `max-request-size-bytes` | integer | 否 | 普通 HTTP 单次请求体上限，1～2147483647 字节，省略继承 server.max-request-size，YAML 与 JSON 同名 |
+| `max-request-size-bytes` | integer | 否 | 单次请求体上限，1～2147483647 字节，适用于普通 HTTP 及 LLM 的 chat/embeddings/rerank 路由；省略继承 `server.max-request-size`，YAML 与 JSON 同名 |
 | `resilience` | object | 否 | 路由容错策略；至少包含 `timeout`、`retry`、`circuit-breaker` 之一，不接受空对象 |
 | `gray` | object | 否 | 灰度路由策略；仅服务发现目标（`lb://` 或 Dubbo）允许，字段见下文 |
 
@@ -414,31 +422,49 @@ Compose 的 A/B 仍通过环境变量提供 5:1 权重和各自 IP；两个不�
 
 每条已有路由都必须显式声明 `auth-policy`，配置不兼容省略该字段的旧格式。
 
-### 路由 llm 目标
+### 路由 llm 与 llm-catalog 目标
 
-每条路由只声明 `upstream-uri`、`dubbo`、`llm` 中的一种。禁止缺失、空对象或显式 `null`。Nacos JSON `schemaVersion` 保持 `1`。LLM 路由固定 `path-pattern=/v1/chat/completions`、`methods=[POST]`、`auth-policy=API_KEY`、`strip-prefix=0`，不得配置 `gray`。YAML 与 JSON 的 `llm.models` 均为非空数组，各元素字段如下。
+每条路由只声明 `upstream-uri`、`dubbo`、`llm`、`llm-catalog` 中的一种。禁止缺失、空对象或显式 `null`。Nacos JSON `schemaVersion` 保持 `1`，省略新增可选字段时规范输出与 SHA-256 与旧配置完全一致。
+
+- **`llm-catalog: true`**：固定 `path-pattern=/v1/models`、`methods=[GET]`、`auth-policy=API_KEY`、`strip-prefix=0`，禁止 `gray` 与 `max-request-size-bytes`；要求启用 LLM 能力。仅读当前配置快照与进程内熔断器状态（`CLOSED`/`DISABLED` → `"healthy"`，`OPEN`/`HALF_OPEN` → `"degraded"`），按当前 API Key `allowed-routes` 聚合授权逻辑模型，零上游网络探测，绝不泄露物理模型名、fallback、provider URL、单价或凭据。
+- **`llm` 推理路由**：固定 `methods=[POST]`、`auth-policy=API_KEY`、`strip-prefix=0`，禁止 `gray`；`path-pattern` 与路由内全部模型的 `model-type` 必须严格对应：
+  - `/v1/chat/completions` ↔ `chat`（允许配置 `max-request-size-bytes`）
+  - `/v1/embeddings` ↔ `embedding`（允许配置 `max-request-size-bytes`）
+  - `/v1/rerank` ↔ `rerank`（允许配置 `max-request-size-bytes`）
+  - `/v1/images/generations` ↔ `image_gen`（禁止配置 `max-request-size-bytes`）
+- 同一 `api-keys[].allowed-routes` 覆盖的多条 LLM 路由不得暴露同名逻辑模型。
+
+YAML 与 JSON 的 `llm.models` 均为非空数组，各元素字段如下：
 
 | 字段 | 规则 |
 |---|---|
 | `name` | 路由内唯一的逻辑模型名，大小写敏感，1～128 个字符，禁止空白与控制字符 |
+| `display-name` | 可选展示名，1～128 字符，禁止空白与控制字符；省略时目录回退为 `name` |
+| `model-type` | 可选，默认 `chat`；允许 `chat`、`embedding`、`rerank`、`image_gen` |
 | `primary.provider`、`primary.model` | 已注册的 provider ID 和部署模型名，模型名沿用 `name` 字符规则 |
 | `fallback` | 可选，结构同 `primary`，两者不能指向相同的 provider 和模型组合 |
 | `quota.dimension` | `OWNER` 或 `API_KEY_ID`，来自鉴权后的身份 |
 | `quota.window` | `DAILY`，按 UTC 自然日 |
-| `quota.token-limit` | 每日上限，整数 `1..1000000000000` |
-| `quota.max-output-tokens` | 单次输出上限，整数 `1..2147483647` |
+| `quota.token-limit` | 每日上限，整数 `1..1000000000000`（`image_gen` 计量单位为每日生图张数） |
+| `quota.max-output-tokens` | `chat` 必填正整数；非 `chat` 可选，填写时须为正整数 |
 | `failover.enabled` | 默认 `false`，开启时必须配置备用部署 |
 | `failover.statuses` | 默认 `[]`，只允许 `408,429,500,502,503,504` 的子集，拒绝重复，规范输出升序 |
+| `capabilities` | 可选技术能力声明：`input-modalities`/`output-modalities`（`text`/`image`）、`context-window`、`max-output-tokens`、`tool-calling`、`structured-output`（`json_object`/`json_schema`）、`web-search` 及 `thinking` |
+| `capabilities.thinking` | `mode`（`NONE`/`OPTIONAL`/`ALWAYS_ON`）、`supported-efforts`（`low`/`medium`/`high` 子集）、`default-effort`（统一取值 `none`/`low`/`medium`/`high`）、`compatible-with-tools`；`NONE` 要求空 `supported-efforts` 与 `default-effort=none`，`ALWAYS_ON` 禁止 `none` 且须在支持集合内，`OPTIONAL` 允许 `none` 或支持集合内值 |
+| `spec` | 可选强类型端点规格：`dimension`（仅 `embedding`，`1..65536`）、`max-documents`（仅 `rerank`，`1..1024`）、`sizes`/`qualities`/`max-images`（仅 `image_gen`，`max-images` 为 `1..10`） |
 
-`failover` 可省略。未声明状态时仍可按开关处理连接失败、首事件前断连及首字节超时。路由 `resilience.timeout` 只会收紧主部署总预算，`retry.max-attempts` 不触发重复生成。路由熔断只处理最终可用性。改名、降额、跨日与故障结算细节见[架构说明](architecture.md#token-配额与费用)。
+`failover` 可省略。未声明状态时仍可按开关处理连接失败、首事件前断连及首字节超时。路由 `resilience.timeout` 只会收紧主部署总预算，`retry.max-attempts` 不触发重复生成。路由熔断只处理最终可用性；`400 BAD_REQUEST` 与 `400 INVALID_CAPABILITY` 均不消耗配额、不记熔断失败。改名、降额、跨日与故障结算细节见[架构说明](architecture.md#token-配额与费用)。
 
-客户端提供一个 `Authorization: Bearer …` 或 `X-API-Key`，重复或并用返回 401。仅接收无查询参数的 `application/json`，沿用 `server.max-request-size`，超限 413。请求必须为严格 UTF-8 JSON 对象，禁止重复键与尾随内容。`model` 必须匹配逻辑名，`messages` 为非空数组，支持文本消息和工具调用结构。`n` 只允许整数 1。保留 tools、temperature、response_format 和其他合法扩展的数值精度，拒绝目标、凭据、额外请求头及多模态控制字段。
+客户端提供一个 `Authorization: Bearer …` 或 `X-API-Key`，重复或并用返回 401。仅接收无查询参数的 `application/json`，请求体超路由 `max-request-size-bytes`（或默认 `server.max-request-size`）返回 413。请求必须为严格 UTF-8 JSON 对象，禁止重复键、尾随内容与控制穿透字段。网关向全部上游 LLM 请求透传经校验的 `X-Trace-Id`。
 
-`stream` 默认 `false`。`max_tokens`、`max_completion_tokens` 只能提供一个正整数，不能超过输出上限。都省略时注入 `max_completion_tokens` 为上限。预扣量为 `ceil(原请求体 UTF-8 字节数 / 4) + 16 + 生效输出上限`，估算可能偏高或偏低。准入失败不调用 provider。余量不足返回 `429 LLM_QUOTA_EXCEEDED`，`Retry-After` 为距 UTC 次日的向上取整秒数。Redis 预扣故障始终返回 503，即使普通限流使用 `FAIL_OPEN`。
+- **Chat（`/v1/chat/completions`）**：`stream` 默认 `false`；`n` 只允许 `1`；支持文本、工具调用以及 `role=user` 的 `image_url`（仅放行 `data:image/(png|jpeg|jpg|webp|gif|bmp);base64,...`，单图解码上限 20 MiB，单请求最多 10 张）；不支持识图或不支持所传 `reasoning_effort`（`none`/`low`/`medium`/`high`）时返回 `400 INVALID_CAPABILITY`。Base64 图片载荷从文本字节估算中剥离，按每图 1024 Token 估算预扣。方言翻译在各部署发送阶段执行以支持异构主备切换；非标准 `reasoning` 字段在阻塞和 SSE 响应中统一归一至 `reasoning_content`；`completion_tokens_details.reasoning_tokens`（或 `output_tokens_details.reasoning_tokens`）计入日志与 `kind="reasoning"` 指标，且遵循 `completion_tokens` 已含思考 Token 的不重复计费不变量。
+- **Embeddings（`/v1/embeddings`）**：支持非空字符串、字符串数组（最多 2048 项）或整数向量数组；超 `spec.dimension` 返回 `400 INVALID_CAPABILITY`；按 `prompt_tokens` 结算配额与输入单价成本，响应 `model` 回写逻辑名。
+- **Rerank（`/v1/rerank`）**：接受 `{model, query, documents, top_n}`；超 `spec.max-documents`（缺省 256）或 `top_n <= 0` 返回 400，`top_n > documents.size()` 自动向下截断；支持标准方言及 `DASHSCOPE` 原生重排协议双向翻译，统一输出降序 `results[].{index, relevance_score}`。
+- **Images（`/v1/images/generations`）**：校验 `prompt`、`n`、`size`、`quality`、`response_format`（`url`/`b64_json`），超 `spec.sizes`/`spec.qualities`/`spec.max-images` 返回 `400 INVALID_CAPABILITY`；非流式响应上限遵循 provider `max-response-bytes`（最高 32 MiB）；按生成张数结算配额与整数 `image-price-microunits-per-image` 成本。
 
-非流式成功正文上限 4 MiB。`usage` 必须包含非负整数 `prompt_tokens`、`completion_tokens` 和 `total_tokens`。总数不一致时记录异常并使用前两项之和。响应 `model` 改回逻辑名。流式请求强制 `stream_options.include_usage=true`，保留其他选项。SSE 数据和心跳原样转发，可能含部署返回的模型名。`[DONE]` 结束后关闭连接。成功响应头 `X-ArgusGate-Deployment` 只显示 `primary` 或 `fallback`。客户端与 provider 的认证头、Cookie、内部身份头互不透传。
+余量不足返回 `429 LLM_QUOTA_EXCEEDED`，`Retry-After` 为距 UTC 次日的向上取整秒数。Redis 预扣故障始终返回 503，即使普通限流使用 `FAIL_OPEN`。成功响应头 `X-ArgusGate-Deployment` 只显示 `primary` 或 `fallback`。客户端与 provider 的认证头、Cookie、内部身份头互不透传。
 
-LLM 路由内错误保留网关 `code`、`message`、`traceId`，另含 `error.code/type/message`。provider 参数和模型错误映射到 400，凭据或协议错误映射到 502，不可用映射到 503，等待首字节或总预算超时映射到 504。流已开始时直接终止连接，禁止补发错误正文或拼接备用输出。
+LLM 路由内错误保留网关 `code`、`message`、`traceId`，另含 `error.code/type/message`。能力不匹配返回 `400 INVALID_CAPABILITY`，参数或模型错误返回 `400 BAD_REQUEST`，凭据或协议错误映射到 502，不可用映射到 503，等待首字节或总预算超时映射到 504。流已开始时直接终止连接，禁止补发错误正文或拼接备用输出。LLM 访问日志额外追加 `llmEndpoint` 与 `reasoningTokens` 字段。
 
 ### 路由 dubbo 目标
 
@@ -856,6 +882,7 @@ Nacos 中 `argusgate.nacos.config.data-id` 指向的 Data ID 保存一个完整 
 | 场景 | HTTP 状态码 | code / 额外头 |
 |---|---:|---|
 | 请求格式非法 | 400 | `BAD_REQUEST` |
+| 请求参数超出逻辑模型声明能力 | 400 | `INVALID_CAPABILITY` |
 | Key 缺失、格式非法、不存在、禁用或过期 | 401 | `UNAUTHORIZED`；`WWW-Authenticate: ApiKey realm="ArgusGate"` |
 | 身份有效，但无路由权限 | 403 | `FORBIDDEN` |
 | 路由不存在 | 404 | `ROUTE_NOT_FOUND` |

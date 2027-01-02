@@ -27,19 +27,34 @@ public final class ProviderClient implements AutoCloseable {
     }
 
     public CompletableFuture<ProviderReply> send(URI endpoint, String apiKey, Duration connectTimeout,
-                                                  Duration firstByteTimeout, Duration idleTimeout,
-                                                  byte[] body, boolean stream, Consumer<String> event,
-                                                  Runnable firstByte) {
+                                                 Duration firstByteTimeout, Duration idleTimeout,
+                                                 byte[] body, boolean stream, Consumer<String> event,
+                                                 Runnable firstByte) {
+        return send(endpoint, apiKey, connectTimeout, firstByteTimeout, idleTimeout, body, stream,
+                event, firstByte, null, MAX_RESPONSE_BYTES, SseFrameTransform.IDENTITY);
+    }
+
+    public CompletableFuture<ProviderReply> send(URI endpoint, String apiKey, Duration connectTimeout,
+                                                 Duration firstByteTimeout, Duration idleTimeout,
+                                                 byte[] body, boolean stream, Consumer<String> event,
+                                                 Runnable firstByte, String traceId, int maxResponseBytes,
+                                                 SseFrameTransform frameTransform) {
         if (closed) {
             return CompletableFuture.failedFuture(new TransportFailure(TransportFailure.Kind.ABORTED));
         }
-        ProviderExchange exchange = new ProviderExchange(timers, idleTimeout, stream, active::remove, event, firstByte);
+        int limit = maxResponseBytes > 0 ? maxResponseBytes : MAX_RESPONSE_BYTES;
+        SseFrameTransform transform = frameTransform == null ? SseFrameTransform.IDENTITY : frameTransform;
+        ProviderExchange exchange = new ProviderExchange(timers, idleTimeout, stream, limit, transform,
+                active::remove, event, firstByte);
         try {
-            HttpRequest request = HttpRequest.newBuilder(endpoint)
+            HttpRequest.Builder builder = HttpRequest.newBuilder(endpoint)
                     .header("Content-Type", "application/json")
                     .header("Accept", stream ? "text/event-stream" : "application/json")
-                    .header("Authorization", "Bearer " + apiKey)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
+                    .header("Authorization", "Bearer " + apiKey);
+            if (traceId != null && !traceId.isEmpty()) {
+                builder.header("X-Trace-Id", traceId);
+            }
+            HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
             // Connect timeout is a client setting in JDK 17. The startup registry fixes its values.
             HttpClient client = clients.computeIfAbsent(connectTimeout, timeout -> HttpClient.newBuilder()
                     .version(HttpClient.Version.HTTP_1_1)

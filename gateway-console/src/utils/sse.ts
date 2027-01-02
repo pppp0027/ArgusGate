@@ -11,10 +11,12 @@ export interface ChatMessage {
 
 export interface ParsedChatChunk {
   text: string
+  reasoning?: string
   usage?: {
     promptTokens: number
     completionTokens: number
     totalTokens: number
+    reasoningTokens?: number
   }
   error?: string
 }
@@ -84,6 +86,7 @@ export function parseChatChunk(data: string): ParsedChatChunk {
     return { text: '', error: typeof message === 'string' ? message : '上游返回错误事件' }
   }
   let text = ''
+  let reasoning = ''
   const choices = parsed.choices
   if (Array.isArray(choices) && choices.length > 0) {
     const first = choices[0] as Record<string, unknown>
@@ -94,6 +97,15 @@ export function parseChatChunk(data: string): ParsedChatChunk {
     } else if (typeof message?.content === 'string') {
       text = message.content
     }
+    if (typeof delta?.reasoning_content === 'string') {
+      reasoning = delta.reasoning_content
+    } else if (typeof message?.reasoning_content === 'string') {
+      reasoning = message.reasoning_content
+    }
+  }
+  const result: ParsedChatChunk = { text }
+  if (reasoning) {
+    result.reasoning = reasoning
   }
   const usageRaw = parsed.usage as Record<string, unknown> | undefined
   if (
@@ -105,16 +117,24 @@ export function parseChatChunk(data: string): ParsedChatChunk {
       typeof usageRaw.total_tokens === 'number'
         ? usageRaw.total_tokens
         : usageRaw.prompt_tokens + usageRaw.completion_tokens
-    return {
-      text,
-      usage: {
-        promptTokens: usageRaw.prompt_tokens,
-        completionTokens: usageRaw.completion_tokens,
-        totalTokens: total,
-      },
+    const completionDetails = usageRaw.completion_tokens_details as
+      | Record<string, unknown>
+      | undefined
+    const outputDetails = usageRaw.output_tokens_details as Record<string, unknown> | undefined
+    const reasoningRaw =
+      typeof completionDetails?.reasoning_tokens === 'number'
+        ? completionDetails.reasoning_tokens
+        : typeof outputDetails?.reasoning_tokens === 'number'
+          ? outputDetails.reasoning_tokens
+          : undefined
+    result.usage = {
+      promptTokens: usageRaw.prompt_tokens,
+      completionTokens: usageRaw.completion_tokens,
+      totalTokens: total,
+      ...(reasoningRaw !== undefined ? { reasoningTokens: reasoningRaw } : {}),
     }
   }
-  return { text }
+  return result
 }
 
 export async function sha256Hex(input: string): Promise<string> {

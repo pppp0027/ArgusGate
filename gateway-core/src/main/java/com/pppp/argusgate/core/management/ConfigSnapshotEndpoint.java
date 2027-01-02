@@ -56,6 +56,8 @@ public final class ConfigSnapshotEndpoint {
             } else if (route.target() instanceof UpstreamTarget.Llm llm) {
                 summary.put("targetKind", "LLM");
                 summary.put("models", llm.models());
+            } else if (route.target() instanceof UpstreamTarget.LlmCatalog) {
+                summary.put("targetKind", "LLM_CATALOG");
             } else {
                 // Static URLs are intentionally absent: the target may contain private addressing.
                 summary.put("targetKind", "STATIC");
