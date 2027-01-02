@@ -1,19 +1,34 @@
 <script setup lang="ts">
-import { ElTable, ElTableColumn } from 'element-plus'
+import { ElTable, ElTableColumn, ElTag } from 'element-plus'
 import { storeToRefs } from 'pinia'
 import ErrorState from '@/components/common/ErrorState.vue'
 import { useSnapshotStore } from '@/stores/snapshot'
 import { usePolling } from '@/stores/refresh'
 import { formatNumber } from '@/utils/format'
-import type { RouteSummary } from '@/api/types'
+import type { LlmModelSummary, RouteSummary } from '@/api/types'
 
 defineOptions({ name: 'RoutesView' })
 const store = useSnapshotStore()
 const { data: snapshot } = storeToRefs(store)
 usePolling(store)
 
-function target(route: Pick<RouteSummary, 'serviceName' | 'models'>) {
-  return route.serviceName ?? route.models?.map((model) => model.name).join('、') ?? '静态上游'
+function target(route: Partial<Pick<RouteSummary, 'targetKind' | 'serviceName' | 'models'>>) {
+  if (route.targetKind === 'LLM_CATALOG') return '模型目录 (/v1/models)'
+  return (
+    route.serviceName ??
+    route.models?.map((model) => model.displayName || model.name).join('、') ??
+    '静态上游'
+  )
+}
+function modelBadges(model: LlmModelSummary): string[] {
+  const badges: string[] = []
+  if (model.modelType) badges.push(model.modelType.toLowerCase())
+  if (model.capabilities?.inputModalities?.includes('image')) badges.push('image')
+  if (model.capabilities?.toolCalling) badges.push('tools')
+  if (model.capabilities?.thinking?.mode && model.capabilities.thinking.mode !== 'NONE') {
+    badges.push(`thinking:${model.capabilities.thinking.mode.toLowerCase()}`)
+  }
+  return badges
 }
 function enabled(value: boolean) {
   return value ? '已启用' : '未启用'
@@ -38,6 +53,19 @@ function enabled(value: boolean) {
               <div class="detail">
                 <div v-if="row.interfaceName" class="iface">
                   <code>{{ row.interfaceName }}.{{ row.method }}</code>
+                </div>
+                <div v-if="row.models?.length" class="models-list">
+                  <div v-for="model in row.models" :key="model.name" class="model-item">
+                    <code>{{ model.name }}</code>
+                    <ElTag
+                      v-for="badge in modelBadges(model)"
+                      :key="badge"
+                      size="small"
+                      type="info"
+                    >
+                      {{ badge }}
+                    </ElTag>
+                  </div>
                 </div>
                 <div class="rules">
                   <span
@@ -76,7 +104,18 @@ function enabled(value: boolean) {
             </template>
           </ElTableColumn>
           <ElTableColumn prop="routeId" label="路由 ID" min-width="155" />
-          <ElTableColumn prop="targetKind" label="目标类型" width="110" />
+          <ElTableColumn prop="targetKind" label="目标类型" width="130">
+            <template #default="{ row }">
+              <ElTag
+                v-if="row.targetKind === 'LLM_CATALOG'"
+                size="small"
+                type="success"
+              >
+                LLM_CATALOG
+              </ElTag>
+              <span v-else>{{ row.targetKind }}</span>
+            </template>
+          </ElTableColumn>
           <ElTableColumn label="上游服务 / 模型" min-width="175">
             <template #default="{ row }">{{ target(row) }}</template>
           </ElTableColumn>
@@ -127,6 +166,19 @@ function enabled(value: boolean) {
   margin-bottom: 10px;
   font-size: 12.5px;
   color: var(--ink);
+}
+.models-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.model-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
 }
 .rules {
   display: flex;

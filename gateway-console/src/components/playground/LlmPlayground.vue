@@ -24,10 +24,17 @@ import {
 const props = defineProps<{ routes: RouteSummary[]; apiKey: string }>()
 const router = useRouter()
 
-const llmRoutes = computed(() => props.routes.filter((r) => r.targetKind === 'LLM'))
+const llmRoutes = computed(() =>
+  props.routes.filter(
+    (r) =>
+      r.targetKind === 'LLM' &&
+      (!r.models?.length || r.models.some((m) => !m.modelType || m.modelType === 'CHAT')),
+  ),
+)
 const selectedRouteId = ref('')
 const selectedModel = ref('')
 const stream = ref(true)
+const reasoningEffort = ref<'' | 'none' | 'low' | 'medium' | 'high'>('')
 const maxTokens = ref<number | undefined>(undefined)
 const messages = ref<ChatMessage[]>([{ role: 'user', content: '请用一句话介绍 API 网关。' }])
 
@@ -37,11 +44,15 @@ const httpStatus = ref<number | null>(null)
 const traceId = ref('')
 const ttftMs = ref<number | null>(null)
 const elapsedMs = ref<number | null>(null)
+const reasoningOutput = ref('')
 const output = ref('')
 const errorMessage = ref('')
-const usage = ref<{ promptTokens: number; completionTokens: number; totalTokens: number } | null>(
-  null,
-)
+const usage = ref<{
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  reasoningTokens?: number
+} | null>(null)
 const streamState = ref<'idle' | 'streaming' | 'done' | 'cancelled' | 'error'>('idle')
 const quota = ref<LlmQuotaSnapshot | null>(null)
 const quotaError = ref('')
@@ -112,6 +123,7 @@ async function refreshQuota() {
 }
 
 function resetResult() {
+  reasoningOutput.value = ''
   output.value = ''
   errorMessage.value = ''
   statusText.value = ''
@@ -150,6 +162,9 @@ async function send() {
   if (maxTokens.value && maxTokens.value > 0) {
     payload.max_completion_tokens = maxTokens.value
   }
+  if (reasoningEffort.value) {
+    payload.reasoning_effort = reasoningEffort.value
+  }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   const key = props.apiKey.trim()
   if (key) headers['X-API-Key'] = key
@@ -180,6 +195,7 @@ async function send() {
         errorMessage.value = parsed.error
         streamState.value = 'error'
       } else {
+        if (parsed.reasoning) reasoningOutput.value = parsed.reasoning
         output.value = parsed.text || text
         if (parsed.usage) usage.value = parsed.usage
         streamState.value = 'done'
@@ -208,6 +224,7 @@ async function send() {
           errorMessage.value = parsed.error
           streamState.value = 'error'
         } else {
+          if (parsed.reasoning) reasoningOutput.value += parsed.reasoning
           if (parsed.text) output.value += parsed.text
           if (parsed.usage) usage.value = parsed.usage
         }
@@ -216,6 +233,7 @@ async function send() {
     for (const evt of parser.flush()) {
       if (!evt.done) {
         const parsed = parseChatChunk(evt.data)
+        if (parsed.reasoning) reasoningOutput.value += parsed.reasoning
         if (parsed.text) output.value += parsed.text
         if (parsed.usage) usage.value = parsed.usage
       }
@@ -283,6 +301,16 @@ onBeforeUnmount(cancel)
             <ElInput v-else v-model="selectedModel" placeholder="输入模型名称" />
           </label>
           <label class="field">
+            <span>思考强度</span>
+            <ElSelect v-model="reasoningEffort" placeholder="默认不传">
+              <ElOption label="默认不传" value="" />
+              <ElOption label="none" value="none" />
+              <ElOption label="low" value="low" />
+              <ElOption label="medium" value="medium" />
+              <ElOption label="high" value="high" />
+            </ElSelect>
+          </label>
+          <label class="field">
             <span>最大输出 Token</span>
             <ElInputNumber v-model="maxTokens" :min="1" :max="32768" placeholder="默认" />
           </label>
@@ -346,6 +374,10 @@ onBeforeUnmount(cancel)
       </div>
 
       <p v-if="errorMessage" class="error-text" role="alert">{{ errorMessage }}</p>
+      <details v-if="reasoningOutput" class="reasoning-box" open>
+        <summary>思考过程 (reasoning_content)</summary>
+        <pre class="reasoning-output"><code>{{ reasoningOutput }}</code></pre>
+      </details>
       <pre class="output"><code>{{ output || (running ? '等待首事件…' : '尚无输出') }}</code></pre>
 
       <div v-if="usage" class="usage">
@@ -354,6 +386,9 @@ onBeforeUnmount(cancel)
         >
         <span
           >Completion <b>{{ usage.completionTokens }}</b></span
+        >
+        <span v-if="usage.reasoningTokens !== undefined"
+          >Reasoning <b>{{ usage.reasoningTokens }}</b></span
         >
         <span
           >Total <b>{{ usage.totalTokens }}</b></span
@@ -403,7 +438,7 @@ onBeforeUnmount(cancel)
 }
 .top-controls {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
   gap: 12px 16px;
   align-items: end;
 }
@@ -464,6 +499,27 @@ onBeforeUnmount(cancel)
 .meta b,
 .meta code {
   color: var(--ink);
+}
+.reasoning-box {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--line);
+  background: var(--surface-subtle);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.reasoning-box summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.reasoning-output {
+  margin: 8px 0 0;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--ink-secondary);
 }
 .output {
   margin: 12px 0 0;

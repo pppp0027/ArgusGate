@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { ElTag } from 'element-plus'
 import { storeToRefs } from 'pinia'
 import ErrorState from '@/components/common/ErrorState.vue'
 import { useSnapshotStore } from '@/stores/snapshot'
@@ -9,6 +11,15 @@ defineOptions({ name: 'SnapshotView' })
 const store = useSnapshotStore()
 const { data: snapshot } = storeToRefs(store)
 usePolling(store)
+
+const catalogRoutes = computed(
+  () => snapshot.value?.routes.filter((r) => r.targetKind === 'LLM_CATALOG') ?? [],
+)
+const llmModels = computed(() =>
+  (snapshot.value?.routes ?? [])
+    .filter((r) => r.targetKind === 'LLM')
+    .flatMap((r) => r.models ?? []),
+)
 </script>
 
 <template>
@@ -37,6 +48,20 @@ usePolling(store)
         <span>加载时间 {{ formatTime(snapshot.loadedAt) }}</span>
         <span>来源修订摘要 <code>{{ snapshot.sourceRevision }}</code></span>
       </div>
+      <div v-if="catalogRoutes.length || llmModels.length" class="llm-badges">
+        <ElTag v-if="catalogRoutes.length" size="small" type="success">
+          LLM_CATALOG · {{ catalogRoutes.length }}
+        </ElTag>
+        <ElTag v-for="m in llmModels" :key="m.name" size="small" type="info">
+          {{ m.name }} · {{ (m.modelType || 'CHAT').toLowerCase()
+          }}{{ m.capabilities?.inputModalities?.includes('image') ? ' · image' : ''
+          }}{{
+            m.capabilities?.thinking?.mode && m.capabilities.thinking.mode !== 'NONE'
+              ? ' · thinking'
+              : ''
+          }}
+        </ElTag>
+      </div>
     </section>
     <section class="panel">
       <div class="row">
@@ -63,6 +88,12 @@ usePolling(store)
 }
 .metadata code {
   color: var(--ink-secondary);
+}
+.llm-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }
 pre {
   background: var(--surface-subtle);

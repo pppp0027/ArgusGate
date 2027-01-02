@@ -521,19 +521,21 @@ SDK 日志仅记录安全服务身份、协议、地址、权重与结果，不�
 
 ## LLM 领域语言
 
-LLM Route 只匹配 `POST /v1/chat/completions`。逻辑模型（Logical Model）是该 Route 内由请求 `model` 选择的公开名称，共享 Route 的 ApiKey 授权。部署（Deployment）由 provider ID 和真实模型名确定，按 primary、fallback 顺序调用。Provider 是进程启动时固定的 OpenAI 兼容调用目标，地址、价格和凭据留在 core，中心只知道允许引用的 ID。
+LLM 网关对外提供独立、通用的双层契约：L1 标准兼容层覆盖 `GET /v1/models`、`POST /v1/chat/completions`、`POST /v1/embeddings`、`POST /v1/rerank` 与 `POST /v1/images/generations`；L2 能力目录扩展层由 ArgusGate 定义逻辑模型的 `display_name`、`model_type`、`status`、`capabilities`（含 `thinking`，统一使用 `none`/`low`/`medium`/`high`）与 `spec`。逻辑模型（Logical Model）是在 Route 内由请求 `model` 选择的公开名称，共享 Route 的 ApiKey 授权；同一 API Key 授权集合内不允许跨路由重名。部署（Deployment）由 provider ID 和真实模型名确定，按 primary、fallback 顺序调用。Provider 是进程启动时固定的调用目标，地址、方言、思考预算、响应上限、单价和凭据留在 `gateway-core`，配置中心只校验允许引用的 provider ID。
 
-Token Quota 是按 UTC 日、Route、逻辑模型和可信身份划分的额度。Reservation 是一个逻辑请求在原窗口拥有的一次预扣，切换部署不重新预扣。Usage 为上游报告的输入、输出用量，成本以微货币单位分别向上取整。额度结算与 provider 最终账单允许存在差异。
+Token Quota 是按 UTC 日、Route、逻辑模型和可信身份划分的额度（生图模型以张数为单位）。Reservation 是一个逻辑请求在原窗口拥有的一次预扣，切换部署不重新预扣。Usage 为上游报告的输入、输出与可选思考用量；OpenAI 系规范中 `completion_tokens` 已包含 `reasoning_tokens`，因此总额与费用绝不重复计费，成本以整数 microunits 向上取整。额度结算与 provider 最终账单允许存在差异。
 
 流式请求区分响应就绪、提交和终止。首个有界 SSE 事件就绪后才交给下游提交，写入失败也不再切换。一次请求只有一个终态，涵盖最后写出、取消、超时或异常，终态驱动配额、观测和在途注销。
 
 ### 部署与请求生命周期
 
-`ChatCompletions` 严格解码 UTF-8 与 JSON，按公开名查找 `LlmModel`，只在发送时替换模型名。注册表固定在启动进程内。请求头由网关重新创建，provider 只收到注册表凭据。中心只校验 provider ID 白名单。`GatewayConfigStore` 沿用原发布边界。
+LLM 终端采用单职责拆分，避免上帝类：`LlmExecutor` 作为薄门面委托给 `LlmDispatcher`；`LlmCatalogResponder` 无锁响应 `GET /v1/models`，仅读固定配置快照与 `CircuitBreakerRegistry.stateOf`；`LlmExecutionSupport` 封装跨 4 类推理端点的统一运行状态机，通过窄接口 `LlmOperation` 回调具体协议（`ChatCompletions`、`EmbeddingsOperation`、`RerankOperation`、`ImageGenerationsOperation`）。
 
-`LlmExecutor` 为一个逻辑请求维护一次预扣、一次路由熔断准入和共同截止时间。预算从请求进入处理器起算，取主部署 `max-duration` 和可选路由 `timeout` 的较小值。普通 `retry` 对模型无效。连接失败、首字节超时、首个完整事件或非流式正文前断连，以及允许的错误状态可触发一次备用请求。剩余预算和备用部署时长都须至少容纳 `min(100ms, 备用首字节超时)`，备用请求不能延长原预算。已知有正用量的错误禁止切换。主备切换只记录一次最终可用性，客户端取消释放熔断许可。
+`ReasoningProtocolTranslator` 在每次部署发送阶段按 `ProviderDialect`（`OPENAI`、`DEEPSEEK`、`DASHSCOPE`、`OPENROUTER`、`OLLAMA`、`VLLM`）翻译统一 `reasoning_effort` 与多轮 `messages[].reasoning_content`，支持异构主备切换；`SseEventNormalizer` 为原生输出 `delta.reasoning_content` 的方言提供零开销直通（`SseFrameTransform.IDENTITY`），仅为输出 `delta.reasoning` 的方言改写单帧数据。`ChatCompletions` 校验多模态 `data:image/*;base64,...` 输入并在估算预扣时剔除 Base64 载荷按单图有界 Token 计算。注册表固定在启动进程内，请求头由网关重建并透传经校验的 `X-Trace-Id`，provider 只收到注册表凭据。`GatewayConfigStore` 沿用原发布边界零改动。
 
-`ProviderExchange` 通过 JDK HTTP 的有界订阅预取首个完整事件，单事件上限 256 KiB，单次网络批次上限 64 KiB。`ProviderEventStream` 排空当前批次后才按需读取下一批。`StreamWriter` 在 Netty 通道可写且前一写入已完成时请求一个事件。保留原始 `data:` 和注释心跳，支持 LF、CRLF 与分片。`[DONE]` 后以最后一次写成功为完成条件，随后关闭连接，丢弃排队的后续请求。空闲和总时长计时覆盖下游停读。
+`LlmExecutionSupport` 为一个逻辑请求维护一次预扣、一次路由熔断准入和共同截止时间。预算从请求进入处理器起算，取主部署 `max-duration` 和可选路由 `timeout` 的较小值。普通 `retry` 对模型无效。连接失败、首字节超时、首个完整事件或非流式正文前断连，以及允许的错误状态可触发一次备用请求。剩余预算和备用部署时长都须至少容纳 `min(100ms, 备用首字节超时)`，备用请求不能延长原预算。已知有正用量的错误禁止切换。主备切换只记录一次最终可用性，客户端取消释放熔断许可，`400 BAD_REQUEST` 与 `400 INVALID_CAPABILITY` 均不消耗配额、不记熔断失败。
+
+`ProviderExchange` 通过 JDK HTTP 的有界订阅预取首个完整事件，单事件上限 256 KiB，单次网络批次上限 64 KiB，非流式响应上限遵循 provider 的 `max-response-bytes`（默认 4 MiB，最高 32 MiB）。`ProviderEventStream` 排空当前批次后才按需读取下一批。`StreamWriter` 在 Netty 通道可写且前一写入已完成时请求一个事件。保留原始 `data:` 和注释心跳，支持 LF、CRLF 与分片。`[DONE]` 后以最后一次写成功为完成条件，随后关闭连接，丢弃排队的后续请求。空闲和总时长计时覆盖下游停读。
 
 `ResponseStream` 只接受一个正文订阅者。它在锁内决定唯一终态，在锁外取消上游、调用结算并完成通知。失败回调相互隔离。`InFlightRequests` 把取消入口从响应 Future 移交给流，重放并发停机请求。终止时先发起配额校正，再完成日志、指标和注销。停机先关监听，等待 `shutdown-timeout`，超时取消剩余流。
 

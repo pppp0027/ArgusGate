@@ -44,6 +44,21 @@ describe('chat chunk parser and helpers', () => {
     expect(parseChatChunk('{not-json').error).toContain('无法解析 SSE 数据')
   })
 
+  it('parses reasoning_content and completion_tokens_details.reasoning_tokens', () => {
+    expect(
+      parseChatChunk('{"choices":[{"delta":{"reasoning_content":"step 1","content":"ans"}}]}'),
+    ).toEqual({ text: 'ans', reasoning: 'step 1' })
+    expect(
+      parseChatChunk(
+        '{"choices":[{"message":{"reasoning_content":"thought","content":"final"}}],"usage":{"prompt_tokens":100,"completion_tokens":500,"total_tokens":600,"completion_tokens_details":{"reasoning_tokens":350}}}',
+      ),
+    ).toEqual({
+      text: 'final',
+      reasoning: 'thought',
+      usage: { promptTokens: 100, completionTokens: 500, totalTokens: 600, reasoningTokens: 350 },
+    })
+  })
+
   it('formats microunits and computes lowercase sha256 hex', async () => {
     expect(formatMicrounits('42000')).toBe('0.042000')
     expect(formatMicrounits(1_500_000)).toBe('1.500000')
