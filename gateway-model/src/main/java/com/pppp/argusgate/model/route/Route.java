@@ -89,13 +89,20 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
             throw new IllegalArgumentException("upstream-uri target must not be null");
         }
         if (maxRequestSizeBytes != null && (maxRequestSizeBytes <= 0
-                || target instanceof UpstreamTarget.Llm || target instanceof UpstreamTarget.Dubbo)) {
+                || target instanceof UpstreamTarget.Dubbo
+                || target instanceof UpstreamTarget.LlmCatalog
+                || (target instanceof UpstreamTarget.Llm && "/v1/images/generations".equals(pathPattern)))) {
             throw new IllegalArgumentException("max-request-size-bytes requires a positive HTTP body limit");
         }
-        if (target instanceof UpstreamTarget.Llm) {
-            if (!"/v1/chat/completions".equals(pathPattern)) {
-                throw new IllegalArgumentException("path-pattern must be /v1/chat/completions for an LLM target");
-            }
+        if (target instanceof UpstreamTarget.Llm llm) {
+            LlmModel.ModelType expectedType = switch (pathPattern) {
+                case "/v1/chat/completions" -> LlmModel.ModelType.CHAT;
+                case "/v1/embeddings" -> LlmModel.ModelType.EMBEDDING;
+                case "/v1/rerank" -> LlmModel.ModelType.RERANK;
+                case "/v1/images/generations" -> LlmModel.ModelType.IMAGE_GEN;
+                default -> throw new IllegalArgumentException(
+                        "path-pattern must be a supported LLM endpoint for an LLM target");
+            };
             if (!methods.equals(Set.of("POST"))) {
                 throw new IllegalArgumentException("methods must contain only POST for an LLM target");
             }
@@ -107,6 +114,29 @@ public record Route(String routeId, String pathPattern, Set<String> methods,
             }
             if (grayPolicy != null) {
                 throw new IllegalArgumentException("gray is not allowed for an LLM target");
+            }
+            for (int i = 0; i < llm.models().size(); i++) {
+                if (llm.models().get(i).modelType() != expectedType) {
+                    throw new IllegalArgumentException(
+                            "llm.models[" + i + "].model-type does not match path-pattern");
+                }
+            }
+        }
+        if (target instanceof UpstreamTarget.LlmCatalog) {
+            if (!"/v1/models".equals(pathPattern)) {
+                throw new IllegalArgumentException("path-pattern must be /v1/models for an LLM catalog target");
+            }
+            if (!methods.equals(Set.of("GET"))) {
+                throw new IllegalArgumentException("methods must contain only GET for an LLM catalog target");
+            }
+            if (authPolicy != AuthPolicy.API_KEY) {
+                throw new IllegalArgumentException("auth-policy must be API_KEY for an LLM catalog target");
+            }
+            if (stripPrefix != 0) {
+                throw new IllegalArgumentException("strip-prefix must be zero for an LLM catalog target");
+            }
+            if (grayPolicy != null) {
+                throw new IllegalArgumentException("gray is not allowed for an LLM catalog target");
             }
         }
         if (target instanceof UpstreamTarget.Dubbo && stripPrefix != 0) {

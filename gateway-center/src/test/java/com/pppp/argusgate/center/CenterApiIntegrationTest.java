@@ -855,6 +855,76 @@ class CenterApiIntegrationTest {
         assertThat(version).isNotBlank();
     }
 
+    @Test
+    void publishesExtendedFiveRouteLlmConfigRejectsInvalidThinkingAndRollsBackTo013() throws Exception {
+        String keyHash = "a".repeat(64);
+        String legacy013 = """
+                {"schemaVersion":1,"routes":[
+                  {"route-id":"llm-chat","path-pattern":"/v1/chat/completions","methods":["POST"],
+                   "auth-policy":"API_KEY","llm":{"models":[{"name":"chat-basic",
+                    "primary":{"provider":"local","model":"m1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":10000,"max-output-tokens":512}}]}}
+                ],"api-keys":[{"key-id":"app","owner":"team","status":"ACTIVE","key-hash":"%s",
+                  "allowed-routes":["llm-chat"]}]}
+                """.formatted(keyHash);
+        String extendedR5 = """
+                {"schemaVersion":1,"routes":[
+                  {"route-id":"llm-models","path-pattern":"/v1/models","methods":["GET"],
+                   "auth-policy":"API_KEY","llm-catalog":true},
+                  {"route-id":"llm-chat","path-pattern":"/v1/chat/completions","methods":["POST"],
+                   "auth-policy":"API_KEY","max-request-size-bytes":23068672,
+                   "llm":{"models":[{"name":"chat-vision","display-name":"Chat Vision","model-type":"chat",
+                    "primary":{"provider":"local","model":"m1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":10000,"max-output-tokens":1024},
+                    "capabilities":{"input-modalities":["text","image"],"output-modalities":["text"],
+                     "context-window":64000,"tool-calling":true,
+                     "thinking":{"mode":"OPTIONAL","supported-efforts":["low","high"],"default-effort":"none",
+                      "compatible-with-tools":true}}}]}},
+                  {"route-id":"llm-emb","path-pattern":"/v1/embeddings","methods":["POST"],
+                   "auth-policy":"API_KEY","llm":{"models":[{"name":"emb-1","model-type":"embedding",
+                    "primary":{"provider":"local","model":"e1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":50000},
+                    "spec":{"dimension":1536}}]}},
+                  {"route-id":"llm-rerank","path-pattern":"/v1/rerank","methods":["POST"],
+                   "auth-policy":"API_KEY","llm":{"models":[{"name":"rerank-1","model-type":"rerank",
+                    "primary":{"provider":"local","model":"r1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":50000},
+                    "spec":{"max-documents":128}}]}},
+                  {"route-id":"llm-img","path-pattern":"/v1/images/generations","methods":["POST"],
+                   "auth-policy":"API_KEY","llm":{"models":[{"name":"img-1","model-type":"image_gen",
+                    "primary":{"provider":"local","model":"i1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":50},
+                    "spec":{"sizes":["1024x1024"],"qualities":["medium"],"max-images":2}}]}}
+                ],"api-keys":[{"key-id":"app","owner":"team","status":"ACTIVE","key-hash":"%s",
+                  "allowed-routes":["llm-models","llm-chat","llm-emb","llm-rerank","llm-img"]}]}
+                """.formatted(keyHash);
+
+        String v1 = createDraft("legacy-013", legacy013, "r5-legacy");
+        publish(v1, 0, "r5-pub-1", status().isAccepted());
+        worker.runOnce();
+
+        String v2 = createDraft("extended-r5", extendedR5, "r5-ext");
+        publish(v2, 1, "r5-pub-2", status().isAccepted());
+        worker.runOnce();
+        assertThat(remote.content()).contains("\"llm-catalog\":true", "\"model-type\":\"image_gen\"");
+
+        String invalidNone = extendedR5.replace("\"mode\":\"OPTIONAL\"", "\"mode\":\"NONE\"");
+        command("/config-versions", createBody("bad-none", invalidNone), "r5-bad-1")
+                .andExpect(status().isBadRequest());
+        String invalidAlwaysOn = extendedR5.replace("\"mode\":\"OPTIONAL\"", "\"mode\":\"ALWAYS_ON\"");
+        command("/config-versions", createBody("bad-always", invalidAlwaysOn), "r5-bad-2")
+                .andExpect(status().isBadRequest());
+        String invalidLegacyOff = extendedR5.replace("\"default-effort\":\"none\"", "\"default-effort\":\"off\"");
+        command("/config-versions", createBody("bad-off", invalidLegacyOff), "r5-bad-3")
+                .andExpect(status().isBadRequest());
+
+        command("/config-versions/" + v1 + "/rollback",
+                "{\"expectedRevision\":2,\"changeReason\":\"rollback-to-013\"}", "r5-rollback")
+                .andExpect(status().isAccepted());
+        worker.runOnce();
+        assertThat(remote.content()).contains("\"chat-basic\"").doesNotContain("\"llm-catalog\"");
+    }
+
     private org.springframework.test.web.servlet.ResultActions command(String path, String body, String key)
             throws Exception {
         var request = post("/api/v1" + path).header("Authorization", TOKEN)

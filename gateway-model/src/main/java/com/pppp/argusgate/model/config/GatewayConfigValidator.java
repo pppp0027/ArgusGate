@@ -29,6 +29,7 @@ public final class GatewayConfigValidator {
             throw new GatewayConfigValidationException("$.routes", "argusgate.routes must not be empty");
         }
         Set<String> routeIds = new HashSet<>();
+        Map<String, UpstreamTarget.Llm> llmRoutesById = new HashMap<>();
         Map<String, Set<String>> methodsByPattern = new HashMap<>();
         boolean protectedRoute = false;
         for (int index = 0; index < candidate.routes().size(); index++) {
@@ -65,6 +66,13 @@ public final class GatewayConfigValidator {
             }
             if (route.target() instanceof UpstreamTarget.Llm llm) {
                 validateLlm(llm, capabilities, path + ".llm");
+                llmRoutesById.put(route.routeId(), llm);
+            }
+            if (route.target() instanceof UpstreamTarget.LlmCatalog) {
+                if (!capabilities.llm()) {
+                    throw new GatewayConfigValidationException(path + ".llm-catalog",
+                            path + ".llm-catalog requires LLM infrastructure");
+                }
             }
             if (route.rateLimitPolicy() != null && !capabilities.rateLimit()) {
                 throw new GatewayConfigValidationException(path + ".rate-limit",
@@ -104,6 +112,18 @@ public final class GatewayConfigValidator {
             if (!routeIds.containsAll(key.allowedRoutes())) {
                 throw new GatewayConfigValidationException(path + ".allowed-routes",
                         field + ".allowed-routes must reference existing route IDs");
+            }
+            Set<String> visibleLlmModels = new HashSet<>();
+            for (String allowedRouteId : key.allowedRoutes()) {
+                UpstreamTarget.Llm llm = llmRoutesById.get(allowedRouteId);
+                if (llm != null) {
+                    for (var model : llm.models()) {
+                        if (!visibleLlmModels.add(model.name())) {
+                            throw new GatewayConfigValidationException(path + ".allowed-routes",
+                                    field + ".allowed-routes exposes duplicate LLM model name across routes");
+                        }
+                    }
+                }
             }
         }
     }

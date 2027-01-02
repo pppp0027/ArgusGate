@@ -11,7 +11,7 @@ final class RouteYamlSchema {
     static final String ROOT = "argusgate.routes";
     static final Set<String> ROUTE_FIELDS = Set.of(
             "route-id", "path-pattern", "methods", "upstream-uri", "strip-prefix", "auth-policy", "max-request-size-bytes",
-            "rate-limit", "resilience", "dubbo", "gray", "llm");
+            "rate-limit", "resilience", "dubbo", "gray", "llm", "llm-catalog");
     static final Set<String> DUBBO_FIELDS = Set.of("service", "interface", "method", "parameter-types",
             "group", "version", "idempotent");
     static final Set<String> GRAY_FIELDS = Set.of("baseline-version", "candidate-version",
@@ -26,8 +26,14 @@ final class RouteYamlSchema {
             "dubbo", "rate-limit", "resilience", "resilience.retry", "resilience.circuit-breaker", "gray", "llm");
 
     private static final Pattern LLM_PROPERTY = Pattern.compile("llm\\.models\\[(?:0|[1-9][0-9]*)]\\."
-            + "(?:name|(?:primary|fallback)\\.(?:model|provider)|quota\\.(?:dimension|window|token-limit|max-output-tokens)"
-            + "|failover\\.(?:enabled|statuses(?:\\[(?:0|[1-9][0-9]*)])?))");
+            + "(?:name|display-name|model-type"
+            + "|(?:primary|fallback)\\.(?:model|provider)"
+            + "|quota\\.(?:dimension|window|token-limit|max-output-tokens)"
+            + "|failover\\.(?:enabled|statuses(?:\\[(?:0|[1-9][0-9]*)])?)"
+            + "|capabilities\\.(?:(?:input-modalities|output-modalities|structured-output)(?:\\[(?:0|[1-9][0-9]*)])?"
+            + "|context-window|max-output-tokens|tool-calling|web-search"
+            + "|thinking\\.(?:mode|default-effort|compatible-with-tools|supported-efforts(?:\\[(?:0|[1-9][0-9]*)])?))"
+            + "|spec\\.(?:dimension|max-documents|max-images|(?:sizes|qualities)(?:\\[(?:0|[1-9][0-9]*)])?))");
 
     private static final Set<String> ALLOWED = allAllowed();
     private static final Pattern ROUTE_PROPERTY = Pattern.compile(

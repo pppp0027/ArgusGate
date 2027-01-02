@@ -40,6 +40,7 @@ final class RouteYamlNodeValidator {
                 switch (entry.getKey()) {
                     case "dubbo" -> validateDubbo(entry.getValue(), field);
                     case "llm" -> validateLlm(entry.getValue(), field, environment);
+                    case "llm-catalog" -> requireTrueBoolean(entry.getValue(), field);
                     case "resilience" -> validateResilience(entry.getValue(), field, environment);
                     case "rate-limit" -> validatePolicy(entry.getValue(), field,
                             RouteYamlSchema.RATE_LIMIT_FIELDS, environment);
@@ -60,8 +61,15 @@ final class RouteYamlNodeValidator {
         for (int index = 0; index < list.getValue().size(); index++) {
             String item = path + ".models[" + index + "]";
             var model = requireObject(list.getValue().get(index), item,
-                    Set.of("name", "primary", "fallback", "quota", "failover"), false);
+                    Set.of("name", "display-name", "model-type", "primary", "fallback",
+                            "quota", "failover", "capabilities", "spec"), false);
             requireScalar(model.get("name"), item + ".name", Tag.STR);
+            if (model.containsKey("display-name")) {
+                requireScalar(model.get("display-name"), item + ".display-name", Tag.STR);
+            }
+            if (model.containsKey("model-type")) {
+                requireScalar(model.get("model-type"), item + ".model-type", Tag.STR);
+            }
             for (String role : List.of("primary", "fallback")) {
                 if ("primary".equals(role) || model.containsKey(role)) {
                     String deployment = item + "." + role;
@@ -71,14 +79,88 @@ final class RouteYamlNodeValidator {
             }
             String quota = item + ".quota";
             var fields = requireObject(model.get("quota"), quota,
-                    Set.of("dimension", "window", "token-limit", "max-output-tokens"), true);
+                    Set.of("dimension", "window", "token-limit", "max-output-tokens"), false);
+            for (String required : List.of("dimension", "window", "token-limit")) {
+                if (!fields.containsKey(required)) {
+                    throw RouteYamlSchema.invalid(quota + "." + required, "must be set");
+                }
+            }
             requireScalar(fields.get("dimension"), quota + ".dimension", Tag.STR);
             requireScalar(fields.get("window"), quota + ".window", Tag.STR);
-            requireInteger(fields.get("max-output-tokens"), quota + ".max-output-tokens", environment);
+            if (fields.containsKey("max-output-tokens")) {
+                requireInteger(fields.get("max-output-tokens"), quota + ".max-output-tokens", environment);
+            }
             requireInteger(fields.get("token-limit"), quota + ".token-limit", environment, Long.class);
             if (model.containsKey("failover")) {
                 validateFailover(model.get("failover"), item + ".failover", environment);
             }
+            if (model.containsKey("capabilities")) {
+                validateCapabilities(model.get("capabilities"), item + ".capabilities", environment);
+            }
+            if (model.containsKey("spec")) {
+                validateSpec(model.get("spec"), item + ".spec", environment);
+            }
+        }
+    }
+
+    private static void validateCapabilities(Node value, String path, ConfigurableEnvironment environment) {
+        var fields = requireObject(value, path, Set.of(
+                "input-modalities", "output-modalities", "context-window", "max-output-tokens",
+                "tool-calling", "structured-output", "web-search", "thinking"), false);
+        for (var entry : fields.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "input-modalities", "output-modalities", "structured-output" ->
+                        validateMethods(entry.getValue(), field);
+                case "context-window", "max-output-tokens" ->
+                        requireInteger(entry.getValue(), field, environment);
+                case "tool-calling", "web-search" ->
+                        requireBoolean(entry.getValue(), field);
+                case "thinking" -> validateThinking(entry.getValue(), field);
+                default -> throw RouteYamlSchema.invalid(field, "is unsupported");
+            }
+        }
+    }
+
+    private static void validateThinking(Node value, String path) {
+        var fields = requireObject(value, path, Set.of(
+                "mode", "supported-efforts", "default-effort", "compatible-with-tools"), false);
+        for (var entry : fields.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "mode", "default-effort" -> requireScalar(entry.getValue(), field, Tag.STR);
+                case "supported-efforts" -> validateMethods(entry.getValue(), field);
+                case "compatible-with-tools" -> requireBoolean(entry.getValue(), field);
+                default -> throw RouteYamlSchema.invalid(field, "is unsupported");
+            }
+        }
+    }
+
+    private static void validateSpec(Node value, String path, ConfigurableEnvironment environment) {
+        var fields = requireObject(value, path, Set.of(
+                "dimension", "max-documents", "sizes", "qualities", "max-images"), false);
+        for (var entry : fields.entrySet()) {
+            String field = path + "." + entry.getKey();
+            switch (entry.getKey()) {
+                case "dimension", "max-documents", "max-images" ->
+                        requireInteger(entry.getValue(), field, environment);
+                case "sizes", "qualities" -> validateMethods(entry.getValue(), field);
+                default -> throw RouteYamlSchema.invalid(field, "is unsupported");
+            }
+        }
+    }
+
+    private static void requireBoolean(Node value, String path) {
+        if (!(value instanceof ScalarNode scalar) || !Tag.BOOL.equals(scalar.getTag())
+                || !Set.of("true", "false").contains(scalar.getValue())) {
+            throw RouteYamlSchema.invalid(path, "must be a boolean");
+        }
+    }
+
+    private static void requireTrueBoolean(Node value, String path) {
+        if (!(value instanceof ScalarNode scalar) || !Tag.BOOL.equals(scalar.getTag())
+                || !"true".equals(scalar.getValue())) {
+            throw RouteYamlSchema.invalid(path, "must be true");
         }
     }
 

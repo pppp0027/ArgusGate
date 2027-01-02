@@ -70,4 +70,157 @@ class LlmConfigTest {
         assertThatIllegalArgumentException().isThrownBy(() ->
                 new GatewayConfigCapabilities(false, false, false, true, Set.of("main"))).withMessageContaining("Redis");
     }
+
+    @Test
+    void preserves013CanonicalJsonAndSha256WhenOptionalMetadataOmitted() {
+        var baseline = GatewayConfigDocument.from(codec.parse(DOCUMENT));
+        var withDefaults = codec.parse(DOCUMENT.replace("\"name\":\"chat\"",
+                "\"name\":\"chat\",\"display-name\":\"chat\",\"model-type\":\"chat\","
+                        + "\"capabilities\":{\"input-modalities\":[\"text\"],\"output-modalities\":[\"text\"],"
+                        + "\"context-window\":0,\"tool-calling\":false,\"structured-output\":[],\"web-search\":false,"
+                        + "\"thinking\":{\"mode\":\"NONE\",\"supported-efforts\":[],\"default-effort\":\"none\","
+                        + "\"compatible-with-tools\":true}},\"spec\":{}"));
+        var normalized = GatewayConfigDocument.from(withDefaults);
+        assertThat(normalized.content()).isEqualTo(baseline.content());
+        assertThat(normalized.contentSha256()).isEqualTo(baseline.contentSha256());
+        assertThat(baseline.content()).doesNotContain("model-type", "capabilities", "spec", "display-name");
+    }
+
+    @Test
+    void supportsCatalogAndAllFourLlmEndpointTypesWithDeterministicNormalization() {
+        String full = """
+                {"schemaVersion":1,"routes":[
+                  {"route-id":"llm-models","path-pattern":"/v1/models","methods":["GET"],
+                   "auth-policy":"API_KEY","llm-catalog":true},
+                  {"route-id":"llm-chat","path-pattern":"/v1/chat/completions","methods":["POST"],
+                   "auth-policy":"API_KEY","max-request-size-bytes":23068672,
+                   "llm":{"models":[{"name":"gpt-mini","display-name":"GPT Mini","model-type":"chat",
+                    "primary":{"provider":"main","model":"gpt-mini-v1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":1000000,"max-output-tokens":8192},
+                    "capabilities":{"input-modalities":["image","text"],"output-modalities":["text"],
+                     "context-window":128000,"max-output-tokens":8192,"tool-calling":true,
+                     "structured-output":["json_schema","json_object"],"web-search":false,
+                     "thinking":{"mode":"OPTIONAL","supported-efforts":["high","low"],"default-effort":"none",
+                      "compatible-with-tools":true}}}]}},
+                  {"route-id":"llm-emb","path-pattern":"/v1/embeddings","methods":["POST"],
+                   "auth-policy":"API_KEY","max-request-size-bytes":4194304,
+                   "llm":{"models":[{"name":"emb-small","display-name":"Emb Small","model-type":"embedding",
+                    "primary":{"provider":"main","model":"emb-v1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":5000000},
+                    "spec":{"dimension":1536}}]}},
+                  {"route-id":"llm-rerank","path-pattern":"/v1/rerank","methods":["POST"],
+                   "auth-policy":"API_KEY","max-request-size-bytes":4194304,
+                   "llm":{"models":[{"name":"rerank-v2","model-type":"rerank",
+                    "primary":{"provider":"main","model":"rerank-v2"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":5000000},
+                    "spec":{"max-documents":256}}]}},
+                  {"route-id":"llm-img","path-pattern":"/v1/images/generations","methods":["POST"],
+                   "auth-policy":"API_KEY",
+                   "llm":{"models":[{"name":"img-v1",
+                    "capabilities":{"context-window":1024},
+                    "model-type":"image_gen",
+                    "primary":{"provider":"main","model":"img-v1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":200},
+                    "spec":{"sizes":["1536x1024","1024x1024"],"qualities":["high","low"],"max-images":4}}]}}
+                ],
+                "api-keys":[{"key-id":"app","owner":"team","status":"ACTIVE","key-hash":"%s",
+                  "allowed-routes":["llm-models","llm-chat","llm-emb","llm-rerank","llm-img"]}]}
+                """.formatted("1".repeat(64));
+
+        var candidate = codec.parse(full);
+        GatewayConfigValidator.validate(candidate,
+                new GatewayConfigCapabilities(false, true, false, true, Set.of("main")));
+        String written = codec.write(candidate);
+        var reparsed = codec.parse(written);
+        assertThat(GatewayConfigDocument.from(reparsed)).isEqualTo(GatewayConfigDocument.from(candidate));
+        assertThat(reparsed.routes()).containsExactlyInAnyOrderElementsOf(candidate.routes());
+        assertThat(reparsed.apiKeys()).containsExactlyInAnyOrderElementsOf(candidate.apiKeys());
+        assertThat(written).contains("\"llm-catalog\":true");
+        assertThat(written).contains("\"input-modalities\":[\"text\",\"image\"]");
+        assertThat(written).contains("\"structured-output\":[\"json_object\",\"json_schema\"]");
+        assertThat(written).contains("\"supported-efforts\":[\"low\",\"high\"]");
+        assertThat(written).contains("\"sizes\":[\"1024x1024\",\"1536x1024\"]");
+        assertThat(written).contains("\"qualities\":[\"low\",\"high\"]");
+        var imgModel = ((com.pppp.argusgate.model.route.UpstreamTarget.Llm) reparsed.routes().stream()
+                .filter(r -> r.routeId().equals("llm-img")).findFirst().orElseThrow().target()).models().get(0);
+        assertThat(imgModel.capabilities().outputModalities()).containsExactly("image");
+        assertThat(imgModel.quota().maxOutputTokens()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"capabilities\":{\"thinking\":{\"mode\":\"NONE\",\"supported-efforts\":[\"low\"],\"default-effort\":\"none\"}}",
+            "\"capabilities\":{\"thinking\":{\"mode\":\"NONE\",\"supported-efforts\":[],\"default-effort\":\"low\"}}",
+            "\"capabilities\":{\"thinking\":{\"mode\":\"ALWAYS_ON\",\"supported-efforts\":[\"low\"],\"default-effort\":\"none\"}}",
+            "\"capabilities\":{\"thinking\":{\"mode\":\"ALWAYS_ON\",\"supported-efforts\":[],\"default-effort\":\"low\"}}",
+            "\"capabilities\":{\"thinking\":{\"mode\":\"OPTIONAL\",\"supported-efforts\":[\"low\"],\"default-effort\":\"high\"}}",
+            "\"capabilities\":{\"thinking\":{\"mode\":\"OPTIONAL\",\"supported-efforts\":[\"low\"],\"default-effort\":\"off\"}}",
+            "\"capabilities\":{\"thinking\":{\"mode\":\"OPTIONAL\",\"supported-efforts\":[\"low\",\"low\"],\"default-effort\":\"none\"}}",
+            "\"capabilities\":{\"input-modalities\":[]}",
+            "\"capabilities\":{\"input-modalities\":[\"audio\"]}",
+            "\"capabilities\":{\"structured-output\":[\"xml\"]}",
+            "\"capabilities\":{\"unknown\":true}",
+            "\"spec\":{\"dimension\":1536}",
+            "\"spec\":{\"max-documents\":10}",
+            "\"spec\":{\"sizes\":[\"1024x1024\"]}",
+            "\"spec\":{\"unknown\":1}",
+            "\"display-name\":\"   \"",
+            "\"model-type\":\"embedding\""
+    })
+    void rejectsInvalidCapabilitiesThinkingSpecAndModelTypeMismatches(String addition) {
+        assertThatIllegalArgumentException().isThrownBy(() ->
+                codec.parse(DOCUMENT.replace("\"quota\"", addition + ",\"quota\"")))
+                .withMessageContaining("$.routes[0].llm.models[0]");
+    }
+
+    @Test
+    void rejectsInvalidCatalogRoutesImageBodyLimitAndCrossRouteDuplicateModels() {
+        String catalogFalse = """
+                {"schemaVersion":1,"routes":[{"route-id":"m","path-pattern":"/v1/models","methods":["GET"],
+                 "auth-policy":"API_KEY","llm-catalog":false}],"api-keys":[]}
+                """;
+        assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(catalogFalse))
+                .withMessageContaining("$.routes[0].llm-catalog");
+
+        String catalogPost = catalogFalse.replace("false", "true").replace("GET", "POST");
+        assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(catalogPost))
+                .withMessageContaining("$.routes[0].methods");
+
+        String catalogSizeLimit = catalogFalse.replace("false", "true,\"max-request-size-bytes\":1024");
+        assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(catalogSizeLimit))
+                .withMessageContaining("$.routes[0].max-request-size-bytes");
+
+        String catalogDisabled = catalogFalse.replace("false", "true")
+                .replace("\"api-keys\":[]", "\"api-keys\":[{\"key-id\":\"k\",\"owner\":\"o\",\"status\":\"ACTIVE\","
+                        + "\"key-hash\":\"" + "2".repeat(64) + "\",\"allowed-routes\":[\"m\"]}]");
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayConfigValidator.validate(
+                codec.parse(catalogDisabled), new GatewayConfigCapabilities(false, true, false)))
+                .withMessageContaining("llm-catalog");
+
+        String imageWithBodyLimit = """
+                {"schemaVersion":1,"routes":[{"route-id":"img","path-pattern":"/v1/images/generations",
+                 "methods":["POST"],"auth-policy":"API_KEY","max-request-size-bytes":1048576,
+                 "llm":{"models":[{"name":"img-1","model-type":"image_gen","primary":{"provider":"main","model":"m"},
+                  "quota":{"dimension":"OWNER","window":"DAILY","token-limit":10}}]}}],
+                 "api-keys":[{"key-id":"k","owner":"o","status":"ACTIVE","key-hash":"%s","allowed-routes":["img"]}]}
+                """.formatted("3".repeat(64));
+        assertThatIllegalArgumentException().isThrownBy(() -> codec.parse(imageWithBodyLimit))
+                .withMessageContaining("max-request-size-bytes");
+
+        String duplicateAcrossRoutes = """
+                {"schemaVersion":1,"routes":[
+                  {"route-id":"chat","path-pattern":"/v1/chat/completions","methods":["POST"],"auth-policy":"API_KEY",
+                   "llm":{"models":[{"name":"shared-name","primary":{"provider":"main","model":"m1"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":100,"max-output-tokens":50}}]}},
+                  {"route-id":"emb","path-pattern":"/v1/embeddings","methods":["POST"],"auth-policy":"API_KEY",
+                   "llm":{"models":[{"name":"shared-name","model-type":"embedding","primary":{"provider":"main","model":"m2"},
+                    "quota":{"dimension":"OWNER","window":"DAILY","token-limit":100}}]}}
+                ],
+                "api-keys":[{"key-id":"k","owner":"o","status":"ACTIVE","key-hash":"%s","allowed-routes":["chat","emb"]}]}
+                """.formatted("4".repeat(64));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayConfigValidator.validate(
+                codec.parse(duplicateAcrossRoutes),
+                new GatewayConfigCapabilities(false, true, false, true, Set.of("main"))))
+                .withMessageContaining("api-keys[0].allowed-routes");
+    }
 }

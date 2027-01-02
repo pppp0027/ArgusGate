@@ -351,6 +351,90 @@ class GatewayRouteYamlValidatorTest {
         assertThat(properties.getUpstream().getResponseTimeout()).hasMillis(150);
     }
 
+    @Test
+    void validatesAndBindsCatalogAndExtendedLlmRouteMetadata() throws Exception {
+        String yaml = """
+                argusgate:
+                  routes:
+                    - route-id: llm-models
+                      path-pattern: /v1/models
+                      methods: [GET]
+                      auth-policy: API_KEY
+                      llm-catalog: true
+                    - route-id: llm-chat
+                      path-pattern: /v1/chat/completions
+                      methods: [POST]
+                      auth-policy: API_KEY
+                      max-request-size-bytes: 23068672
+                      llm:
+                        models:
+                          - name: chat-v1
+                            display-name: Chat V1
+                            model-type: chat
+                            primary: {provider: main, model: m1}
+                            quota:
+                              dimension: OWNER
+                              window: DAILY
+                              token-limit: 100000
+                              max-output-tokens: 4096
+                            capabilities:
+                              input-modalities: [text, image]
+                              output-modalities: [text]
+                              context-window: 128000
+                              max-output-tokens: 4096
+                              tool-calling: true
+                              structured-output: [json_object, json_schema]
+                              web-search: false
+                              thinking:
+                                mode: OPTIONAL
+                                supported-efforts: [low, medium, high]
+                                default-effort: none
+                                compatible-with-tools: true
+                    - route-id: llm-emb
+                      path-pattern: /v1/embeddings
+                      methods: [POST]
+                      auth-policy: API_KEY
+                      llm:
+                        models:
+                          - name: emb-v1
+                            model-type: embedding
+                            primary: {provider: main, model: e1}
+                            quota:
+                              dimension: OWNER
+                              window: DAILY
+                              token-limit: 100000
+                            spec:
+                              dimension: 1536
+                  api-keys:
+                    - key-id: app
+                      owner: team
+                      key-hash: %s
+                      status: ACTIVE
+                      allowed-routes: [llm-models, llm-chat, llm-emb]
+                """.formatted("a".repeat(64));
+        var environment = yamlEnvironment(yaml);
+        GatewayRouteYamlValidator.validate(environment);
+        var candidate = org.springframework.boot.context.properties.bind.Binder.get(environment)
+                .bind("argusgate", GatewayProperties.class).get().toCandidate();
+        assertThat(candidate.routes()).hasSize(3);
+        assertThat(candidate.routes().get(0).target()).isInstanceOf(
+                com.pppp.argusgate.model.route.UpstreamTarget.LlmCatalog.class);
+        assertThat(GatewayConfigOrigin.staticConfig(candidate).source()).isEqualTo("STATIC");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "argusgate.routes[0].llm.models[0].capabilities.thinking.unknown",
+            "argusgate.routes[0].llm.models[0].spec.unknown",
+            "argusgate.routes[0].llm.models[0].modelType"
+    })
+    void rejectsUnknownExtendedLlmFlattenedFieldNames(String name) {
+        StandardEnvironment environment = new StandardEnvironment();
+        environment.getPropertySources().addFirst(new MapPropertySource("test", Map.of(name, "1")));
+        assertThatIllegalArgumentException().isThrownBy(() -> GatewayRouteYamlValidator.validate(environment))
+                .withMessageContaining("argusgate.routes[0].llm");
+    }
+
     static String routeYaml(String field) {
         return "argusgate:\n  routes:\n    - " + ROUTE.stripTrailing().replace("\n", "\n      ")
                 + "\n      " + field + "\n";

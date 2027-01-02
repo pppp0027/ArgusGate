@@ -29,7 +29,8 @@ public record GatewayConfigOrigin(String source, String revision) {
     }
 
     public static GatewayConfigOrigin staticConfig(GatewayConfigCandidate candidate) {
-        if (candidate.routes().stream().anyMatch(route -> route.target() instanceof UpstreamTarget.Llm)) {
+        if (candidate.routes().stream().anyMatch(route -> route.target() instanceof UpstreamTarget.Llm
+                || route.target() instanceof UpstreamTarget.LlmCatalog)) {
             return new GatewayConfigOrigin("STATIC", digest(new GatewayConfigJsonCodec().write(candidate)));
         }
         MessageDigest digest = sha256();

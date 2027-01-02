@@ -7,11 +7,12 @@ import java.util.Set;
 
 import javax.lang.model.SourceVersion;
 
-/** A route selects a single HTTP endpoint, service, Dubbo method or logical model catalog. */
+/** A route selects a single HTTP endpoint, service, Dubbo method, LLM inference route or LLM model catalog. */
 public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTarget.Service,
-        UpstreamTarget.Dubbo, UpstreamTarget.Llm {
+        UpstreamTarget.Dubbo, UpstreamTarget.Llm, UpstreamTarget.LlmCatalog {
     default URI uri() {
-        throw new IllegalStateException((this instanceof Llm ? "LLM" : "Dubbo") + " target has no HTTP URI");
+        String kind = (this instanceof Llm || this instanceof LlmCatalog) ? "LLM" : "Dubbo";
+        throw new IllegalStateException(kind + " target has no HTTP URI");
     }
 
     static UpstreamTarget parse(URI uri) {
@@ -42,6 +43,11 @@ public sealed interface UpstreamTarget permits UpstreamTarget.Static, UpstreamTa
             }
             models = List.copyOf(models);
         }
+    }
+
+    /** Dynamic read-only model catalog derived from authorized LLM routes in the active snapshot. */
+    record LlmCatalog() implements UpstreamTarget {
+        public static final LlmCatalog INSTANCE = new LlmCatalog();
     }
 
     /** Configuration allowlist only; no downstream class is loaded by the gateway. */
