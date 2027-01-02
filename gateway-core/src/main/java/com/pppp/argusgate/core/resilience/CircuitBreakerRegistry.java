@@ -231,6 +231,11 @@ public final class CircuitBreakerRegistry {
                 ? Optional.empty() : Optional.of(tracked.breaker().state());
     }
 
+    /** Side-effect-free read of the current route breaker state, or DISABLED when unconfigured. */
+    public CircuitState stateOf(String routeId) {
+        return state(routeId).orElse(CircuitState.DISABLED);
+    }
+
     int size() {
         return breakers.size();
     }

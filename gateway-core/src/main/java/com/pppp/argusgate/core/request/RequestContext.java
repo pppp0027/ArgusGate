@@ -2,6 +2,7 @@ package com.pppp.argusgate.core.request;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletionStage;
 
 import com.pppp.argusgate.core.auth.ApiKeyAuthenticator;
@@ -35,6 +36,7 @@ public final class RequestContext {
     private final long startedNanos = System.nanoTime();
     private RouteMatch routeMatch;
     private ApiKeyIdentity identity;
+    private Set<String> allowedRoutes = Set.of();
     private GatewayErrorCode errorCode;
     private ApiKeyAuthenticator.Failure authFailure;
     private String upstreamService;
@@ -109,7 +111,12 @@ public final class RequestContext {
     public RouteMatch routeMatch() { return routeMatch; }
     public void routeMatch(RouteMatch routeMatch) { this.routeMatch = routeMatch; }
     public boolean llmRoute() {
-        return routeMatch != null && routeMatch.route().target() instanceof UpstreamTarget.Llm;
+        return routeMatch != null && (routeMatch.route().target() instanceof UpstreamTarget.Llm
+                || routeMatch.route().target() instanceof UpstreamTarget.LlmCatalog);
+    }
+    public Set<String> allowedRoutes() { return allowedRoutes; }
+    public void allowedRoutes(Set<String> routes) {
+        this.allowedRoutes = routes == null ? Set.of() : Set.copyOf(routes);
     }
     public CompletionStage<String> llmLogFields() { return llmLogFields; }
     public void llmLogFields(CompletionStage<String> fields) { this.llmLogFields = fields; }

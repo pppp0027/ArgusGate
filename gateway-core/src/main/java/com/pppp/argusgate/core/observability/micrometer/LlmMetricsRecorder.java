@@ -104,7 +104,9 @@ public final class LlmMetricsRecorder implements LlmMetrics, AutoCloseable {
             if (opened) {
                 active.decrementAndGet();
             }
-            Tags target = tags.and("deployment", r.deployment(), "stream", Boolean.toString(r.stream()));
+            String endpoint = r.endpoint() == null ? "chat" : r.endpoint();
+            Tags target = tags.and("deployment", r.deployment(), "stream", Boolean.toString(r.stream()),
+                    "endpoint", endpoint);
             Tags outcome = target.and("result", r.outcome());
             time("duration", outcome, r.durationNanos());
             if (r.firstByteNanos() > 0) {
@@ -121,6 +123,9 @@ public final class LlmMetricsRecorder implements LlmMetrics, AutoCloseable {
                 count("tokens", target.and("kind", "prompt"), r.prompt());
                 count("tokens", target.and("kind", "completion"), r.completion());
                 count("tokens", target.and("kind", "total"), r.prompt() + r.completion());
+                if (r.reasoning() != null && r.reasoning() > 0) {
+                    count("tokens", target.and("kind", "reasoning"), r.reasoning());
+                }
                 count("cost.microunits", target, r.cost());
             }
             if (r.usageUnknown()) count("accounting", target.and("result", "usage_missing"), 1);

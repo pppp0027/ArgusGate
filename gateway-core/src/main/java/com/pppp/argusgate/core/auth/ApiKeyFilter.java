@@ -20,6 +20,7 @@ public final class ApiKeyFilter implements GatewayFilter {
         ApiKeyAuthenticator.Result result = context.snapshot().authenticator().authenticate(
                 credentials(context), context.routeMatch().route().routeId());
         context.identity(result.identity());
+        context.allowedRoutes(result.allowedRoutes());
         context.authFailure(result.failure());
         if (result.failure() != null) {
             throw new GatewayException(result.failure() == ApiKeyAuthenticator.Failure.FORBIDDEN

@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import com.pppp.argusgate.model.auth.ApiKey;
 import com.pppp.argusgate.model.auth.ApiKeyIdentity;
@@ -16,7 +17,15 @@ public final class ApiKeyAuthenticator {
 
     public enum Failure { MISSING, INVALID, DISABLED, EXPIRED, FORBIDDEN }
 
-    public record Result(ApiKeyIdentity identity, Failure failure) { }
+    public record Result(ApiKeyIdentity identity, Failure failure, Set<String> allowedRoutes) {
+        public Result {
+            allowedRoutes = allowedRoutes == null ? Set.of() : Set.copyOf(allowedRoutes);
+        }
+
+        public Result(ApiKeyIdentity identity, Failure failure) {
+            this(identity, failure, Set.of());
+        }
+    }
 
     private record Entry(ApiKey key, byte[] digest) { }
 
@@ -53,7 +62,9 @@ public final class ApiKeyAuthenticator {
             return new Result(null, Failure.EXPIRED);
         }
         ApiKeyIdentity identity = matched.identity();
-        return new Result(identity, matched.allowedRoutes().contains(routeId) ? null : Failure.FORBIDDEN);
+        return matched.allowedRoutes().contains(routeId)
+                ? new Result(identity, null, matched.allowedRoutes())
+                : new Result(identity, Failure.FORBIDDEN);
     }
 
     /** Constant-time lookup by pre-hashed API key for read-only management diagnostics. */
